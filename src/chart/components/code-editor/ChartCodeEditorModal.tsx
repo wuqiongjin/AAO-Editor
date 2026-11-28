@@ -493,12 +493,12 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
             issue 69：档位由 **trail**（记住的深层）决定，而不是由当前视图决定 ——
             于是从 node 一路点回 chart 后，面包屑仍保留「所属滑条 / 音符代码」两档，
             用户能再点回去（解决"回不去了"）。
-            · 当前层 = 加粗、不可点（用于"显示出当前在哪个层级"）
+            · 当前层 = 高亮文字色 + 透明边框、不可点（aria-current="page"，用于"显示出当前在哪个层级"；issue 263 起各档同字重避免切换位移）
             · 其余档 = 可点，各层间随意切换
             · **不加"‹ 返回"按钮**（用户口径）：切换能力由面包屑项本身承担。 */}
             {/* 第 1 档：完整谱面代码 */}
             {isChartView ? (
-                <span className="chart-code-modal__crumb-current">{t('chartCode.full')}</span>
+                <span className="chart-code-modal__crumb-current" aria-current="page">{t('chartCode.full')}</span>
             ) : (
                 <button className="chart-code-modal__crumb-btn" onClick={() => navigate({ kind: 'chart' })} title={t('chartCode.full')}>{t('chartCode.full')}</button>
             )}
@@ -507,7 +507,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                 <>
                     <span className="chart-code-modal__crumb-sep">›</span>
                     {!isChartView && !isNodeView && !isSegmentView ? (
-                        <span className="chart-code-modal__crumb-current">{crumb2Label}</span>
+                        <span className="chart-code-modal__crumb-current" aria-current="page">{crumb2Label}</span>
                     ) : (
                         <button
                             className="chart-code-modal__crumb-btn"
@@ -523,7 +523,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                 <>
                     <span className="chart-code-modal__crumb-sep">›</span>
                     {isSegmentView ? (
-                        <span className="chart-code-modal__crumb-current">{t('chartCode.segment')}</span>
+                        <span className="chart-code-modal__crumb-current" aria-current="page">{t('chartCode.segment')}</span>
                     ) : (
                         <button
                             className="chart-code-modal__crumb-btn"
@@ -538,7 +538,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                 <>
                     <span className="chart-code-modal__crumb-sep">›</span>
                     {isNodeView ? (
-                        <span className="chart-code-modal__crumb-current">{t('chartCode.note')}</span>
+                        <span className="chart-code-modal__crumb-current" aria-current="page">{t('chartCode.note')}</span>
                     ) : (
                         <button
                             className="chart-code-modal__crumb-btn"

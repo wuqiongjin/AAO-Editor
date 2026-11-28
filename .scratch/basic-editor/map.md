@@ -254,6 +254,7 @@
 - **258 工作台播放条倍速弹层被谱面画布遮挡**（[258](./issues/258-工作台播放条倍速弹层被谱面画布遮挡.md)，`Type: bug`，resolved / 2026-11-28 已实现并锁测，待页面验收）—— `.ws-canvas-col > .play-bar--workspace` 对齐 `.ws-topbar` 补 `position: relative; z-index: 25`，`.play-bar--preview` 补 `position: relative; z-index: 2` 压过 `.pv-field__pending`（1），保留 `.play-bar` 的 `contain: layout style` 并新增 `contain` 宿主层叠静态锁与 Playwright 命中冒烟。
 - **259 播放中切换节拍吸附谱面音符闪空**（[259](./issues/259-播放中切换节拍吸附谱面音符闪空.md)，`Type: bug`，resolved / 2026-11-28 已实现并锁测，待页面验收）—— **改成什么** = 常规谱面播放中切节拍吸附不闪空；显示项变更保留旧瓦片过渡、几何项变更走直绘兜底直至新瓦片就绪。
 - **262 形状模板分类切换横向跳动**（[262](./issues/262-形状模板分类切换横向跳动.md)，`Type: bug`，resolved / 2026-11-28 启动期条件补偿完成并锁测，待页面验收）—— **改成什么** = 经典滚动条下把槽推入面板 padding，卡片几何等同原始无滚动条态；overlay / 旧浏览器保持原行为。
+- **263 谱面代码弹窗面包屑切换布局跳动**（[263](./issues/263-谱面代码弹窗面包屑切换布局跳动.md)，`Type: bug`，resolved / 2026-11-28 已实现并锁测，待页面验收）—— **改成什么** = 所有档统一 600 字重与盒模型，当前档靠颜色/透明边框区分；切换前后各档矩形零位移。
 
 ## Not yet specified
 

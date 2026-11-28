@@ -13,18 +13,26 @@
   width: 100%;
 }
 
+/* issue 263：当前档与可点档共用同一盒模型，切换时不产生位移 */
+.chart-code-modal__crumb-btn,
+.chart-code-modal__crumb-current {
+  box-sizing: border-box;
+  padding: 2px var(--space-2);
+  border: 1px solid transparent;
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
 /* 可点的中间档：与头部同基调的轻量文字按钮 */
 .chart-code-modal__crumb-btn {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px var(--space-2);
-  border: 1px solid var(--border);
+  border-color: var(--border);
   border-radius: var(--radius-sm);
   background-color: transparent;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: var(--text-xs);
   cursor: pointer;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
@@ -42,10 +50,8 @@
 
 /* 末项 = 当前视图（不可点） */
 .chart-code-modal__crumb-current {
-  padding: 2px var(--space-2);
   color: var(--text);
-  font-size: var(--text-xs);
-  font-weight: 600;
+  cursor: default;
 }
 
 .chart-code-modal__close {
