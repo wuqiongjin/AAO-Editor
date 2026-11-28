@@ -174,4 +174,17 @@ describe('issue 213 · NoteLayerCache 实例调度与定时器排空验证', () 
     // 12ms 即可触发 3 次排空
     vi.advanceTimersByTime(8);
   });
+
+  it('播放态 pos 几何变化若遇视口暂空，随后首个有效视口帧仍挂入直绘兜底避免零像素空白', () => {
+    const g150 = new ChartGeometry([{ beat: 0, bpm: 120 }], { endBeat: 64 }, SURFACE, 1.5);
+    const g100 = new ChartGeometry([{ beat: 0, bpm: 120 }], { endBeat: 64 }, SURFACE, 1.0);
+
+    // 1) 建立 1.5x 基线
+    cache.draw(makeNoopCtx(), makeRc(g150, 0, true));
+    // 2) 1.5x -> 1.0x 几何变化恰好遇视口暂越界（anchorY < 0 -> viewIds = []）
+    cache.draw(makeNoopCtx(), makeRc(g100, g150.chartEndVirtualY + SURFACE.h + 500, true));
+    // 3) 随后 scrollY 回落到有效视口：仍应补挂直绘兜底（deferred > 0），不能因前帧 viewIds 为空而丢失兜底
+    cache.draw(makeNoopCtx(), makeRc(g100, 0, true));
+    expect(cache.__getLastNoteLayerStats().deferred).toBeGreaterThan(0);
+  });
 });

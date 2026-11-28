@@ -66,7 +66,9 @@ interface Props {
 
 export default function ChartCodeEditorModal({ target, readOnly, onReadonlyReject }: Props) {
     const { notes, handleNotesChange, selectedItems, chartCodeFidelity, applyChartCodeToCanvas } = useEditing();
-    const { canPlay } = usePlaybackState();
+    const { canPlay, isPlaying } = usePlaybackState();
+    const isPlayingRef = useRef(isPlaying);
+    isPlayingRef.current = isPlaying;
     // issue 145 #2：谱面时长的单一真相源是 AudioSession，播放条的 duration 只是它的同步下游。
     // 读/写都走 session，否则音频页的数字与这里的判断基准会各说一套。
     const [audioSnap, session] = useAudioSession();
@@ -96,8 +98,9 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     const [askOverwrite, setAskOverwrite] = useState<{ delta: number; apply: () => void } | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     // issue 102：输入校验的防抖体（打字停手后才跑）。组件不禁 SSR，构造走惰性 useState（不每次渲染重建）。
-    const [validationTask] = useState(() => createDebouncedTask(VALIDATE_DEBOUNCE_MS));
+    const validationTask = useState(() => createDebouncedTask(VALIDATE_DEBOUNCE_MS))[0];
     const idleCancelRef = useRef<(() => void) | null>(null);
+    const rafCancelRef = useRef<number | null>(null);
     // issue 102：target effect 的依赖只有 target（notes 变化不重同步），它的闭包因此是那一轮的 notes。
     // 空闲回调要按**填充那一刻**的画布生成文本 / 记 appliedNotesCount，故留一份最新引用。
     const notesRef = useRef(notes);
@@ -156,14 +159,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
      *   ② 空闲后再算文本，放进 `startTransition` 里落进撤销栈（可被后续交互打断）。
      * 填充本身仍是一次性开销，只是不再挡住"弹窗出现"。
      */
-    const regenerateDraft = () => {
-        idleCancelRef.current?.();
-        // 换档时上一视图可能还挂着待跑的校验：撤掉它，否则它会带着**旧代码**在新视图上落地
-        validationTask.cancel();
-        setGenerating(true);
-        setTextHistory(createHistory(""));
-        // `scheduleIdle`：优先 requestIdleCallback（不抢首帧 / 不抢画布动画），退化 setTimeout(0)；
-        // IDLE_TIMEOUT_MS = 主线程持续繁忙时的兜底等待上限。返回的取消函数由 effect cleanup 收掉。
+    const scheduleDraftFill = () => {
         idleCancelRef.current = scheduleIdle(() => {
             const snapshot = notesRef.current;
             const text = currentViewText(snapshot);
@@ -180,6 +176,29 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         }, IDLE_TIMEOUT_MS);
     };
 
+    const regenerateDraft = () => {
+        idleCancelRef.current?.();
+        if (rafCancelRef.current !== null) {
+            cancelAnimationFrame(rafCancelRef.current);
+            rafCancelRef.current = null;
+        }
+        // 换档时上一视图可能还挂着待跑的校验：撤掉它，否则它会带着**旧代码**在新视图上落地
+        validationTask.cancel();
+        setGenerating(true);
+        setTextHistory(createHistory(""));
+        // issue 265：播放态下至少将大文本填充与首轮校验同开窗首帧错开一帧，避免开窗帧与文本排版叠峰
+        if (isPlayingRef.current) {
+            rafCancelRef.current = requestAnimationFrame(() => {
+                rafCancelRef.current = null;
+                scheduleDraftFill();
+            });
+            return;
+        }
+        // `scheduleIdle`：优先 requestIdleCallback（不抢首帧 / 不抢画布动画），退化 setTimeout(0)；
+        // IDLE_TIMEOUT_MS = 主线程持续繁忙时的兜底等待上限。返回的取消函数由 effect cleanup 收掉。
+        scheduleDraftFill();
+    };
+
     // 打开 / 面包屑换档时重建草稿（单向「画布→代码」）。只依赖 target：
     // notes 变化不触发重同步（那是 isStale 的职责，由用户显式「从画布刷新」）。
     useEffect(() => {
@@ -188,7 +207,14 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         if (target.kind === 'note' && buildNoteCode(notes, target) === null) { close(); return; }
         if (target.kind === 'bpmGroup' && buildBpmGroupCode(notes, target) === null) { close(); return; }
         regenerateDraft();
-        return () => { idleCancelRef.current?.(); idleCancelRef.current = null; };
+        return () => {
+            if (rafCancelRef.current !== null) {
+                cancelAnimationFrame(rafCancelRef.current);
+                rafCancelRef.current = null;
+            }
+            idleCancelRef.current?.();
+            idleCancelRef.current = null;
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [target]);
 

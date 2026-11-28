@@ -120,3 +120,56 @@ describe('basic-editor 260 · 工作台播放期零冷挂 / 零同步回流 / �
     expect(layoutBlock).toContain('shouldRenderCanvasOnLayoutChange');
   });
 });
+
+describe('basic-editor 265 · 全工作台浮层双阶段预热、保活隐藏与播放态禁动画锁', () => {
+  it('WorkspacePrewarmContext 区分 Stage A（挂载）与 Stage B（Paint+GPU 光栅）双门控，且使用极低不透明度单帧预热', () => {
+    const prewarmSrc = readStripped('src/pages/workspace/WorkspacePrewarmContext.ts');
+    expect(prewarmSrc).toContain('WorkspacePaintPrewarmContext');
+    expect(prewarmSrc).toContain('PREWARM_OPACITY');
+    expect(prewarmSrc).toContain('ws-prewarming');
+
+    const pageSrc = readStripped('src/pages/workspace/WorkspacePage.tsx');
+    expect(pageSrc).toContain('WorkspacePaintPrewarmContext.Provider');
+    expect(pageSrc).toContain('active && !preparing');
+    expect(pageSrc).toContain('WorkspaceDialogPrewarm');
+  });
+
+  it('PlaybackRate 仅在工作台侧开启预热（预览页不开启），并与 BeatSnapCapsule / PatternPastePill / ChartSwitcher 统一接入 hidden 保活', () => {
+    const pageSrc = readStripped('src/pages/workspace/WorkspacePage.tsx');
+    expect(pageSrc).toMatch(/<PlaybackRate[^>]*prewarm/);
+    const previewStage = readStripped('src/pages/preview/PreviewVideoStage.tsx');
+    expect(previewStage).not.toMatch(/<PlaybackRate[^>]*prewarm/);
+
+    const rateSrc = readStripped('src/playback/PlaybackRate.tsx');
+    expect(rateSrc).toContain('useWorkspacePrewarmMount');
+    expect(rateSrc).toContain('hidden={!open}');
+    expect(readStripped('src/playback/PlaybackRate.css')).toMatch(/\.pv-rate__panel\[hidden\]\s*\{[^}]*display:\s*none/);
+
+    const beatSrc = readStripped('src/pages/workspace/BeatSnapCapsule.tsx');
+    expect(beatSrc).toContain('useWorkspacePrewarmMount');
+    expect(beatSrc).toContain('hidden={!open}');
+    expect(readStripped('src/pages/workspace/BeatSnapCapsule.css')).toMatch(/\.bsc__pop\[hidden\]\s*\{[^}]*display:\s*none/);
+
+    const pasteSrc = readStripped('src/pages/workspace/PatternPastePill.tsx');
+    expect(pasteSrc).toContain('useWorkspacePrewarmMount');
+    expect(pasteSrc).toContain('hidden={!visible}');
+
+    const switcherSrc = readStripped('src/pages/workspace/ChartSwitcher.tsx');
+    expect(switcherSrc).toContain('useWorkspacePrewarmMount');
+    expect(switcherSrc).toContain('hidden={!openMenu}');
+    expect(readStripped('src/pages/workspace/ChartSwitcher.css')).toMatch(/\.chart-switcher__panel\[hidden\]\s*\{[^}]*display:\s*none/);
+  });
+
+  it('CurveConfigPanel 档位与自由控件通过 hidden 共驻保活，且播放态属性选择器关闭胶囊入场动画', () => {
+    const ccpSrc = readStripped(PANEL_TSX);
+    expect(ccpSrc).toContain('hidden={!isFree}');
+    expect(ccpSrc).toContain('hidden={isFree}');
+    const ccpCss = readStripped(PANEL_CSS);
+    expect(ccpCss).toMatch(/\.ccp__free-ctrl\[hidden\][\s\S]*display:\s*none/);
+
+    const ccapCss = readStripped('src/pages/workspace/CanvasCapsule.css');
+    expect(ccapCss).toMatch(/\[data-ws-playing="true"\]\s+\.ccap\s*\{[^}]*animation:\s*none/);
+    const bscCss = readStripped('src/pages/workspace/BeatSnapCapsule.css');
+    expect(bscCss).toMatch(/\[data-ws-playing="true"\]\s+\.bsc__pop\s*\{[^}]*animation:\s*none/);
+  });
+});

@@ -1037,6 +1037,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
     const wasActiveRef = useRef<boolean>(active ?? true);
     const activeRef = useRef<boolean>(active ?? true);
     activeRef.current = active ?? true;
+    const prevLayoutChartEndRef = useRef<number>(chartEndVirtualY);
 
     const lastLayoutRenderRef = useRef<LayoutRenderSnapshot | null>(null);
     const layoutSnapshotRef = useRef<LayoutRenderSnapshot | null>(null);
@@ -1075,11 +1076,16 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             );
             return; // 待重渲染后再绘制
         }
+        const chartEndChanged = prevLayoutChartEndRef.current !== chartEndVirtualY;
+        prevLayoutChartEndRef.current = chartEndVirtualY;
         if (!activeRef.current) return;
+        // 播放期间由 RAF loop() 推进与新几何匹配的 scrollY；若 chartEndVirtualY 刚变而尚未等到 loop() 更新 scrollYRef，
+        // 跳过用新几何配旧 scrollY 的过渡帧，避免纵向比例拖拽时视口越界触发零瓦片空白帧。
+        if (playbackActiveRef.current && chartEndChanged) return;
         const snap = layoutSnapshotRef.current;
         if (snap && !shouldRenderCanvasOnLayoutChange(lastLayoutRenderRef, snap)) return;
         renderCanvas();
-    }, [renderCanvas, viewport.scale, geometry, scale, armZoomGesture]);
+    }, [renderCanvas, viewport.scale, geometry, chartEndVirtualY, scale, armZoomGesture]);
 
     // 回到工作台强制补一帧（issue 29 用户反馈2）：五页保活挂载（AppShell），离开工作台期间的背景皮肤的
     // 换图/开关/透明度变化不经过任何画布交互路径，可能停在旧帧直到用户滚动。经 ref 取最新 renderCanvas，

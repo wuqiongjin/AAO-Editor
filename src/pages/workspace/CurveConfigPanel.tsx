@@ -61,19 +61,29 @@ function PrecisionPills({
   );
 }
 
-function FreeRangeRow({
+interface NumberPresetItem {
+  value: number;
+  label: string;
+  tip?: string;
+}
+
+function ContinuousParamRow({
+  isFree,
   label,
   hint,
   value,
   range,
   unit,
+  presets,
   onChange,
 }: {
+  isFree: boolean;
   label: string;
   hint?: string;
   value: number;
   range: TemplateNumberRange;
   unit: string;
+  presets: readonly NumberPresetItem[];
   onChange: (val: number) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -99,17 +109,17 @@ function FreeRangeRow({
   };
 
   return (
-    <div className="ccp__ctrl-row" title={fullHint}>
+    <div className="ccp__ctrl-row" title={isFree ? fullHint : hint}>
       <span
-        className="ccp__ctrl-label ccp__ctrl-label--reset"
-        onDoubleClick={() => {
+        className={`ccp__ctrl-label${isFree ? ' ccp__ctrl-label--reset' : ''}`}
+        onDoubleClick={isFree ? () => {
           setDraft(null);
           onChange(range.defaultValue);
-        }}
+        } : undefined}
       >
         {label}
       </span>
-      <div className="ccp__free-ctrl">
+      <div className="ccp__free-ctrl" hidden={!isFree}>
         <input
           type="range"
           className="ccp__slider"
@@ -163,51 +173,7 @@ function FreeRangeRow({
           {unit && <span className="ccp__unit" aria-hidden="true">{unit}</span>}
         </div>
       </div>
-    </div>
-  );
-}
-
-interface NumberPresetItem {
-  value: number;
-  label: string;
-  tip?: string;
-}
-
-function ContinuousParamRow({
-  isFree,
-  label,
-  hint,
-  value,
-  range,
-  unit,
-  presets,
-  onChange,
-}: {
-  isFree: boolean;
-  label: string;
-  hint?: string;
-  value: number;
-  range: TemplateNumberRange;
-  unit: string;
-  presets: readonly NumberPresetItem[];
-  onChange: (val: number) => void;
-}) {
-  if (isFree) {
-    return (
-      <FreeRangeRow
-        label={label}
-        hint={hint}
-        value={value}
-        range={range}
-        unit={unit}
-        onChange={onChange}
-      />
-    );
-  }
-  return (
-    <div className="ccp__ctrl-row" title={hint}>
-      <span className="ccp__ctrl-label">{label}</span>
-      <div className="ccp__pills" role="group" aria-label={label}>
+      <div className="ccp__pills" role="group" aria-label={label} hidden={isFree}>
         {presets.map((item) => (
           <button
             key={item.value}

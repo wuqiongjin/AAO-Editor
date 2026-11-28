@@ -106,6 +106,12 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
     programmaticScrollTopRef.current = registerScrollEcho(top);
   }, []);
 
+  const [virtualHeight, setVirtualHeight] = useState(0);
+  const surfaceRef = useRef(surface);
+  surfaceRef.current = surface;
+  const knownMaxScrollRef = useRef<number | null>(null);
+  knownMaxScrollRef.current = surface && virtualHeight > 0 ? Math.max(0, virtualHeight - surface.h) : null;
+
   // === 流 4：播放协调（RAF + togglePlay/seek/jumpToMarker） ===
   const playback = usePlaybackCoordinator({
     engine,
@@ -117,18 +123,19 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
     setCurrentSeconds: onSecondsChange,
     setIsPlaying: onPlayingChange,
     onProgrammaticScroll,
+    knownMaxScrollRef,
   });
 
   // === DOM 不变量：virtualHeight 写入 / 首次置底 / 比例位回写 / 按秒重锚 / 滚动条回声 ===
   // 画布 onScrollChange：写虚拟高度 + 喂滚动模型做锚点观察（SKIP 保护由模型内处理）
   // lastCanvasScrollYRef：画布侧最新 scrollY，供 virtualHeight 落地后重写滚动条比例位（见下方 effect）
-  const [virtualHeight, setVirtualHeight] = useState(0);
   const lastCanvasScrollYRef = useRef(0);
   // issue 166：「待归零到时间原点（首条 BPM）」标记（见 resetToStart）。
   const pendingResetToStartRef = useRef(false);
 
   const onCanvasScrollChange = useCallback((scrollY: number, height: number) => {
     lastCanvasScrollYRef.current = scrollY;
+    knownMaxScrollRef.current = surfaceRef.current && height > 0 ? Math.max(0, height - surfaceRef.current.h) : null;
     setVirtualHeight(height);
     scrollModel.noteScrollObserved(scrollY);
   }, [scrollModel]);

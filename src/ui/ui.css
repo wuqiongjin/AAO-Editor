@@ -190,6 +190,10 @@
   animation: dialog-scrim-in var(--dur-fast) var(--ease) both;
 }
 
+.dialog__scrim[hidden] {
+  display: none;
+}
+
 /* 确认弹窗会开在别的弹窗（谱面代码弹窗）之上，层高再高一档 */
 .dialog__scrim--raised {
   z-index: calc(var(--z-modal) + 1);
@@ -610,6 +614,21 @@
   .dialog__scrim {
     animation: none;
   }
+}
+
+/* issue 265：工作台播放态下压在画布上的弹窗直接干净上屏，避免 8 帧半透明合成动画争抢 */
+:root[data-ws-playing="true"] .dialog,
+:root[data-ws-playing="true"] .dialog__scrim {
+  animation: none;
+}
+
+/* issue 265：单帧极低不透明度光栅预热期间禁用自身与子孙动画/过渡 */
+.ws-prewarming,
+.ws-prewarming *,
+.ws-prewarming *::before,
+.ws-prewarming *::after {
+  animation: none !important;
+  transition: none !important;
 }
 
 /* ============================================================

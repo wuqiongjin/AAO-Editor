@@ -5,6 +5,7 @@ import { Magnet } from 'lucide-react';
 import { useUI } from '../../app/ProviderTree';
 import { BEAT_SNAP_PRESETS, BEAT_SNAP_RANGE, parseCustomBeatSnap, stepBeatSnap } from '../../chart/editing/BeatSnap';
 import { t } from '../../i18n';
+import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
 import './BeatSnapCapsule.css';
 
 export default function BeatSnapCapsule() {
@@ -14,6 +15,9 @@ export default function BeatSnapCapsule() {
   const [invalid, setInvalid] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const pillRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const { shouldMount, prewarmMounted } = useWorkspacePrewarmMount(open);
+  useOncePrewarmLayout(prewarmMounted, popRef, open);
 
   const close = () => {
     setOpen(false);
@@ -71,8 +75,8 @@ export default function BeatSnapCapsule() {
         <span className="bsc__val">1/{beatDisplay}</span>
       </button>
 
-      {open && (
-        <div className="bsc__pop" role="dialog" aria-label={t('workspace.beatSnap')}>
+      {shouldMount && (
+        <div ref={popRef} className="bsc__pop" role="dialog" aria-label={t('workspace.beatSnap')} hidden={!open}>
           <div className="bsc__title">{t('workspace.beatSnap')}</div>
           <div className="bsc__presets">
             {BEAT_SNAP_PRESETS.map((n) => (

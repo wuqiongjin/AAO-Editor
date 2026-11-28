@@ -40,8 +40,11 @@ notes.push({
   ],
 });
 const CHART = JSON.stringify(notes);
+const LAUNCH_OPTIONS = process.platform === 'win32'
+  ? { headless: true, args: ['--use-gl=angle', '--use-angle=d3d11'] }
+  : { headless: true };
 
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch(LAUNCH_OPTIONS);
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 const pageErrors = [];
 page.on('pageerror', (e) => {
@@ -519,7 +522,262 @@ try {
   // 停止播放收尾
   await playBtn.click();
   assert(pageErrors.length === 0, `运行期间出现未捕获页面错误: ${pageErrors.join('; ')}`);
-  console.log('✓ smoke-workspace-playback passed');
+  console.log('✓ warm playback smoke passed');
 } finally {
   await browser.close();
 }
+
+// 7. issue 265：全新冷启动浏览器上下文（DPR 1.25、1400+ 音符含 SP 滑条、12 张片段卡）直入工作台即刻开播 + CDP Trace
+async function runColdStart265Probe() {
+  const coldBrowser = await chromium.launch(LAUNCH_OPTIONS);
+  const coldContext = await coldBrowser.newContext({
+    viewport: { width: 1920, height: 1040 },
+    deviceScaleFactor: 1.25,
+  });
+  const coldPage = await coldContext.newPage();
+  const coldErrors = [];
+  coldPage.on('pageerror', (e) => {
+    coldErrors.push(e.message);
+    console.error('[265 cold pageerror]', e.message);
+  });
+
+  // 合成 1400+ 音符（含 SP 滑条）高密谱面
+  const denseNotes = [{ type: 'BPM', beat: 0, bpm: 160 }];
+  for (let i = 0; i < 1400; i += 1) {
+    denseNotes.push({ type: 'Single', beat: i * 0.25, lane: i % 7 });
+  }
+  denseNotes.push({
+    type: 'Slide',
+    connections: [
+      { beat: 4, lane: 1 },
+      { beat: 12, lane: 3, hidden: true },
+      { beat: 20, lane: 5 },
+    ],
+  });
+  const denseChartJson = JSON.stringify(denseNotes);
+
+  try {
+    await coldPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await coldPage.waitForTimeout(800);
+    const notice = coldPage.getByRole('button', { name: '我已知晓' });
+    if (await notice.count()) await notice.first().click();
+
+    // 播种 12 张片段卡并创建高密工程
+    await coldPage.evaluate(async () => {
+      const patterns = Array.from({ length: 12 }, (_, idx) => ({
+        id: `cold-pat-${idx + 1}`,
+        name: `冷启片段 ${idx + 1}`,
+        createdAt: 1700000000000 + idx * 1000,
+        notes: [
+          { type: 'Single', beat: 0, lane: idx % 7 },
+          { type: 'Single', beat: 1, lane: (idx + 2) % 7 },
+          {
+            type: 'Slide',
+            connections: [
+              { beat: 1.5, lane: (idx + 1) % 7 },
+              { beat: 3.5, lane: (idx + 4) % 7 },
+            ],
+          },
+        ],
+        bpmContext: { startBpm: 160, events: idx % 3 === 0 ? [{ deltaBeat: 2, bpm: 180 }] : [] },
+      }));
+      await new Promise((resolve, reject) => {
+        const req = indexedDB.open('aao.patterns', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('library')) db.createObjectStore('library');
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('library', 'readwrite');
+          tx.objectStore('library').put({ schemaVersion: 1, patterns }, 'library');
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    });
+
+    await coldPage.getByRole('button', { name: '创建第一个工程' }).first().click();
+    await coldPage.getByLabel('工程名称').fill('265冷启动高密探针');
+    await coldPage.locator('[role="dialog"] button', { hasText: '创建' }).last().click();
+    await coldPage.waitForTimeout(800);
+    await coldPage.getByRole('button', { name: '新增谱面' }).first().click();
+    await coldPage.waitForSelector('[role="dialog"] textarea');
+    await coldPage.evaluate((text) => {
+      const ta = document.querySelector('[role="dialog"] textarea');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, text);
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }, denseChartJson);
+    await coldPage.waitForTimeout(200);
+    await coldPage.locator('[role="dialog"] button', { hasText: '添加' }).last().click();
+    await coldPage.getByRole('button', { name: '打开' }).last().waitFor({ state: 'visible', timeout: 10000 });
+    await coldPage.waitForTimeout(500);
+
+    // 重新加载到冷启动工程页后，1 秒内快速点击刚导入的高密谱面卡（.pb-chart-btn.last）直入工作台（复现快速进工作台竞态路径）
+    await coldPage.reload({ waitUntil: 'domcontentloaded' });
+    await coldPage.locator('.pb-chart-btn').last().waitFor({ state: 'visible', timeout: 15000 });
+    await coldPage.locator('.pb-chart-btn').last().click();
+    await coldPage.waitForSelector('.ws-loading-host[aria-busy="false"]', { timeout: 15000 });
+    await coldPage.waitForSelector('.ws-chart-area canvas', { timeout: 15000 });
+    // 等待 Stage B 分帧光栅预热队列排空（~9 帧 ≈ 150ms）
+    await coldPage.waitForTimeout(350);
+
+    // 开启 CDP Trace 与性能采样探针
+    const cdp = await coldContext.newCDPSession(coldPage);
+    const traceEvents = [];
+    cdp.on('Tracing.dataCollected', (ev) => {
+      if (Array.isArray(ev.value)) traceEvents.push(...ev.value);
+    });
+    await cdp.send('Tracing.start', {
+      categories: 'devtools.timeline,gpu,cc,blink',
+    });
+
+    await coldPage.evaluate(() => {
+      window.__cold265 = { longTasks: [], clicks: [], dts: [], tileCount: 0, zeroBlit: 0, active: true };
+      const p = window.__perf;
+      if (p) {
+        const origRecord = p.record.bind(p);
+        p.record = (ms) => {
+          origRecord(ms);
+          if (!window.__cold265.active) return;
+          const snap = p.snapshot();
+          if (snap.info.layerMode === 'tiles') {
+            window.__cold265.tileCount += 1;
+            if ((snap.info.blitted ?? 0) === 0 && (snap.info.deferred ?? 0) === 0) {
+              window.__cold265.zeroBlit += 1;
+            }
+          }
+        };
+      }
+      window.__cold265Lto = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.duration > 50) {
+            window.__cold265.longTasks.push({ name: entry.name, duration: Math.round(entry.duration * 10) / 10 });
+          }
+        }
+      });
+      window.__cold265Lto.observe({ type: 'longtask', buffered: false });
+      try {
+        window.__cold265Evt = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            if (entry.name === 'click') {
+              window.__cold265.clicks.push({
+                duration: Math.round(entry.duration * 10) / 10,
+                processingMs: Math.round((entry.processingEnd - entry.processingStart) * 10) / 10,
+              });
+            }
+          }
+        });
+        window.__cold265Evt.observe({ type: 'event', durationThreshold: 16, buffered: false });
+      } catch { /* ignore */ }
+      let lastTs = performance.now();
+      const step = (now) => {
+        if (!window.__cold265.active) return;
+        window.__cold265.dts.push(now - lastTs);
+        lastTs = now;
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+
+    const playBtn = coldPage.locator('.play-bar--workspace .play-bar__play-btn');
+    await playBtn.click();
+    await coldPage.waitForTimeout(250);
+
+    // 依次首次展开工作台全部高频浮层与弹窗（不靠前置测试暖机）
+    await coldPage.locator('.wdp button').first().click();
+    await coldPage.locator('.wdp__panel').waitFor({ state: 'visible', timeout: 3000 });
+    await coldPage.keyboard.press('Escape');
+    await coldPage.waitForTimeout(120);
+
+    await coldPage.locator('.bsc__pill').click();
+    await coldPage.locator('.bsc__pop').waitFor({ state: 'visible', timeout: 3000 });
+    await coldPage.keyboard.press('Escape');
+    await coldPage.waitForTimeout(120);
+
+    await coldPage.locator('.chart-switcher__current').click();
+    await coldPage.locator('.chart-switcher__panel').waitFor({ state: 'visible', timeout: 3000 });
+    await coldPage.keyboard.press('Escape');
+    await coldPage.waitForTimeout(120);
+
+    await coldPage.locator('.play-bar--workspace button[title="倍速"]').click();
+    await coldPage.locator('.play-bar--workspace .pv-rate__panel').waitFor({ state: 'visible', timeout: 3000 });
+    await coldPage.keyboard.press('Escape');
+    await coldPage.waitForTimeout(120);
+
+    await coldPage.locator('.wtr button[aria-label="曲线"]').click();
+    await coldPage.locator('.coc .ccap__pill').click();
+    await coldPage.locator('.coc__body').getByRole('tab', { name: '形状模板' }).click();
+    await coldPage.locator('.coc__mode-seg').getByRole('button', { name: '自由' }).click();
+    await coldPage.locator('.coc__body input[type="range"]').first().waitFor({ state: 'visible', timeout: 3000 });
+    await coldPage.locator('.wtr button[aria-label="指针"]').click();
+    await coldPage.waitForTimeout(120);
+
+    await coldPage.locator('.ws-topbar button[aria-label="片段库"]').click();
+    await coldPage.locator('.pld').waitFor({ state: 'visible', timeout: 3000 });
+    await coldPage.waitForTimeout(200);
+    await coldPage.locator('.pld-card__hit').first().click();
+    await coldPage.locator('.ppp .ccap__pill').click();
+    await coldPage.locator('.ppp__body').waitFor({ state: 'visible', timeout: 3000 });
+    await coldPage.keyboard.press('Escape');
+    await coldPage.locator('.wtr button[aria-label="指针"]').click();
+    await coldPage.locator('.ws-topbar button[aria-label="片段库"]').click();
+    await coldPage.waitForTimeout(120);
+
+    // 首次打开谱面代码弹窗，且断言弹窗打开期间播放时钟持续推进（不自动暂停）
+    const timeEl = coldPage.locator('.play-bar--workspace .play-bar__time');
+    await coldPage.locator('.ws-topbar button[aria-label="谱面代码"]').click();
+    await coldPage.locator('[role="dialog"] textarea.chart-code-modal__editor').waitFor({ state: 'visible', timeout: 3000 });
+    const timeAtOpen = (await timeEl.textContent())?.trim();
+    await coldPage.waitForTimeout(450);
+    const timeDuringModal = (await timeEl.textContent())?.trim();
+    assert(timeAtOpen !== timeDuringModal, `弹窗打开期间播放应保持推进：${timeAtOpen} -> ${timeDuringModal}`);
+    await coldPage.keyboard.press('Escape');
+    await coldPage.waitForTimeout(150);
+
+    const coldSummary = await coldPage.evaluate(() => {
+      window.__cold265.active = false;
+      window.__cold265Lto?.disconnect();
+      window.__cold265Evt?.disconnect();
+      const dts = window.__cold265.dts;
+      const clicks = window.__cold265.clicks;
+      return {
+        longTasks: window.__cold265.longTasks,
+        tileCount: window.__cold265.tileCount,
+        zeroBlitFrames: window.__cold265.zeroBlit,
+        maxDt: Math.round(dts.reduce((m, d) => Math.max(m, d), 0) * 10) / 10,
+        maxClickProcessingMs: clicks.reduce((m, c) => Math.max(m, c.processingMs), 0),
+        maxEventDurationMs: clicks.reduce((m, c) => Math.max(m, c.duration), 0),
+      };
+    });
+
+    await new Promise((resolve) => {
+      cdp.once('Tracing.tracingComplete', resolve);
+      void cdp.send('Tracing.end');
+    });
+    const gpuFlushEvents = traceEvents.filter(
+      (ev) => ev.ph === 'X' && typeof ev.dur === 'number' && /DoEndRasterCHROMIUM::Flush/i.test(ev.name ?? ''),
+    );
+    const maxGpuFlushMs = Math.round((gpuFlushEvents.reduce((m, ev) => Math.max(m, ev.dur), 0) / 1000) * 10) / 10;
+    const topGpuFlushes = gpuFlushEvents
+      .map((ev) => Math.round((ev.dur / 1000) * 10) / 10)
+      .sort((a, b) => b - a)
+      .slice(0, 8);
+
+    console.log('[265 coldStartPlayback]', JSON.stringify({ ...coldSummary, maxGpuFlushMs, topGpuFlushes, gpuFlushCount: gpuFlushEvents.length }));
+    assert(coldSummary.longTasks.length === 0, `265 冷启动交互出现 >50ms LongTask: ${JSON.stringify(coldSummary.longTasks)}`);
+    assert(coldSummary.zeroBlitFrames === 0, `265 冷启动出现 ${coldSummary.zeroBlitFrames} 个零像素空白帧`);
+    assert(coldSummary.maxDt <= 50, `265 冷启动逐帧 rAF 间隔超限: ${coldSummary.maxDt}ms`);
+    assert(coldSummary.maxClickProcessingMs <= 50, `265 冷启动点击主线程耗时超限: ${JSON.stringify(coldSummary)}`);
+    assert(coldSummary.maxEventDurationMs <= 100, `265 冷启动 Event Timing 呈现延迟超限: ${coldSummary.maxEventDurationMs}ms`);
+    assert(maxGpuFlushMs <= 28, `265 冷启动 GPU 光栅 Flush 峰值超限（预热前基线 30~86ms）: ${maxGpuFlushMs}ms`);
+    assert(coldErrors.length === 0, `265 冷启动运行出现页面错误: ${coldErrors.join('; ')}`);
+    console.log('✓ 265 cold-start playback smoke passed');
+  } finally {
+    await coldBrowser.close();
+  }
+}
+
+await runColdStart265Probe();

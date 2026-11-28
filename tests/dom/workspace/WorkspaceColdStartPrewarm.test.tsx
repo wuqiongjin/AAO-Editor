@@ -5,6 +5,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import WorkspacePage from '@/src/pages/workspace/WorkspacePage';
+import PlaybackRate from '@/src/playback/PlaybackRate';
 import { ConfigProvider } from '@/src/app/providers/ConfigProvider';
 import { UIProvider } from '@/src/app/providers/UIProvider';
 import { EditingProvider, useEditing } from '@/src/app/providers/EditingProvider';
@@ -350,5 +351,126 @@ describe('chart-projects 44 · 冷启动后台工作台延迟预热与竞态守�
     const drawerEl = document.querySelector('.pld') as HTMLElement | null;
     expect(drawerEl).not.toBeNull();
     expect(drawerEl).not.toHaveAttribute('hidden');
+  });
+
+  it('issue 265 · 停在工程页即使触发 Stage A 也不空跑 Stage B 光栅预热；切入工作台就绪后才分帧预热并恢复 hidden', async () => {
+    vi.useFakeTimers();
+    const s = setup(true);
+
+    // 停在工程页放行目录并渡过空闲窗口：Stage A 挂载 hidden DOM，但 Stage B 绝不抢跑（也不提前挂载 Dialog 预热壳）
+    await act(async () => {
+      s.backend.releaseList();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+
+    const keepAliveSelectors = ['.wdp__panel', '.bsc__pop', '.pv-rate__panel', '.ppp', '.coc', '.pld', '.chart-switcher__panel'];
+    for (const sel of keepAliveSelectors) {
+      const el = document.querySelector(sel) as HTMLElement | null;
+      expect(el, `${sel} 应在 Stage A 挂载`).not.toBeNull();
+      expect(el, `${sel} 在 Stage B 门控前应始终保持 hidden`).toHaveAttribute('hidden');
+    }
+    expect(document.querySelector('.dialog__scrim')).toBeNull();
+
+    // 切到预览页（active=false）渡过空闲窗口：同样不抢跑 Stage B 光栅预热与 Dialog 壳
+    s.rerender(s.ui(false, 'preview'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    for (const sel of keepAliveSelectors) {
+      expect(document.querySelector(sel)).toHaveAttribute('hidden');
+    }
+    expect(document.querySelector('.dialog__scrim')).toBeNull();
+
+    // 记录 Stage B 期间是否真的经历过 1 帧低透明度上屏预热并随后恢复 hidden
+    const seenUnhiddenInStageB = new Set<string>();
+    const observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        if (rec.type === 'attributes' && rec.attributeName === 'hidden') {
+          const target = rec.target as HTMLElement;
+          if (!target.hidden) {
+            for (const sel of keepAliveSelectors) {
+              if (target.matches(sel)) seenUnhiddenInStageB.add(sel);
+            }
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { attributes: true, attributeFilter: ['hidden'], subtree: true });
+
+    // 切入工作台并等待准备完成（preparing=false）：Stage B 按帧错峰预热并最终全部恢复 hidden
+    s.rerender(s.ui(true, 'workspace'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    observer.disconnect();
+
+    expect(seenUnhiddenInStageB.size).toBeGreaterThanOrEqual(keepAliveSelectors.length - 1);
+    for (const sel of keepAliveSelectors) {
+      const el = document.querySelector(sel) as HTMLElement | null;
+      expect(el, `${sel} 预热后应恢复 hidden`).toHaveAttribute('hidden');
+    }
+    // Dialog 壳预热完成后即刻卸载，不残留 .dialog__scrim
+    expect(document.querySelector('.dialog__scrim')).toBeNull();
+
+    // 收起保活态下对 queryByRole 不可见，且不拦截画布 Escape 链
+    expect(screen.queryByRole('dialog', { name: '画布显示设置' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '节拍吸附' })).toBeNull();
+    expect(screen.queryByRole('menu', { name: '倍速' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '曲线配置' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^片段粘贴：/ })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: '片段库' })).toBeNull();
+
+    const seen: KeyboardEvent[] = [];
+    const onKey = (e: KeyboardEvent) => seen.push(e);
+    window.addEventListener('keydown', onKey);
+    const notPrevented = fireEvent.keyDown(window, { key: 'Escape' });
+    window.removeEventListener('keydown', onKey);
+    expect(notPrevented).toBe(true);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.cancelBubble).toBe(false);
+  });
+
+  it('issue 265 · 共享 PlaybackRate 不传 prewarm（预览页侧）保持按需挂载，不提前渲染 .pv-rate__panel', async () => {
+    vi.useFakeTimers();
+    const { container } = renderWithProviders(<PlaybackRate value={1} onChange={vi.fn()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(container.querySelector('.pv-rate__panel')).toBeNull();
+  });
+
+  it('issue 265 · 预热帧中切入曲线工具（visible=true, open=false）立即清掉预热样式且不被下帧恢复为 hidden', async () => {
+    vi.useFakeTimers();
+    const s = setup(false);
+    s.rerender(s.ui(true, 'workspace'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 推进前几帧直到 .coc 进入 ws-prewarming 单帧预热态
+    for (let i = 0; i < 16; i += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(16); });
+      if (document.querySelector('.coc.ws-prewarming')) break;
+    }
+    const cocDuringWarm = document.querySelector('.coc') as HTMLElement;
+    expect(cocDuringWarm).not.toBeNull();
+    expect(cocDuringWarm.classList.contains('ws-prewarming')).toBe(true);
+
+    // 预热期间立即点击曲线工具：当帧清掉 ws-prewarming 并保持根可见、body 收起
+    const curveBtn = document.querySelector('.wtr button[aria-label="曲线"]') as HTMLElement;
+    expect(curveBtn).not.toBeNull();
+    fireEvent.click(curveBtn);
+    expect(cocDuringWarm.classList.contains('ws-prewarming')).toBe(false);
+    expect(cocDuringWarm.style.opacity).toBe('');
+    expect(cocDuringWarm).not.toHaveAttribute('hidden');
+    expect(cocDuringWarm.querySelector('.coc__body')).toHaveAttribute('hidden');
+
+    // 后续 rAF 排空：不得把已打开的 .coc 重新写回 hidden，同时其余隐藏子页签正常收尾
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(cocDuringWarm).not.toHaveAttribute('hidden');
+    expect(cocDuringWarm.querySelector('.coc__body')).toHaveAttribute('hidden');
   });
 });

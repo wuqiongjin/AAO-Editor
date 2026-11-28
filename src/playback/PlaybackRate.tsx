@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Gauge } from 'lucide-react';
 import IconButton from '../ui/IconButton';
 import { t } from '../i18n';
+import { useOncePrewarmLayout, useWorkspacePrewarmMount } from '../pages/workspace/WorkspacePrewarmContext';
 import {
   PLAYBACK_RATE_RANGE,
   SIM_PLAYBACK_RATE_PRESETS,
@@ -33,12 +34,17 @@ export interface PlaybackRateProps {
   value: number;
   /** 改倍速（写回共享单点，再由消费方转发到各自引擎） */
   onChange: (rate: number) => void;
+  /** 仅工作台侧开启空闲保活与分帧光栅预热（issue 265）；预览页保持按需挂载 */
+  prewarm?: boolean;
 }
 
-export default function PlaybackRate({ value, onChange }: PlaybackRateProps) {
+export default function PlaybackRate({ value, onChange, prewarm = false }: PlaybackRateProps) {
   const [draft, setDraft] = useState(() => String(value));
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const { shouldMount, prewarmMounted } = useWorkspacePrewarmMount(open, prewarm ? undefined : false);
+  useOncePrewarmLayout(prewarmMounted, panelRef, open);
   /** 正在手填（见组件头注：此刻不让 `value` 覆盖草稿） */
   const editingRef = useRef(false);
   const { min, max } = PLAYBACK_RATE_RANGE;
@@ -114,8 +120,8 @@ export default function PlaybackRate({ value, onChange }: PlaybackRateProps) {
         onClick={togglePanel}
       />
 
-      {open && (
-        <div className="pv-rate__panel" role="menu" aria-label={t('preview.video.rate')}>
+      {shouldMount && (
+        <div ref={panelRef} className="pv-rate__panel" role="menu" aria-label={t('preview.video.rate')} hidden={!open}>
           {SIM_PLAYBACK_RATE_PRESETS.map((r) => (
             <button
               key={r}

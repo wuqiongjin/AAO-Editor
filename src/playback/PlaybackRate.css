@@ -35,6 +35,10 @@
   box-shadow: var(--shadow-md);
 }
 
+.pv-rate__panel[hidden] {
+  display: none;
+}
+
 /* 常用档一列（0.25× … 2×），当前档点亮成强调色 */
 .pv-rate__option {
   padding: 5px 10px;

@@ -91,8 +91,10 @@ export default memo(function CurveOptionsCapsule() {
   useCapsuleMaxHeight(rootRef, visible);
   useCapsuleWheelContainment(rootRef, visible);
 
-  // 即使胶囊首次挂载时就已处于展开态，也要对隐藏的另一页签（如形状模板）完成一次性字体/排版预热
-  useOncePrewarmLayout(prewarmMounted, visible ? bodyRef : rootRef, false);
+  // 即使胶囊首次挂载时就已处于展开态，也要对隐藏的子页签（如形状模板 / 缓动）完成分帧预热，
+  // 且用户中途切入工具或切换页签时保留可见态并仅补预热剩余 `[hidden]` 子页签。
+  const activeTab = curveConfig.templateId ? 'template' : 'easing';
+  useOncePrewarmLayout(prewarmMounted, rootRef, { visible, bodyOpen: open, activeTab });
 
   if (!shouldMount) return null;
 

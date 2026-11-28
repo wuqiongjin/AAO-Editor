@@ -21,6 +21,15 @@
   animation: ccap-pop 140ms var(--ease);
 }
 
+.ccap[hidden],
+.ccap__body[hidden] {
+  display: none;
+}
+
+:root[data-ws-playing="true"] .ccap {
+  animation: none;
+}
+
 @keyframes ccap-pop {
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: none; }

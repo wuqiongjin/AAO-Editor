@@ -41,6 +41,8 @@ export interface UsePlaybackCoordinatorOptions {
   setIsPlaying: (v: boolean) => void;
   /** 登记暂停或定位的 scrollTop 回声。 */
   onProgrammaticScroll?: (top: number) => void;
+  /** 会话已知滚动范围（virtualHeight - surface.h）：避免播放 rAF 开头读 scrollHeight/clientHeight 引发强制回流 */
+  knownMaxScrollRef?: React.RefObject<number | null>;
 }
 
 export interface UsePlaybackCoordinatorReturn {
@@ -59,7 +61,7 @@ export interface UsePlaybackCoordinatorReturn {
 export function usePlaybackCoordinator(opts: UsePlaybackCoordinatorOptions): UsePlaybackCoordinatorReturn {
   const {
     engine, scrollModel, scrollContainerRef, canvasRef,
-    ctxDuration, setChartDuration, setCurrentSeconds, setIsPlaying, onProgrammaticScroll,
+    ctxDuration, setChartDuration, setCurrentSeconds, setIsPlaying, onProgrammaticScroll, knownMaxScrollRef,
   } = opts;
 
   const [isPlaying, setIsPlayingState] = useState(false);
@@ -68,9 +70,17 @@ export function usePlaybackCoordinator(opts: UsePlaybackCoordinatorOptions): Use
   const scrubbingRef = useRef(false);
   const lastHudAtRef = useRef(0);
   const lastScrollSyncAtRef = useRef(0);
+  const fallbackMaxScrollRef = useRef(0);
+  const lastSyncedScrollTopRef = useRef(0);
   // ctxDuration 走 ref：RAF 循环不依赖 React state 重新创建
   const durationRef = useRef(ctxDuration);
   durationRef.current = ctxDuration;
+
+  const resolveMaxScroll = useCallback(
+    (container: HTMLDivElement | null) =>
+      knownMaxScrollRef?.current ?? (container ? container.scrollHeight - container.clientHeight : 0),
+    [knownMaxScrollRef],
+  );
 
   const stopPlayback = useCallback(() => {
     isPlayingRef.current = false;
@@ -88,18 +98,19 @@ export function usePlaybackCoordinator(opts: UsePlaybackCoordinatorOptions): Use
       const container = scrollContainerRef.current as HTMLDivElement | null;
       const canvas = canvasRef.current;
       if (scrollModel) {
-        const maxScroll = container ? container.scrollHeight - container.clientHeight : 0;
+        const maxScroll = resolveMaxScroll(container);
         const { scrollY, scrollTop } = scrollModel.scrollTargetForSeconds(sec, maxScroll);
         canvas?.setScrollY(scrollY);
         if (container && (scrollTop === 0 || Math.abs(scrollTop - container.scrollTop) > 0.5)) {
           onProgrammaticScroll?.(scrollTop);
+          lastSyncedScrollTopRef.current = scrollTop;
           container.scrollTop = scrollTop;
         }
       }
     }
     canvasRef.current?.setPlaybackActive?.(false);
     setIsPlaying(false);
-  }, [engine, scrollModel, setIsPlaying, setCurrentSeconds, canvasRef, scrollContainerRef, onProgrammaticScroll]);
+  }, [engine, scrollModel, setIsPlaying, setCurrentSeconds, canvasRef, scrollContainerRef, onProgrammaticScroll, resolveMaxScroll]);
 
   const startPlaybackLoop = useCallback(() => {
     if (playbackRafRef.current !== undefined) cancelAnimationFrame(playbackRafRef.current);
@@ -109,6 +120,9 @@ export function usePlaybackCoordinator(opts: UsePlaybackCoordinatorOptions): Use
     canvasRef.current?.setPlaybackActive?.(true);
     lastHudAtRef.current = 0;
     lastScrollSyncAtRef.current = 0;
+    const initContainer = scrollContainerRef.current as HTMLDivElement | null;
+    fallbackMaxScrollRef.current = initContainer ? initContainer.scrollHeight - initContainer.clientHeight : 0;
+    lastSyncedScrollTopRef.current = initContainer ? initContainer.scrollTop : 0;
     const estimator = new RefreshRateEstimator((classified) => {
       canvasRef.current?.setFrameInterval?.(classified);
     });
@@ -131,19 +145,20 @@ export function usePlaybackCoordinator(opts: UsePlaybackCoordinatorOptions): Use
         return;
       }
       const container = scrollContainerRef.current as HTMLDivElement | null;
-      const maxScroll = container ? container.scrollHeight - container.clientHeight : 0;
+      const maxScroll = knownMaxScrollRef?.current ?? fallbackMaxScrollRef.current;
       const { scrollY, scrollTop } = model.scrollTargetForSeconds(current, maxScroll);
       canvas.setScrollY(scrollY);
-      // issue 213：DOM scrollTop 降频至约 30fps (~33ms) 同步，消除 120Hz 下高频重排与合成器颠簸
-      if (container && now - lastScrollSyncAtRef.current >= DOM_SCROLL_SYNC_PERIOD_MS && Math.abs(scrollTop - container.scrollTop) > 0.5) {
+      // issue 213 / 265：DOM scrollTop 降频至约 30fps (~33ms) 同步，并用 ref 比较避免每帧读 scrollTop 触发回流
+      if (container && now - lastScrollSyncAtRef.current >= DOM_SCROLL_SYNC_PERIOD_MS && Math.abs(scrollTop - lastSyncedScrollTopRef.current) > 0.5) {
         lastScrollSyncAtRef.current = now;
+        lastSyncedScrollTopRef.current = scrollTop;
         container.scrollTop = scrollTop;
       }
       e.tick();
       playbackRafRef.current = requestAnimationFrame(loop);
     };
     playbackRafRef.current = requestAnimationFrame(loop);
-  }, [engine, scrollModel, canvasRef, scrollContainerRef, setCurrentSeconds, stopPlayback]);
+  }, [engine, scrollModel, canvasRef, scrollContainerRef, setCurrentSeconds, stopPlayback, knownMaxScrollRef]);
 
   /** 启动播放的唯一入口（issue 152：togglePlay 与 jumpToMarker 共用，不再各写一份 play().then）。 */
   const startPlayback = useCallback(() => {
@@ -182,19 +197,20 @@ export function usePlaybackCoordinator(opts: UsePlaybackCoordinatorOptions): Use
       // issue 75：滚动条 DOM scrollTop 必须与画布**同源**写入（与 RAF 循环同一口径）。
       // 此前 seek 只推画布，滚动条停在旧位置；切页回来第一次滚动就用陈旧 scrollTop
       // 反算 scrollY，把画布拉回旧播放位置。
-      const maxScroll = container ? container.scrollHeight - container.clientHeight : 0;
+      const maxScroll = resolveMaxScroll(container);
       const { scrollY, scrollTop } = model.scrollTargetForSeconds(clamped, maxScroll);
       if (scrubbingRef.current) canvas.setScrollY(scrollY, 'playbar');
       else canvas.setScrollY(scrollY);
       if (container && Math.abs(scrollTop - container.scrollTop) > 0.5) {
         onProgrammaticScroll?.(scrollTop);
+        lastSyncedScrollTopRef.current = scrollTop;
         container.scrollTop = scrollTop;
       }
     }
     if (!engine.isPlaying && (isPlayingRef.current || playbackRafRef.current !== undefined)) {
       stopPlayback();
     }
-  }, [engine, scrollModel, canvasRef, scrollContainerRef, setCurrentSeconds, stopPlayback, onProgrammaticScroll]);
+  }, [engine, scrollModel, canvasRef, scrollContainerRef, setCurrentSeconds, stopPlayback, onProgrammaticScroll, resolveMaxScroll]);
 
   /**
    * 回跳播放起点（ADR-0004 §4 / issue 152）：起点是**秒**，直接交给 `seek` ——

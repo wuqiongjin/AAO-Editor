@@ -915,54 +915,240 @@ export type SettingsPatch = Partial<{
   cachePolicy?: Partial<AppSettings['cachePolicy']>;
 }>;
 
+function shallowEqualRecord(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  if (Object.is(a, b)) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || !Object.is(a[key], b[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function jsonValueEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!jsonValueEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA);
+  const keysB = Object.keys(recB);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(recB, key) || !jsonValueEqual(recA[key], recB[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeFlatSection<T extends object>(prev: T, patch: Partial<T> | undefined): T {
+  if (!patch) return prev;
+  const prevRec = prev as Record<string, unknown>;
+  const patchRec = patch as Record<string, unknown>;
+  let changed = false;
+  for (const key of Object.keys(patchRec)) {
+    const val = patchRec[key];
+    if (val !== undefined && !Object.is(val, prevRec[key])) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return prev;
+  const next: Record<string, unknown> = { ...prevRec };
+  for (const key of Object.keys(patchRec)) {
+    if (patchRec[key] !== undefined) next[key] = patchRec[key];
+  }
+  return next as T;
+}
+
+function mergeLayoutSection(
+  prev: AppSettings['layout'],
+  patch: AppSettings['layout'] | undefined,
+): AppSettings['layout'] {
+  if (!patch) return prev;
+  const patternDrawer =
+    patch.patternDrawer.open === prev.patternDrawer.open &&
+    patch.patternDrawer.width === prev.patternDrawer.width
+      ? prev.patternDrawer
+      : { open: patch.patternDrawer.open, width: patch.patternDrawer.width };
+  const projectList =
+    patch.projectList.width === prev.projectList.width
+      ? prev.projectList
+      : { width: patch.projectList.width };
+  const curveCapsuleOpen = patch.curveCapsuleOpen;
+  if (
+    patternDrawer === prev.patternDrawer &&
+    projectList === prev.projectList &&
+    curveCapsuleOpen === prev.curveCapsuleOpen
+  ) {
+    return prev;
+  }
+  return { patternDrawer, projectList, curveCapsuleOpen };
+}
+
+function mergeVisualSection(
+  prev: AppSettings['visual'],
+  patch: Partial<AppSettings['visual']> | undefined,
+): AppSettings['visual'] {
+  if (!patch) return prev;
+  const noteSkin = patch.noteSkin
+    ? (shallowEqualRecord(patch.noteSkin as Record<string, unknown>, prev.noteSkin as Record<string, unknown>)
+      ? prev.noteSkin
+      : patch.noteSkin)
+    : prev.noteSkin;
+  let backgroundSkin = prev.backgroundSkin;
+  if (patch.backgroundSkin !== undefined) {
+    if (
+      prev.backgroundSkin &&
+      shallowEqualRecord(patch.backgroundSkin as Record<string, unknown>, prev.backgroundSkin as Record<string, unknown>)
+    ) {
+      backgroundSkin = prev.backgroundSkin;
+    } else {
+      backgroundSkin = patch.backgroundSkin;
+    }
+  }
+  if (noteSkin === prev.noteSkin && backgroundSkin === prev.backgroundSkin) {
+    return prev;
+  }
+  return { ...prev, ...patch, noteSkin, backgroundSkin };
+}
+
+function mergeProjectsSection(
+  prev: AppSettings['projects'],
+  patch: Partial<AppSettings['projects']> | undefined,
+): AppSettings['projects'] {
+  if (!patch) return prev;
+  const sort = patch.sort ?? prev.sort;
+  const importWithChart = patch.importWithChart ?? prev.importWithChart;
+  const songSort = patch.songSort
+    ? (patch.songSort.key === prev.songSort.key && patch.songSort.dir === prev.songSort.dir
+      ? prev.songSort
+      : patch.songSort)
+    : prev.songSort;
+  if (sort === prev.sort && importWithChart === prev.importWithChart && songSort === prev.songSort) {
+    return prev;
+  }
+  return { sort, importWithChart, songSort };
+}
+
+function mergeExportSection(
+  prev: AppSettings['export'],
+  patch: Partial<AppSettings['export']> | undefined,
+): AppSettings['export'] {
+  if (!patch) return prev;
+  const rawOpening = patch.opening ? mergeOpening(prev.opening, patch.opening) : prev.opening;
+  const opening = jsonValueEqual(rawOpening, prev.opening) ? prev.opening : rawOpening;
+  const rawEnding = patch.ending
+    ? normalizeEnding({ ...prev.ending, ...patch.ending }, prev.ending)
+    : prev.ending;
+  const ending =
+    rawEnding.enabled === prev.ending.enabled && rawEnding.stamp === prev.ending.stamp
+      ? prev.ending
+      : rawEnding;
+  const next = mergeFlatSection(prev, {
+    ...patch,
+    opening,
+    ending,
+  });
+  return next;
+}
+
 /** 字段级更新助手：M2 收口，ConfigContext 改用此函数做单字段写回，避免重读+整对象覆盖。 */
 export function updateSettings(prev: AppSettings, patch: SettingsPatch): AppSettings {
-  return {
+  const shortcutLast = patch.shortcutLast
+    ? (() => {
+        const normalized = normalizeShortcutMasks(patch.shortcutLast);
+        return shallowEqualRecord(normalized, prev.shortcutLast) ? prev.shortcutLast : normalized;
+      })()
+    : prev.shortcutLast;
+  const shortcuts = patch.shortcuts
+    ? (shallowEqualRecord(patch.shortcuts as unknown as Record<string, unknown>, prev.shortcuts as unknown as Record<string, unknown>)
+      ? prev.shortcuts
+      : patch.shortcuts)
+    : prev.shortcuts;
+  const curve = patch.curve
+    ? (() => {
+        const normalized = normalizeCurveConfig(patch.curve);
+        return jsonValueEqual(normalized, prev.curve) ? prev.curve : normalized;
+      })()
+    : prev.curve;
+  const beatSnapCycleList = patch.beatSnapCycleList !== undefined
+    ? (() => {
+        const normalized = normalizeBeatSnapCycleList(patch.beatSnapCycleList);
+        return normalized.length === prev.beatSnapCycleList.length &&
+          normalized.every((v, i) => v === prev.beatSnapCycleList[i])
+          ? prev.beatSnapCycleList
+          : normalized;
+      })()
+    : prev.beatSnapCycleList;
+  const patternPaste = patch.patternPaste
+    ? (() => {
+        const nextWithBpm =
+          typeof patch.patternPaste.withBpm === 'boolean' ? patch.patternPaste.withBpm : prev.patternPaste.withBpm;
+        return nextWithBpm === prev.patternPaste.withBpm ? prev.patternPaste : { withBpm: nextWithBpm };
+      })()
+    : prev.patternPaste;
+  const patternLibrary = patch.patternLibrary?.sort
+    ? (() => {
+        const normalized = normalizePatternSort(patch.patternLibrary.sort, prev.patternLibrary.sort);
+        return normalized.key === prev.patternLibrary.sort.key && normalized.direction === prev.patternLibrary.sort.direction
+          ? prev.patternLibrary
+          : { sort: normalized };
+      })()
+    : prev.patternLibrary;
+  const cachePolicy = patch.cachePolicy
+    ? (() => {
+        const normalized = normalizeCachePolicy({ ...prev.cachePolicy, ...patch.cachePolicy }, prev.cachePolicy);
+        return normalized.maxIdleDays === prev.cachePolicy.maxIdleDays &&
+          normalized.maxMegabytes === prev.cachePolicy.maxMegabytes
+          ? prev.cachePolicy
+          : normalized;
+      })()
+    : prev.cachePolicy;
+
+  const next: AppSettings = {
     schemaVersion: 1,
     theme: patch.theme ?? prev.theme,
     uiLanguage: patch.uiLanguage ?? prev.uiLanguage,
     uiTypeScale: patch.uiTypeScale !== undefined ? normalizeUiTypeScale(patch.uiTypeScale, prev.uiTypeScale) : prev.uiTypeScale,
     uiFontStack: patch.uiFontStack !== undefined ? normalizeUiFontStack(patch.uiFontStack, prev.uiFontStack) : prev.uiFontStack,
     autoCheck: patch.autoCheck ?? prev.autoCheck,
-    layout: patch.layout ?? prev.layout,
-    shortcuts: patch.shortcuts ?? prev.shortcuts,
-    shortcutLast: patch.shortcutLast ? normalizeShortcutMasks(patch.shortcutLast) : prev.shortcutLast,
-    audio: { ...prev.audio, ...(patch.audio ?? {}) },
-    display: { ...prev.display, ...(patch.display ?? {}) },
-    visual: { ...prev.visual, ...(patch.visual ?? {}) },
-    curve: patch.curve ? normalizeCurveConfig(patch.curve) : prev.curve,
+    layout: mergeLayoutSection(prev.layout, patch.layout),
+    shortcuts,
+    shortcutLast,
+    audio: mergeFlatSection(prev.audio, patch.audio),
+    display: mergeFlatSection(prev.display, patch.display),
+    visual: mergeVisualSection(prev.visual, patch.visual),
+    curve,
     beatSnap: patch.beatSnap !== undefined ? normalizeBeatSnap(patch.beatSnap) : prev.beatSnap,
-    beatSnapCycleList: patch.beatSnapCycleList !== undefined ? normalizeBeatSnapCycleList(patch.beatSnapCycleList) : prev.beatSnapCycleList,
+    beatSnapCycleList,
     seekStepBackSeconds: patch.seekStepBackSeconds !== undefined ? normalizeSeekStepSeconds(patch.seekStepBackSeconds) : prev.seekStepBackSeconds,
     seekStepForwardSeconds: patch.seekStepForwardSeconds !== undefined ? normalizeSeekStepSeconds(patch.seekStepForwardSeconds) : prev.seekStepForwardSeconds,
-    // 段内浅合并；非布尔值不写入（脏值不会顶掉上一次的有效偏好）
-    patternPaste: {
-      withBpm: typeof patch.patternPaste?.withBpm === 'boolean' ? patch.patternPaste.withBpm : prev.patternPaste.withBpm,
-    },
-    // 片段库偏好（issue 192）：段内浅合并
-    patternLibrary: {
-      sort: patch.patternLibrary?.sort ? normalizePatternSort(patch.patternLibrary.sort, prev.patternLibrary.sort) : prev.patternLibrary.sort,
-    },
-    playbar: { ...prev.playbar, ...(patch.playbar ?? {}) },
-    projects: { ...prev.projects, ...(patch.projects ?? {}) },
-    preview: { ...prev.preview, ...(patch.preview ?? {}) },
-    // `opening` 是嵌套对象：段内浅合并会把 `items` 整个抹掉（改 `enabled` 就丢三项开关）
-    // ⇒ 显式合并一层（定案：缺字段回落 true、改一项不抹掉其它项）
-    export: {
-      ...prev.export,
-      ...(patch.export ?? {}),
-      opening: mergeOpening(prev.export.opening, patch.export?.opening),
-      // `ending` 是平铺对象：段内浅合并就够（没有 `opening.items` 那种第二层）
-      ending: normalizeEnding(
-        { ...prev.export.ending, ...(patch.export?.ending ?? {}) },
-        prev.export.ending,
-      ),
-    },
-    // 社区素材缓存回收策略（票 18）：整段归一化，缺段 / 脏值回落默认档
-    cachePolicy: patch.cachePolicy
-      ? normalizeCachePolicy({ ...prev.cachePolicy, ...patch.cachePolicy }, prev.cachePolicy)
-      : prev.cachePolicy,
+    patternPaste,
+    patternLibrary,
+    playbar: mergeFlatSection(prev.playbar, patch.playbar),
+    projects: mergeProjectsSection(prev.projects, patch.projects),
+    preview: mergeFlatSection(prev.preview, patch.preview),
+    export: mergeExportSection(prev.export, patch.export),
+    cachePolicy,
   };
+
+  return shallowEqualRecord(next as unknown as Record<string, unknown>, prev as unknown as Record<string, unknown>)
+    ? prev
+    : next;
 }
 
 /**

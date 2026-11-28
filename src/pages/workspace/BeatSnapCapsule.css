@@ -62,6 +62,14 @@
   animation: bsc-pop 140ms var(--ease);
 }
 
+.bsc__pop[hidden] {
+  display: none;
+}
+
+:root[data-ws-playing="true"] .bsc__pop {
+  animation: none;
+}
+
 @keyframes bsc-pop {
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: none; }

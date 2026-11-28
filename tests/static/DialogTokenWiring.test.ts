@@ -83,10 +83,11 @@ describe('issue 16 · 弹窗样式一律走 token', () => {
     expect(uiCss).toMatch(/\.action-btn--danger-solid\s*\{[^}]*var\(--danger-btn\)/);
   });
 
-  it('弹窗有入场动效，且给 reduce-motion 留了退路', () => {
+  it('弹窗有入场动效，且给 reduce-motion 与工作台播放态留了退路', () => {
     expect(uiCss).toMatch(/animation:\s*dialog-in/);
     expect(uiCss).toMatch(/animation:\s*dialog-scrim-in/);
     expect(uiCss).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
+    expect(uiCss).toMatch(/\[data-ws-playing="true"\]\s+\.dialog,\s*:root\[data-ws-playing="true"\]\s+\.dialog__scrim\s*\{[^}]*animation:\s*none/);
   });
 
   it('头尾色带（--bg-inset）被面板圆角裁掉：壳必须 overflow: hidden', () => {

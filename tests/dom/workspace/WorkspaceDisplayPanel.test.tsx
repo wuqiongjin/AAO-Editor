@@ -4,7 +4,7 @@ import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { AppNavProvider } from '@/src/layouts/AppNav';
-import { ConfigProvider } from '@/src/app/providers/ConfigProvider';
+import { ConfigProvider, useConfig } from '@/src/app/providers/ConfigProvider';
 import WorkspaceDisplayPanel from '@/src/pages/workspace/WorkspaceDisplayPanel';
 import { WorkspacePrewarmContext } from '@/src/pages/workspace/WorkspacePrewarmContext';
 import { defaultSettings } from '@/src/settings/AppSettings';
@@ -473,6 +473,50 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
       expect(notPrevented).toBe(true);
       expect(seen).toHaveLength(1);
       expect(seen[0]!.cancelBubble).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('issue 265 · 收起保活态下修改无关设置段（curve / beatSnap / layout），隐藏面板节点与内容不陪跑重渲', () => {
+    vi.useFakeTimers();
+    try {
+      seedZhSettings();
+      function Driver() {
+        const { setCurveConfig, setBeatSnap, setCurveCapsuleOpen, settings } = useConfig();
+        return (
+          <>
+            <button type="button" onClick={() => setCurveConfig({ ...settings.curve, precision: 32 })}>mut-curve</button>
+            <button type="button" onClick={() => setBeatSnap(16)}>mut-snap</button>
+            <button type="button" onClick={() => setCurveCapsuleOpen(true)}>mut-layout</button>
+            <WorkspaceDisplayPanel />
+          </>
+        );
+      }
+      render(
+        <WorkspacePrewarmContext.Provider value={true}>
+          <ConfigProvider>
+            <Driver />
+          </ConfigProvider>
+        </WorkspacePrewarmContext.Provider>,
+      );
+      act(() => { vi.advanceTimersByTime(50); });
+
+      const panelEl = document.querySelector('.wdp__panel') as HTMLElement;
+      expect(panelEl).toHaveAttribute('hidden');
+      const firstSlider = panelEl.querySelector('input[type="range"]') as HTMLInputElement;
+      // 在隐藏面板子节点上记录一次引用标记：若 WorkspaceDisplayPanelBody 被重新协调或替换，结构检查可感知
+      let rendersAfterMutation = 0;
+      const observer = new MutationObserver(() => { rendersAfterMutation += 1; });
+      observer.observe(panelEl, { childList: true, subtree: true, attributes: true, characterData: true });
+
+      fireEvent.click(screen.getByRole('button', { name: 'mut-curve' }));
+      fireEvent.click(screen.getByRole('button', { name: 'mut-snap' }));
+      fireEvent.click(screen.getByRole('button', { name: 'mut-layout' }));
+      observer.disconnect();
+
+      expect(panelEl.querySelector('input[type="range"]')).toBe(firstSlider);
+      expect(rendersAfterMutation).toBe(0);
     } finally {
       vi.useRealTimers();
     }

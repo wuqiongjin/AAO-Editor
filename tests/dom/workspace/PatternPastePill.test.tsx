@@ -85,8 +85,8 @@ describe('issue 186 · 片段粘贴胶囊', () => {
     click('card');
     expect(pill()).toHaveTextContent('含 BPM (200 → -120)');
     // 负值只给那个数字上危险色
-    expect(screen.getByText('-120')).toHaveClass('is-negative');
-    expect(screen.getByText('200')).not.toHaveClass('is-negative');
+    expect(within(pill()).getByText('-120')).toHaveClass('is-negative');
+    expect(within(pill()).getByText('200')).not.toHaveClass('is-negative');
   });
 
   it('点开可切：选「不含 BPM」落 settings，胶囊文案随之变化', () => {

@@ -24,7 +24,7 @@ const FOCUSABLE = [
 
 export default function Dialog({
   size = 'md', role = 'dialog', raised, title, hint, head, description,
-  clipBody, onClose, closeOnScrim = true, footer, footerAlign = 'end', children,
+  clipBody, onClose, closeOnScrim = true, footer, footerAlign = 'end', hidden = false, scrimRef, children,
 }: {
   size?: DialogSize;
   role?: 'dialog' | 'alertdialog';
@@ -46,6 +46,9 @@ export default function Dialog({
   /** 底栏动作区：默认靠右；工具条形态（谱面代码）用 footerAlign="start" */
   footer: ReactNode;
   footerAlign?: 'end' | 'start';
+  /** 仅用于工作台首帧光栅预热（hidden 时不接管 Esc/Tab 与焦点回归） */
+  hidden?: boolean;
+  scrimRef?: React.RefObject<HTMLDivElement | null>;
   children?: ReactNode;
 }) {
   const labelId = useId();
@@ -57,13 +60,14 @@ export default function Dialog({
   // 打开它的那枚元素要在**渲染期**记下来：提交阶段确认键就会 autoFocus，
   // 等 useEffect 再读 activeElement 读到的已经是确认键了（issue 13 的经验）。
   const openerRef = useRef<HTMLElement | null>(null);
-  if (openerRef.current === null) openerRef.current = document.activeElement as HTMLElement | null;
+  if (!hidden && openerRef.current === null) openerRef.current = document.activeElement as HTMLElement | null;
 
   // 关掉后把焦点还给打开它的那枚元素：否则键盘用户被丢回 body，得重新 Tab 一遍。
   // 它可能已经不在文档里（卡片菜单关了）——那时 focus 是空操作，无副作用。
   useEffect(() => () => openerRef.current?.focus?.(), []);
 
   useEffect(() => {
+    if (hidden) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         // 忽略长按的自动重复（连发会连吃多档）
@@ -90,10 +94,15 @@ export default function Dialog({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, []);
+  }, [hidden]);
 
   return createPortal(
-    <div className={`dialog__scrim${raised ? ' dialog__scrim--raised' : ''}`} onMouseDown={closeOnScrim ? onClose : undefined}>
+    <div
+      ref={scrimRef}
+      className={`dialog__scrim${raised ? ' dialog__scrim--raised' : ''}`}
+      onMouseDown={closeOnScrim && !hidden ? onClose : undefined}
+      hidden={hidden}
+    >
       <div
         ref={panelRef}
         className={`dialog dialog--${size}`}

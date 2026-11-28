@@ -213,6 +213,11 @@ html.has-classic-scrollbar .ccp__grid {
   min-height: 23px;
 }
 
+.ccp__free-ctrl[hidden],
+.ccp__pills[hidden] {
+  display: none;
+}
+
 .ccp__ctrl-label {
   font-size: 11.5px;
   color: var(--text-muted);

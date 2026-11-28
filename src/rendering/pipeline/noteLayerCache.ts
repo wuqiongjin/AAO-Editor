@@ -575,6 +575,8 @@ export function createNoteLayerCache(options: {
   /** issue 195：本帧与**实际视口**相交的瓦片 id —— 淘汰时优先保护，避免暂停帧重建 padding 块时
    *  把唯一覆盖视口的块挤掉（那会得到 `blitted=0` 的整屏空白帧）。 */
   let protectedTiles: ReadonlySet<number> = new Set();
+  /** 播放期 pos 几何失效若恰逢视口暂为空（如纵向比例重锚过渡帧），待首个有效视口帧补挂直绘兜底。 */
+  let playingGeometryFallbackPending = false;
 
   function isTileStale(t: Tile, es: number): boolean {
     return !t.empty && Math.abs(es / t.refScale - 1) > STALE_TOL;
@@ -717,6 +719,7 @@ export function createNoteLayerCache(options: {
     tiles.clear();
     prefetchAfter = 0;
     deferredScrollTiles.clear();
+    playingGeometryFallbackPending = false;
     basis = null;
     rebuildCursor = null;
     protectedTiles = new Set();
@@ -792,6 +795,9 @@ export function createNoteLayerCache(options: {
     deferredScrollTiles.clear();
     if (rc.playing && hadBasis) {
       for (const id of viewIds) deferredScrollTiles.add(id);
+      playingGeometryFallbackPending = viewIds.length === 0;
+    } else {
+      playingGeometryFallbackPending = false;
     }
   }
 
@@ -994,8 +1000,10 @@ export function createNoteLayerCache(options: {
       if ((!keepPlayingFallback && (!sameScale || rc.zoomGesture)) || fullInvalidated ||
           (!rc.playing && (pausedFromPlaying || previous?.notes !== rc.notes)) || (movedWhilePaused && !manualScroll)) {
         deferredScrollTiles.clear();
+        playingGeometryFallbackPending = false;
         if (movedWhilePaused && !manualScroll) prefetchAfter = 0;
-      } else if (manualScroll || deferredScrollTiles.size > 0) {
+      } else if (manualScroll || deferredScrollTiles.size > 0 || (rc.playing && playingGeometryFallbackPending)) {
+        if (rc.playing && viewIds.length > 0) playingGeometryFallbackPending = false;
         for (const id of deferredScrollTiles) {
           if (!viewIds.includes(id)) deferredScrollTiles.delete(id);
         }

@@ -7,7 +7,7 @@ import PatternLibraryDrawer from './PatternLibraryDrawer';
 import CurveOptionsCapsule from './CurveOptionsCapsule';
 import PatternPastePill from './PatternPastePill';
 import './WorkspacePage.css';
-import { ChartCodeEditorProvider } from '../../chart/components/code-editor/ChartCodeEditorProvider';
+import { ChartCodeEditorProvider, useChartCodeEditor } from '../../chart/components/code-editor/ChartCodeEditorProvider';
 import FinalVirtualCanvas, { type FinalVirtualCanvasHandle } from '../../chart/components/canvas/FinalVirtualCanvas';
 import { formatKey, type FunctionId } from '../../settings/ShortcutConfig';
 import WorkspacePlayBar from './WorkspacePlayBar';
@@ -43,8 +43,35 @@ import { usePatternLibrary } from '../../patterns/usePatternLibrary';
 import { useSaveSelectionPattern } from './useSaveSelectionPattern';
 import { t } from '../../i18n';
 import { CrashBoundaryHost } from '../../diagnostics/CrashBoundary';
-import { WorkspacePrewarmContext } from './WorkspacePrewarmContext';
+import { WorkspacePaintPrewarmContext, WorkspacePrewarmContext, useOncePrewarmLayout } from './WorkspacePrewarmContext';
 import { WorkspaceChartHeightContext } from './useCapsuleMaxHeight';
+import Dialog from '../../ui/Dialog';
+import ActionBtn from '../../ui/ActionBtn';
+
+const NOOP = () => {};
+
+/** 工作台激活就绪态下预热一次通用弹窗壳（Dialog）样式与 GPU 光栅缓存，完成后立即卸载 */
+function WorkspaceDialogPrewarm({ active }: { active: boolean }) {
+  const { target } = useChartCodeEditor();
+  const [warmed, setWarmed] = useState(false);
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const ready = active && !warmed && target === null;
+  const onDone = useCallback(() => setWarmed(true), []);
+  useOncePrewarmLayout(ready, scrimRef, false, undefined, ready, onDone);
+  if (!ready) return null;
+  return (
+    <Dialog
+      size="lg"
+      hidden
+      scrimRef={scrimRef}
+      onClose={NOOP}
+      title={t('chartCode.full')}
+      footer={<ActionBtn onClick={NOOP}>{t('chartCode.close')}</ActionBtn>}
+    >
+      <div className="chart-code-modal__editor" />
+    </Dialog>
+  );
+}
 
 interface EditorProps {
   /** issue 28 页面壳表面契约（Q16）：false 时暂停播放并抑制全局输入 */
@@ -502,6 +529,17 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
     if (!active) stopPlayback();
   }, [active, stopPlayback]);
 
+  // issue 265：工作台播放态下通过根属性关闭压在画布上的胶囊/弹层/弹窗入场渐变动画
+  useEffect(() => {
+    const root = document.documentElement;
+    if (active && isPlaying) {
+      root.dataset.wsPlaying = 'true';
+      return () => { delete root.dataset.wsPlaying; };
+    }
+    delete root.dataset.wsPlaying;
+    return undefined;
+  }, [active, isPlaying]);
+
   // 删除选中的音符；播放起点通过双击旗标删除，不属于音符选区。
   const deleteSelectedNotes = useCallback(() => {
     if (isReadOnly) {
@@ -653,13 +691,17 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
 
   // Editor 不消费 dismissError（音频页已直接调 session）；chartEndKey 归谱面视口会话内部消费（候选 4）
 
+  const paintPrewarmEnabled = active && !preparing;
+
   return (
     // issue 59 §2：弹窗打开态提到 Editor ——「谱面代码」按钮（顶栏）与「音符代码」工具（画布）
     // 共用同一个弹窗组件，故 target 必须挂在两者共同的祖先上。
     // issue 45：拆除 key={projectId} 破坏性整页重挂载，由 ChartCodeEditorProvider.projectId、
     // ChartSwitcher 与 FinalVirtualCanvas 各自随 projectId 显式重置瞬态状态，保留 Canvas 与缓存壳。
     <WorkspacePrewarmContext.Provider value={restoreEnabled}>
+    <WorkspacePaintPrewarmContext.Provider value={paintPrewarmEnabled}>
     <ChartCodeEditorProvider projectId={projectId} readOnly={isReadOnly} onReadonlyReject={triggerReadonlyPrompt}>
+    <WorkspaceDialogPrewarm active={paintPrewarmEnabled} />
     <div className="ws-loading-host" aria-busy={preparing}>
     <div className="ws-shell" inert={preparing || undefined} aria-hidden={preparing || undefined}>
       <WorkspaceToolRail />
@@ -732,7 +774,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
           seekNoCursor={!canPlay && ctxIsPlaying}
           shortcutKey={formatKey(shortcutConfig.play)}
           timePrecision={settings.display.timePrecision}
-          rateSlot={<PlaybackRate value={rate} onChange={setRate} />}
+          rateSlot={<PlaybackRate value={rate} onChange={setRate} prewarm />}
           timeSlot={settings.playbar.markerButton && (
             <PlaybackMarkerButton
               seconds={markerSeconds}
@@ -792,6 +834,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
       document.body,
     )}
     </ChartCodeEditorProvider>
+    </WorkspacePaintPrewarmContext.Provider>
     </WorkspacePrewarmContext.Provider>
   );
 };
