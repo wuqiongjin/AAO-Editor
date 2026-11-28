@@ -46,6 +46,22 @@ describe('basic-editor 246 · 曲线选项胶囊高度上限与滚动封口', ()
     expect(rule(PANEL_CSS, '.ccp__grid')).toMatch(/overscroll-behavior:\s*contain/);
   });
 
+  it('262 · 经典滚动条补偿只在 gate class 下生效，且安装先于 React 渲染', () => {
+    const grid = rule(PANEL_CSS, '.ccp__grid');
+    expect(grid).toMatch(/overflow-y:\s*auto/);
+    expect(grid).toMatch(/max-height:\s*228px/);
+    expect(grid).not.toMatch(/(?:^|;)\s*height\s*:/);
+    expect(grid).not.toMatch(/scrollbar-gutter/);
+
+    const gated = rule(PANEL_CSS, 'html.has-classic-scrollbar .ccp__grid');
+    expect(gated).toMatch(/scrollbar-gutter:\s*stable\s*;/);
+    expect(gated).toMatch(/margin-right:\s*calc\(-1 \* var\(--ccp-scrollbar-gutter,\s*0px\)\)\s*;/);
+
+    const main = readStripped('src/main.tsx');
+    expect(main).toMatch(/installClassicScrollbarGutter\(\)/);
+    expect(main.search(/installClassicScrollbarGutter\(\)/)).toBeLessThan(main.indexOf('createRoot('));
+  });
+
   it('两枚胶囊共用同一套外壳行为（高度 + 滚轮），不各写一份', () => {
     for (const file of ['src/pages/workspace/CurveOptionsCapsule.tsx', 'src/pages/workspace/PatternPastePill.tsx']) {
       const src = readStripped(file);

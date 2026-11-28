@@ -253,6 +253,7 @@
 - **257 macOS 修饰键展示、⌘Q 退出通道与能耗门禁**（[257](./issues/257-macOS修饰键展示与退出通道及能耗门禁.md)，`Type: grilling`，resolved / 2026-11-27 macos-latest 冒烟绿）—— **定了什么** = Mac 界面 `ctrl` 显示为 ⌘（Control 仍同义）；**⌘Q 只退出不再镜像**（Control+Q 仍镜像，Win/Linux 出厂 `ctrl+q` 不动，快捷键页该条写 ⌃Q；⌘A/⌘S 这轮不动）；红叉维持 211 关窗不退出；不改 `backgroundThrottling` / Retina / 120Hz；GitHub `macos-latest` 打包 job 冒烟验电源锁与进程退出。**真机冒烟揪出根因** = `nativeTheme.on('updated')` 下同值回写 `themeSource='system'` 再次触发 `updated` 的永动循环，主消息循环永不 idle 导致 `app.quit()` 的 `QuitWhenIdle` 等不到；修成同值跳过。不装本机 macOS 虚拟机。
 - **258 工作台播放条倍速弹层被谱面画布遮挡**（[258](./issues/258-工作台播放条倍速弹层被谱面画布遮挡.md)，`Type: bug`，resolved / 2026-11-28 已实现并锁测，待页面验收）—— `.ws-canvas-col > .play-bar--workspace` 对齐 `.ws-topbar` 补 `position: relative; z-index: 25`，`.play-bar--preview` 补 `position: relative; z-index: 2` 压过 `.pv-field__pending`（1），保留 `.play-bar` 的 `contain: layout style` 并新增 `contain` 宿主层叠静态锁与 Playwright 命中冒烟。
 - **259 播放中切换节拍吸附谱面音符闪空**（[259](./issues/259-播放中切换节拍吸附谱面音符闪空.md)，`Type: bug`，resolved / 2026-11-28 已实现并锁测，待页面验收）—— **改成什么** = 常规谱面播放中切节拍吸附不闪空；显示项变更保留旧瓦片过渡、几何项变更走直绘兜底直至新瓦片就绪。
+- **262 形状模板分类切换横向跳动**（[262](./issues/262-形状模板分类切换横向跳动.md)，`Type: bug`，resolved / 2026-11-28 启动期条件补偿完成并锁测，待页面验收）—— **改成什么** = 经典滚动条下把槽推入面板 padding，卡片几何等同原始无滚动条态；overlay / 旧浏览器保持原行为。
 
 ## Not yet specified
 
