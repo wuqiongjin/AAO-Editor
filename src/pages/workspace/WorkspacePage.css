@@ -69,6 +69,10 @@
 
 .ws-canvas-col > .play-bar--workspace {
   border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
+  /* 票 258：.play-bar 启用了 contain: layout style，隐式建了 level 0 层叠上下文；
+     对齐 .ws-topbar 显式抬高到 z-index: 25，保证倍速弹层压过 .ws-chart-area 内粘性画布（zIndex: 1） */
+  position: relative;
+  z-index: 25;
 }
 
 .ws-chart-area {
