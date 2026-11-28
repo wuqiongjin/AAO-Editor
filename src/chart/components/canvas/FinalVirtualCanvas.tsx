@@ -164,6 +164,51 @@ const MIN_SCALE = 0.1;
 const offsetVirtualY = (offsetPx: number | undefined, scale: number) =>
     (offsetPx != null && offsetPx > 0 && scale > 0 ? offsetPx / scale : 0);
 
+interface LayoutRenderFlags {
+    hoverActive: boolean;
+    selectionBoxActive: boolean;
+    penActive: boolean;
+    slideBufferActive: boolean;
+    curveDraftActive: boolean;
+    hasSelection: boolean;
+}
+
+interface LayoutRenderSnapshot {
+    visualDeps: readonly unknown[];
+    armedTool: string | null;
+    curveConfig: unknown;
+    flags: LayoutRenderFlags;
+}
+
+/**
+ * 局部 Chrome 状态（armedTool / curveConfig）变化时判断是否真正影响画布像素（issue 260）：
+ * 当所有其它视觉输入均未变、且无悬停预览/进行中手势/草稿/删除态选区变色时，跳过同步 renderCanvas()。
+ */
+function shouldRenderCanvasOnLayoutChange(
+    ref: { current: LayoutRenderSnapshot | null },
+    next: LayoutRenderSnapshot,
+): boolean {
+    const prev = ref.current;
+    if (!prev || prev.visualDeps.some((dep, i) => !Object.is(dep, next.visualDeps[i]))) {
+        ref.current = next;
+        return true;
+    }
+    const { flags } = next;
+    const toolChanged = prev.armedTool !== next.armedTool;
+    const curveChanged = prev.curveConfig !== next.curveConfig;
+    const deleteColorDiff = (prev.armedTool === 'delete' || next.armedTool === 'delete') && flags.hasSelection;
+    const hasInteractivePreview =
+        flags.hoverActive ||
+        flags.selectionBoxActive ||
+        flags.penActive ||
+        flags.slideBufferActive ||
+        flags.curveDraftActive;
+    const needsToolPaint = toolChanged && (hasInteractivePreview || deleteColorDiff);
+    const needsCurvePaint = curveChanged && next.armedTool === 'curve' && (flags.curveDraftActive || flags.penActive);
+    ref.current = next;
+    return needsToolPaint || needsCurvePaint;
+}
+
 const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanvasProps>(({
     projectId,
     judgeLineOffsetY,
@@ -989,6 +1034,27 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
     const activeRef = useRef<boolean>(active ?? true);
     activeRef.current = active ?? true;
 
+    const lastLayoutRenderRef = useRef<LayoutRenderSnapshot | null>(null);
+    const layoutSnapshotRef = useRef<LayoutRenderSnapshot | null>(null);
+    layoutSnapshotRef.current = {
+        visualDeps: [
+            notes, selectedItems, viewport, gestureSnap, slideBuffer, beatDisplay,
+            hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered,
+            skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality,
+            noteIcons, background, curveDraft, bpmEdit, expandedBpmGroupKey, scale, surf,
+        ],
+        armedTool,
+        curveConfig,
+        flags: {
+            hoverActive: hoverPos !== null,
+            selectionBoxActive: gestureSnap.selectionBox !== null,
+            penActive: gestureSnap.penActive,
+            slideBufferActive: slideBuffer !== null,
+            curveDraftActive: curveDraft !== null,
+            hasSelection: selectedItems.length > 0,
+        },
+    };
+
     useLayoutEffect(() => {
         if (Math.abs(scale - prevScalePropRef.current) > 1e-9) {
             const now = performance.now();
@@ -1006,6 +1072,8 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             return; // 待重渲染后再绘制
         }
         if (!activeRef.current) return;
+        const snap = layoutSnapshotRef.current;
+        if (snap && !shouldRenderCanvasOnLayoutChange(lastLayoutRenderRef, snap)) return;
         renderCanvas();
     }, [renderCanvas, viewport.scale, geometry, scale, armZoomGesture]);
 

@@ -1,18 +1,29 @@
-// 画布胶囊的高度上限（票 246）：胶囊浮在画布区里，**最高只能长到「画布区可视高 − 上下留白」**。
+// 画布胶囊的高度上限（票 246 / 票 260）：胶囊浮在画布区里，**最高只能长到「画布区可视高 − 上下留白」**。
 //
-// 胶囊挂在 `.ws-chart-area`（overflow: auto）内的 sticky 层里，`.ccap` 又是绝对定位、`top: 10px`，
-// 所以它的包含块就是那层 sticky —— 高度正好是画布区可视高。面板一旦靠内容自然撑高，
-// 短窗口下就会顶出画布区：末行落在可视区外，而当时的胶囊没有任何内部滚动可救。
-//
-// 做法：把上限量进 `--capsule-max-h`，由 `.ccap { max-height }` 吃掉（CSS 侧还有
-// `min(60vh, 480px)` 的退路，供量不到画布区的环境使用）；多出来的高度交给面板自己滚。
-import { useLayoutEffect, type RefObject } from 'react';
+// 票 260：消除在 `useLayoutEffect` 中同步调用 `getBoundingClientRect` + `getComputedStyle` 后写回
+// `--capsule-max-h` 触发的二次同步排版抖动。工作台页面已通过 `useSurfaceSize` 持有画布区可视高
+// (`surface.h`)，优先经 `WorkspaceChartHeightContext` 直接派生高度上限；无上下文注入的独立挂载
+// 场景再退回 `ResizeObserver` 异步回调的 `entry.contentRect.height` + 声明上缘偏移 `CAPSULE_TOP_GAP`。
+import { createContext, useContext, useLayoutEffect, type RefObject } from 'react';
 
-/** 胶囊与画布区下缘留的空隙；上缘由实测的 `top` 决定，不在这里硬编码 */
+/** 胶囊上缘偏移默认值（与 CanvasCapsule.css `.ccap { top: 10px }` 对齐） */
+export const CAPSULE_TOP_GAP = 10;
+
+/** 胶囊与画布区下缘留的空隙 */
 export const CAPSULE_BOTTOM_GAP = 10;
 
 /** 再怎么挤也留一条可用高度：顶栏 30px + 至少一行配置，不至于只剩个标题条 */
 export const CAPSULE_MIN_HEIGHT = 96;
+
+/** 由工作台页面注入当前画布区可视高度（`surface?.h ?? null`），避免胶囊挂载当帧额外量盒模型 */
+export const WorkspaceChartHeightContext = createContext<number | null>(null);
+
+function applyMaxHeightVar(el: HTMLElement, hostHeight: number): void {
+  const next = `${capsuleMaxHeight(hostHeight, CAPSULE_TOP_GAP)}px`;
+  if (el.style.getPropertyValue('--capsule-max-h') !== next) {
+    el.style.setProperty('--capsule-max-h', next);
+  }
+}
 
 /** 画布区可视高 → 胶囊可用的最大高度（扣掉上缘偏移与下缘留白，且不低于最小可用高度） */
 export function capsuleMaxHeight(hostHeight: number, topGap: number): number {
@@ -26,34 +37,33 @@ export function capsuleMaxHeight(hostHeight: number, topGap: number): number {
 
 /**
  * @param rootRef 胶囊根（`.ccap`）
- * @param visible 胶囊此刻是否在场：不在场时根节点还没挂上，量也量不到
+ * @param visible 胶囊此刻是否在场（供无上下文兜底路径按需挂接 ResizeObserver）
  */
 export function useCapsuleMaxHeight(
   rootRef: RefObject<HTMLDivElement | null>,
   visible: boolean,
 ): void {
-  useLayoutEffect(() => {
-    if (!visible) return;
-    const el = rootRef.current;
-    // offsetParent = 画布区的 sticky 层，它的高度就是画布区可视高
-    const host = el?.offsetParent as HTMLElement | null;
-    if (!el || !host) return;
+  const knownHostHeight = useContext(WorkspaceChartHeightContext);
 
-    const apply = () => {
-      const hostRect = host.getBoundingClientRect();
-      // 上缘偏移取**声明值**而非实测 rect：入场动画 `ccap-pop` 带 translateY(-4px)，
-      // 首帧量 rect 会少 4px，上限就多给 4px，面板正好贴到画布区底边。
-      const declaredTop = Number.parseFloat(getComputedStyle(el).top);
-      const topGap = Number.isFinite(declaredTop)
-        ? declaredTop
-        : el.getBoundingClientRect().top - hostRect.top;
-      el.style.setProperty('--capsule-max-h', `${capsuleMaxHeight(hostRect.height, topGap)}px`);
-    };
-    apply();
-    // 窗口缩放、拖侧栏都会改画布区高度；没有 ResizeObserver 的环境（jsdom）只留初次结果
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(apply);
+  // 已知容器高度路径：无依赖检查 O(1) 幂等写入，确保空闲预热首次挂出 DOM 节点当帧即具备高度上限
+  useLayoutEffect(() => {
+    if (knownHostHeight == null || !Number.isFinite(knownHostHeight) || knownHostHeight <= 0) return;
+    const el = rootRef.current;
+    if (el) applyMaxHeightVar(el, knownHostHeight);
+  });
+
+  // 独立测试/无上下文兜底路径：仅在节点挂接后经 ResizeObserver 异步回调测量
+  useLayoutEffect(() => {
+    if (knownHostHeight != null && Number.isFinite(knownHostHeight) && knownHostHeight > 0) return;
+    const el = rootRef.current;
+    if (!el || !visible) return;
+    const host = el.parentElement;
+    if (!host || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect.height;
+      if (h && h > 0) applyMaxHeightVar(el, h);
+    });
     observer.observe(host);
     return () => observer.disconnect();
-  }, [rootRef, visible]);
+  }, [rootRef, visible, knownHostHeight]);
 }

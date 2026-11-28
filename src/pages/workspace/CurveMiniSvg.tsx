@@ -1,4 +1,5 @@
 // 曲线与形状模板的共享迷你 SVG 图标组件（收起胶囊、模板卡片、缓动预览台共用）。
+import { memo } from 'react';
 import type { EasingFamily, EasingType } from '../../chart/editing/Easing';
 import type { ShapeTemplate } from '../../chart/editing/ShapeTemplates';
 import type { TemplateExtraValue } from '../../chart/types';
@@ -56,15 +57,7 @@ function CurveSvgFrame({
   );
 }
 
-export function MiniTemplateSvg({
-  template,
-  width = 46,
-  height = 48,
-  mirrored = false,
-  ampScale = 1,
-  densityScale = 1,
-  extra,
-}: {
+interface MiniTemplateSvgProps {
   template: ShapeTemplate;
   width?: number;
   height?: number;
@@ -72,7 +65,32 @@ export function MiniTemplateSvg({
   ampScale?: number;
   densityScale?: number;
   extra?: Record<string, TemplateExtraValue>;
-}) {
+}
+
+function shallowEqualExtra(
+  a?: Record<string, TemplateExtraValue>,
+  b?: Record<string, TemplateExtraValue>,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+export const MiniTemplateSvg = memo(function MiniTemplateSvg({
+  template,
+  width = 46,
+  height = 48,
+  mirrored = false,
+  ampScale = 1,
+  densityScale = 1,
+  extra,
+}: MiniTemplateSvgProps) {
   const geometry = buildTemplateSvgPath(template, width, height, {
     mirrored,
     ampScale,
@@ -91,9 +109,17 @@ export function MiniTemplateSvg({
       dotRadius="2.3"
     />
   );
-}
+}, (prev, next) => (
+  prev.template === next.template &&
+  prev.width === next.width &&
+  prev.height === next.height &&
+  prev.mirrored === next.mirrored &&
+  prev.ampScale === next.ampScale &&
+  prev.densityScale === next.densityScale &&
+  shallowEqualExtra(prev.extra, next.extra)
+));
 
-export function MiniEasingSvg({
+export const MiniEasingSvg = memo(function MiniEasingSvg({
   family,
   type,
   width = 76,
@@ -115,4 +141,4 @@ export function MiniEasingSvg({
       dotRadius="2.2"
     />
   );
-}
+});

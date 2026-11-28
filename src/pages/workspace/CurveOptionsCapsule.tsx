@@ -14,6 +14,7 @@ import { MiniEasingSvg, MiniTemplateSvg } from './CurveMiniSvg';
 import { curveConfigSummary } from './curveLabels';
 import { useCapsuleMaxHeight } from './useCapsuleMaxHeight';
 import { useCapsuleWheelContainment } from './useCapsuleWheelContainment';
+import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
 import './CanvasCapsule.css';
 import './CurveOptionsCapsule.css';
 
@@ -83,12 +84,17 @@ export default memo(function CurveOptionsCapsule() {
   const visible = armedTool === 'curve';
   const open = settings.layout.curveCapsuleOpen;
   const rootRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const pillRef = useRef<HTMLButtonElement>(null);
+  const { shouldMount, prewarmMounted } = useWorkspacePrewarmMount(visible);
   const toggle = useCallback(() => setCurveCapsuleOpen(!open), [open, setCurveCapsuleOpen]);
   useCapsuleMaxHeight(rootRef, visible);
   useCapsuleWheelContainment(rootRef, visible);
 
-  if (!visible) return null;
+  // 即使胶囊首次挂载时就已处于展开态，也要对隐藏的另一页签（如形状模板）完成一次性字体/排版预热
+  useOncePrewarmLayout(prewarmMounted, visible ? bodyRef : rootRef, false);
+
+  if (!shouldMount) return null;
 
   const activeTemplate = curveConfig.templateId ? shapeTemplateById(curveConfig.templateId) : undefined;
   const openOnTemplate = open && activeTemplate !== undefined;
@@ -123,7 +129,7 @@ export default memo(function CurveOptionsCapsule() {
   );
 
   return (
-    <div className={`ccap coc${open ? ' is-open' : ''}`} ref={rootRef}>
+    <div className={`ccap coc${open ? ' is-open' : ''}`} ref={rootRef} hidden={!visible}>
       {open ? (
         <div className="coc__head">
           <CapsuleToggle open className="ccap__pill coc__pill-main" pillRef={pillRef} onToggle={toggle}>
@@ -141,11 +147,9 @@ export default memo(function CurveOptionsCapsule() {
           {pillInner}
         </CapsuleToggle>
       )}
-      {open && (
-        <div className="ccap__body coc__body" role="group" aria-label={t('curve.title')}>
-          <CurveConfigPanel config={curveConfig} onChange={setCurveConfig} />
-        </div>
-      )}
+      <div ref={bodyRef} className="ccap__body coc__body" role="group" aria-label={t('curve.title')} hidden={!open}>
+        <CurveConfigPanel config={curveConfig} onChange={setCurveConfig} />
+      </div>
     </div>
   );
 });

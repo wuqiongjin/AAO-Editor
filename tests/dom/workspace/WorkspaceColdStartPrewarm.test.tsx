@@ -217,4 +217,32 @@ describe('chart-projects 44 · 冷启动后台工作台延迟预热与竞态守�
     expect(s.getSpy).toHaveBeenCalledWith('p1');
     expect(s.loadSpy).toHaveBeenCalledOnce();
   });
+
+  it('issue 260 · 冷启动停在非工作台页时不提前挂载显示设置与曲线胶囊；空闲预热后再以 hidden 保活', async () => {
+    vi.useFakeTimers();
+    const s = setup(true);
+
+    // 冷启动停在工程页且目录未就绪前，不抢跑挂载重型二级面板
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(document.querySelector('.wdp__panel')).toBeNull();
+    expect(document.querySelector('.coc')).toBeNull();
+
+    // 放行目录并在工程页空闲窗口后，预热接管并以 hidden 保活（读屏不可见）
+    await act(async () => {
+      s.backend.releaseList();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+
+    const displayPanel = document.querySelector('.wdp__panel') as HTMLElement | null;
+    const curveCapsule = document.querySelector('.coc') as HTMLElement | null;
+    expect(displayPanel).not.toBeNull();
+    expect(displayPanel).toHaveAttribute('hidden');
+    expect(curveCapsule).not.toBeNull();
+    expect(curveCapsule).toHaveAttribute('hidden');
+    expect(screen.queryByRole('dialog', { name: '画布显示设置' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '曲线配置' })).toBeNull();
+  });
 });

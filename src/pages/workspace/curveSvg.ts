@@ -17,6 +17,32 @@ export interface SvgCurveGeometry {
 
 type Pt2D = { x: number; y: number };
 
+const SVG_GEOMETRY_CACHE_LIMIT = 256;
+const templateSvgCache = new Map<string, SvgCurveGeometry>();
+const easingSvgCache = new Map<string, SvgCurveGeometry>();
+
+function cachedGeometry(
+  cache: Map<string, SvgCurveGeometry>,
+  key: string,
+  compute: () => SvgCurveGeometry,
+): SvgCurveGeometry {
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const value = compute();
+  if (cache.size >= SVG_GEOMETRY_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+  return value;
+}
+
+function serializeExtraKey(extra: Record<string, TemplateExtraValue>): string {
+  const keys = Object.keys(extra).sort();
+  if (keys.length === 0) return '';
+  return keys.map((k) => `${k}=${String(extra[k])}`).join('&');
+}
+
 /** 将一段或多段中心线折线转成 SVG stroke 路径与对称半宽带体多边形 */
 function runsToSvgGeometry(runs: Pt2D[][], halfBand: number, startPt: [number, number], endPt: [number, number]): SvgCurveGeometry {
   const strokePath = runs
@@ -54,50 +80,53 @@ export function buildTemplateSvgPath(
   const padX = opts?.padX ?? 6;
   const padY = opts?.padY ?? 5;
   const resolvedExtra = resolveTemplateExtra(tp, opts?.extra);
-  const rawPts = tp.sample ? tp.sample(1, 32, densityScale, resolvedExtra) : tp.points;
+  const cacheKey = `${tp.id}|${width}|${height}|${mirrored ? 1 : 0}|${ampScale}|${densityScale}|${padX}|${padY}|${serializeExtraKey(resolvedExtra)}`;
+  return cachedGeometry(templateSvgCache, cacheKey, () => {
+    const rawPts = tp.sample ? tp.sample(1, 32, densityScale, resolvedExtra) : tp.points;
 
-  const y0 = height - padY;
-  const y1 = padY;
-  const isEndpointInterp = templateMappingMode(tp) === 'endpoint-interp';
-  const inset = Math.min(padX + (width > 28 ? 3 : 0), width * 0.25);
-  const cx = width / 2;
-  const x0 = isEndpointInterp ? inset : cx;
-  const x1 = isEndpointInterp ? width - inset : cx;
-  const maxSwing = (cx - padX) * 0.88;
-  const mapX = (off: number) => Math.max(2, Math.min(width - 2,
-    isEndpointInterp
-      ? x0 + (x1 - x0) * off
-      : cx + relativeChordOffset(off, mirrored, tp, resolvedExtra) * ampScale * maxSwing,
-  ));
-  const startPt: [number, number] = [x0, y0];
-  const endPt: [number, number] = [x1, y1];
-  const all: (Pt2D & { t: number })[] = [
-    { t: 0, x: x0, y: y0 },
-    ...rawPts.map((p) => ({
-      t: p.t,
-      x: mapX(p.off),
-      y: y0 - p.t * (y0 - y1),
-    })),
-    { t: 1, x: x1, y: y1 },
-  ];
+    const y0 = height - padY;
+    const y1 = padY;
+    const isEndpointInterp = templateMappingMode(tp) === 'endpoint-interp';
+    const inset = Math.min(padX + (width > 28 ? 3 : 0), width * 0.25);
+    const cx = width / 2;
+    const x0 = isEndpointInterp ? inset : cx;
+    const x1 = isEndpointInterp ? width - inset : cx;
+    const maxSwing = (cx - padX) * 0.88;
+    const mapX = (off: number) => Math.max(2, Math.min(width - 2,
+      isEndpointInterp
+        ? x0 + (x1 - x0) * off
+        : cx + relativeChordOffset(off, mirrored, tp, resolvedExtra) * ampScale * maxSwing,
+    ));
+    const startPt: [number, number] = [x0, y0];
+    const endPt: [number, number] = [x1, y1];
+    const all: (Pt2D & { t: number })[] = [
+      { t: 0, x: x0, y: y0 },
+      ...rawPts.map((p) => ({
+        t: p.t,
+        x: mapX(p.off),
+        y: y0 - p.t * (y0 - y1),
+      })),
+      { t: 1, x: x1, y: y1 },
+    ];
 
-  // Δt === 0 时分段，不连接同拍水平跳转线段
-  const runs: Pt2D[][] = [];
-  let cur: Pt2D[] = [all[0]!];
-  for (let i = 1; i < all.length; i++) {
-    if (Math.abs(all[i]!.t - all[i - 1]!.t) < 1e-6) {
-      if (cur.length >= 2) runs.push(cur);
-      cur = [all[i]!];
-    } else {
-      cur.push(all[i]!);
+    // Δt === 0 时分段，不连接同拍水平跳转线段
+    const runs: Pt2D[][] = [];
+    let cur: Pt2D[] = [all[0]!];
+    for (let i = 1; i < all.length; i++) {
+      if (Math.abs(all[i]!.t - all[i - 1]!.t) < 1e-6) {
+        if (cur.length >= 2) runs.push(cur);
+        cur = [all[i]!];
+      } else {
+        cur.push(all[i]!);
+      }
     }
-  }
-  if (cur.length >= 2) runs.push(cur);
+    if (cur.length >= 2) runs.push(cur);
 
-  const halfBand = tp.adjustableDensity
-    ? Math.max(1.4, width * 0.05)
-    : Math.max(2.0, width * 0.08);
-  return runsToSvgGeometry(runs, halfBand, startPt, endPt);
+    const halfBand = tp.adjustableDensity
+      ? Math.max(1.4, width * 0.05)
+      : Math.max(2.0, width * 0.08);
+    return runsToSvgGeometry(runs, halfBand, startPt, endPt);
+  });
 }
 
 /** 为缓动函数生成竖向 SVG 轨迹（左下 → 右上） */
@@ -109,17 +138,20 @@ export function buildEasingSvgPath(
   padX = 6,
   padY = 5,
 ): SvgCurveGeometry {
-  const fn = easing(family, type);
-  const x0 = padX + 3;
-  const x1 = width - padX - 3;
-  const y0 = height - padY;
-  const y1 = padY;
-  const steps = 32;
-  const pts: Pt2D[] = [];
-  for (let k = 0; k <= steps; k++) {
-    const t = k / steps;
-    const x = Math.max(1.5, Math.min(width - 1.5, x0 + (x1 - x0) * fn(t)));
-    pts.push({ x, y: y0 + (y1 - y0) * t });
-  }
-  return runsToSvgGeometry([pts], Math.max(2.2, width * 0.085), [x0, y0], [x1, y1]);
+  const cacheKey = `${family}|${type}|${width}|${height}|${padX}|${padY}`;
+  return cachedGeometry(easingSvgCache, cacheKey, () => {
+    const fn = easing(family, type);
+    const x0 = padX + 3;
+    const x1 = width - padX - 3;
+    const y0 = height - padY;
+    const y1 = padY;
+    const steps = 32;
+    const pts: Pt2D[] = [];
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const x = Math.max(1.5, Math.min(width - 1.5, x0 + (x1 - x0) * fn(t)));
+      pts.push({ x, y: y0 + (y1 - y0) * t });
+    }
+    return runsToSvgGeometry([pts], Math.max(2.2, width * 0.085), [x0, y0], [x1, y1]);
+  });
 }

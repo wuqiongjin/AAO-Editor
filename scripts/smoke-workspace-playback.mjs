@@ -1,6 +1,7 @@
 // 工作台播放期交互回归冒烟脚本（Playwright，需 dev server）：
 //   - issue 258：工作台播放条倍速弹层（.pv-rate__panel）命中与切档不被画布遮挡
 //   - issue 259：播放中滚轮/弹窗/快捷键切换节拍吸附及拖动显示设置滑杆/开关均真实改值，且无音符闪空（zeroBlitFrames === 0、几何项走直绘兜底）
+//   - issue 260：播放中首次/重复点击「画布显示设置」与展开态切入「曲线」工具/形状模板页零 >50ms LongTask、零闪空且弹层命中正常
 //
 // 用法：
 //   node scripts/smoke-workspace-playback.mjs [--url=http://localhost:5173/]
@@ -24,9 +25,9 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`断言失败：${msg}`);
 }
 
-// 零外部语料依赖：合成一段包含单键、滑条的 160 BPM 密集谱面（持续 ~24s）
+// 零外部语料依赖：合成一段包含单键、滑条的 160 BPM 密集谱面（持续 ~48s，覆盖全部播放期回归探针）
 const notes = [{ type: 'BPM', beat: 0, bpm: 160 }];
-for (let b = 0; b < 64; b += 0.5) {
+for (let b = 0; b < 128; b += 0.5) {
   notes.push({ type: 'Single', beat: b, lane: Math.floor(b * 2) % 7 });
 }
 notes.push({
@@ -78,10 +79,50 @@ try {
   await page.waitForSelector('.ws-chart-area canvas', { timeout: 15000 });
   await page.waitForTimeout(600);
 
-  // 2. 启动工作台播放
+  // 2. 启动工作台播放，并开启基线对照 + 帧采样 + #260 LongTask / Click 事件耗时监测
+  await page.evaluate(() => {
+    window.__probeBaselineActive = true;
+    window.__probeBaselineLongTasks = [];
+    window.__probe260Active = false;
+    window.__probe260LongTasks = [];
+    window.__probe260ClickDurations = [];
+    window.__probe260TileCount = 0;
+    window.__probe260ZeroBlit = 0;
+    window.__probeLongTaskObserver = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        const item = {
+          name: entry.name,
+          duration: Math.round(entry.duration * 10) / 10,
+          startTime: Math.round(entry.startTime * 10) / 10,
+        };
+        if (window.__probeBaselineActive) window.__probeBaselineLongTasks.push(item);
+        if (window.__probe260Active) window.__probe260LongTasks.push(item);
+      }
+    });
+    window.__probeLongTaskObserver.observe({ type: 'longtask', buffered: false });
+    try {
+      window.__probeEventObserver = new PerformanceObserver((list) => {
+        if (!window.__probe260Active) return;
+        for (const entry of list.getEntries()) {
+          if (entry.name === 'click') {
+            window.__probe260ClickDurations.push({
+              startTime: Math.round(entry.startTime * 10) / 10,
+              duration: Math.round(entry.duration * 10) / 10,
+              processingMs: Math.round((entry.processingEnd - entry.processingStart) * 10) / 10,
+            });
+          }
+        }
+      });
+      window.__probeEventObserver.observe({ type: 'event', durationThreshold: 16, buffered: false });
+    } catch {
+      // 忽略不支持 event timing 的环境
+    }
+  });
+
   const playBtn = page.locator('.play-bar--workspace .play-bar__play-btn');
   await playBtn.click();
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(600);
+  await page.evaluate(() => { window.__probeBaselineActive = false; });
 
   // 3. issue 258：点击播放条「倍速」按钮，校验 .pv-rate__panel 命中不被画布遮挡并可切换档位
   const rateBtn = page.locator('.play-bar--workspace button[title="倍速"]');
@@ -139,6 +180,14 @@ try {
       origRecord(ms);
       if (window.__probe259Active) {
         window.__probe259Frames.push({ ms, info: { ...p.snapshot().info } });
+      } else if (window.__probe260Active) {
+        const snap = p.snapshot();
+        if (snap.info.layerMode === 'tiles') {
+          window.__probe260TileCount += 1;
+          if ((snap.info.blitted ?? 0) === 0 && (snap.info.deferred ?? 0) === 0) {
+            window.__probe260ZeroBlit += 1;
+          }
+        }
       }
     };
     window.__probe259Active = true;
@@ -175,10 +224,14 @@ try {
     const actual = await beatText();
     assert(actual === expected, `快捷键 ${key} 应切到 ${expected}，实际 ${actual}`);
   }
+  await page.waitForTimeout(200);
 
   const dispBtn = page.locator('.wdp button').first();
+  await page.evaluate(() => { window.__probe260Active = true; });
   await dispBtn.click();
   await page.locator('.wdp__panel').waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForTimeout(120);
+  await page.evaluate(() => { window.__probe260Active = false; });
 
   const dragRange = async (labelRegex, val) => {
     const inp = page.getByRole('slider', { name: labelRegex }).first();
@@ -216,7 +269,7 @@ try {
   await dragRange(/纵向比例|Vertical scale/i, 150);
   await page.waitForTimeout(180);
   await dragRange(/纵向比例|Vertical scale/i, 100);
-  await page.waitForTimeout(180);
+  await page.waitForTimeout(500);
 
   const probe259 = await page.evaluate(() => {
     window.__probe259Active = false;
@@ -230,6 +283,109 @@ try {
   assert(probe259.tileFrames > 0, '259 采样窗口应记录到 tiles 帧');
   assert(probe259.zeroBlitFrames === 0, `259 播放期切换采样窗口出现 ${probe259.zeroBlitFrames} 个零像素空白帧`);
   assert(probe259.deferredUsed > 0, `纵向比例变更未触发直绘兜底：${JSON.stringify(probe259)}`);
+
+  // 5. issue 260：关闭并重复点击「画布显示设置」、首次展开「曲线」胶囊与切换「形状模板」页、展开态重入曲线工具
+  const domIdentity = await page.evaluate(() => {
+    window.__prewarmedWdp = document.querySelector('.wdp__panel');
+    window.__prewarmedCoc = document.querySelector('.coc');
+    window.__probe260Active = true;
+    return {
+      hasWdp: Boolean(window.__prewarmedWdp),
+      hasCoc: Boolean(window.__prewarmedCoc),
+      cocHidden: window.__prewarmedCoc?.hasAttribute('hidden') ?? false,
+      noScrim: document.querySelector('.wdp-scrim') === null,
+    };
+  });
+  assert(domIdentity.hasWdp && domIdentity.hasCoc && domIdentity.cocHidden && domIdentity.noScrim,
+    `260 预热保活前置态异常: ${JSON.stringify(domIdentity)}`);
+  await page.keyboard.press('Escape');
+  await page.locator('.wdp__panel').waitFor({ state: 'hidden', timeout: 3000 });
+  await page.waitForTimeout(150);
+
+  // 重复点击显示设置并验证弹层命中不被遮挡
+  await dispBtn.click();
+  await page.locator('.wdp__panel').waitFor({ state: 'visible', timeout: 3000 });
+  const wdpHit = await page.evaluate(() => {
+    const panel = document.querySelector('.wdp__panel');
+    if (!panel) return { ok: false };
+    const r = panel.getBoundingClientRect();
+    const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { ok: Boolean(el && panel.contains(el)) };
+  });
+  assert(wdpHit.ok, '.wdp__panel 中心点 elementFromPoint 应命中面板内部');
+  await page.keyboard.press('Escape');
+  await page.locator('.wdp__panel').waitFor({ state: 'hidden', timeout: 3000 });
+  await page.waitForTimeout(150);
+
+  // 首次进入曲线工具 → 展开胶囊 → 切到「形状模板」页 → 切走再以展开态重入
+  const curveToolBtn = page.locator('.wtr button[aria-label="曲线"]');
+  const pointerToolBtn = page.locator('.wtr button[aria-label="指针"]');
+  await curveToolBtn.click();
+  const curvePill = page.locator('.coc .ccap__pill');
+  await curvePill.waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForTimeout(150);
+
+  await curvePill.click();
+  const curveBody = page.locator('.coc__body');
+  await curveBody.waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForTimeout(150);
+
+  await curveBody.getByRole('tab', { name: '形状模板' }).click();
+  await curveBody.getByRole('button', { name: '↰ 左偏' }).waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForTimeout(150);
+
+  // 切走工具再切回（展开态重入 ×2）
+  await pointerToolBtn.click();
+  await page.locator('.coc').waitFor({ state: 'hidden', timeout: 3000 });
+  await page.waitForTimeout(150);
+  await curveToolBtn.click();
+  await curveBody.waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForTimeout(150);
+  await pointerToolBtn.click();
+  await page.locator('.coc').waitFor({ state: 'hidden', timeout: 3000 });
+  await page.waitForTimeout(150);
+  await curveToolBtn.click();
+  await curveBody.waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForTimeout(150);
+
+  // 切回指针关闭浮层后，采集稳态播放帧与全程 zeroBlitFrames / LongTask(>50ms)
+  await pointerToolBtn.click();
+  await page.locator('.coc').waitFor({ state: 'hidden', timeout: 3000 });
+  await page.waitForTimeout(400);
+
+  const probe260 = await page.evaluate(() => {
+    window.__probe260Active = false;
+    window.__probeLongTaskObserver?.disconnect();
+    window.__probeEventObserver?.disconnect();
+    const sameWdpDom = document.querySelector('.wdp__panel') === window.__prewarmedWdp;
+    const sameCocDom = document.querySelector('.coc') === window.__prewarmedCoc;
+    const noScrim = document.querySelector('.wdp-scrim') === null;
+    const baselineLongTasks = (window.__probeBaselineLongTasks ?? []).filter((t) => t.duration > 50);
+    const baselineMaxMs = baselineLongTasks.reduce((m, t) => Math.max(m, t.duration), 0);
+    const longTasks = (window.__probe260LongTasks ?? []).filter((t) => t.duration > 50);
+    const clickEvents = window.__probe260ClickDurations ?? [];
+    const maxClickProcessingMs = clickEvents.reduce((m, e) => Math.max(m, e.processingMs), 0);
+    const clickLongTasks = longTasks.filter((lt) =>
+      clickEvents.some((ev) => lt.startTime <= ev.startTime + ev.duration + 16 && lt.startTime + lt.duration >= ev.startTime - 16),
+    );
+    return {
+      tileFrames: window.__probe260TileCount ?? 0,
+      zeroBlitFrames: window.__probe260ZeroBlit ?? 0,
+      sameWdpDom,
+      sameCocDom,
+      noScrim,
+      baselineMaxMs,
+      longTasks,
+      clickLongTasks,
+      maxClickProcessingMs,
+    };
+  });
+  console.log('[260 playbackProbe]', JSON.stringify(probe260));
+  assert(probe260.sameWdpDom && probe260.sameCocDom && probe260.noScrim, `260 保活 DOM 复用或零遮罩断言失败: ${JSON.stringify(probe260)}`);
+  assert(probe260.tileFrames > 0, '260 采样窗口应记录到 tiles 帧');
+  assert(probe260.zeroBlitFrames === 0, `260 采样窗口出现 ${probe260.zeroBlitFrames} 个零像素空白帧`);
+  assert(probe260.maxClickProcessingMs <= 50, `260 点击主线程处理超过 50ms: ${JSON.stringify(probe260)}`);
+  assert(probe260.clickLongTasks.length === 0, `260 交互点击窗口出现 >50ms LongTask: ${JSON.stringify(probe260.clickLongTasks)}`);
 
   // 停止播放收尾
   await playBtn.click();

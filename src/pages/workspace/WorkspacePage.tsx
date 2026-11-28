@@ -44,6 +44,7 @@ import { useSaveSelectionPattern } from './useSaveSelectionPattern';
 import { t } from '../../i18n';
 import { CrashBoundaryHost } from '../../diagnostics/CrashBoundary';
 import { WorkspacePrewarmContext } from './WorkspacePrewarmContext';
+import { WorkspaceChartHeightContext } from './useCapsuleMaxHeight';
 
 interface EditorProps {
   /** issue 28 页面壳表面契约（Q16）：false 时暂停播放并抑制全局输入 */
@@ -714,8 +715,10 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
                 judgeLineOffsetY={surface && judgeLineOffsetRatio > 0 ? Math.round(judgeLineOffsetRatio * surface.h) : undefined}
               />
             </CrashBoundaryHost>
-            <CurveOptionsCapsule />
-            <PatternPastePill />
+            <WorkspaceChartHeightContext.Provider value={surface?.h ?? null}>
+              <CurveOptionsCapsule />
+              <PatternPastePill />
+            </WorkspaceChartHeightContext.Provider>
           </div>
         </div>
         <WorkspacePlayBar

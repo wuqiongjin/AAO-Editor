@@ -2,10 +2,11 @@
 // issue 170：工作台顶栏「画布显示」浮层面板行为锁
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { AppNavProvider } from '@/src/layouts/AppNav';
 import { ConfigProvider } from '@/src/app/providers/ConfigProvider';
 import WorkspaceDisplayPanel from '@/src/pages/workspace/WorkspaceDisplayPanel';
+import { WorkspacePrewarmContext } from '@/src/pages/workspace/WorkspacePrewarmContext';
 import { defaultSettings } from '@/src/settings/AppSettings';
 import { setActiveUiLanguage } from '@/src/i18n';
 import { SETTINGS_KEY, seedZhSettings } from '@/tests/support/storage';
@@ -413,5 +414,67 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     fireEvent.click(resetBtn());
     fireEvent.click(within(panel()).getByRole('button', { name: '确认恢复' }));
     expect(stored().display.stretchCurveOnNodeDrag).toBe(false);
+  });
+
+  it('issue 260 · 空闲预热后保活挂载并用 hidden 隐藏，关闭态零可见角色、零遮罩与全局监听', () => {
+    vi.useFakeTimers();
+    try {
+      seedZhSettings();
+      const { rerender } = render(
+        <WorkspacePrewarmContext.Provider value={false}>
+          <ConfigProvider>
+            <WorkspaceDisplayPanel />
+          </ConfigProvider>
+        </WorkspacePrewarmContext.Provider>,
+      );
+
+      // 未允许预热时不抢跑挂载
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(document.querySelector('.wdp__panel')).toBeNull();
+
+      // 进入工作台空闲窗口后一次性预热挂载，并保持 hidden 收起
+      rerender(
+        <WorkspacePrewarmContext.Provider value={true}>
+          <ConfigProvider>
+            <WorkspaceDisplayPanel />
+          </ConfigProvider>
+        </WorkspacePrewarmContext.Provider>,
+      );
+      act(() => { vi.advanceTimersByTime(50); });
+
+      const prewarmedPanel = document.querySelector('.wdp__panel') as HTMLElement | null;
+      expect(prewarmedPanel).not.toBeNull();
+      expect(prewarmedPanel).toHaveAttribute('hidden');
+      expect(document.querySelector('.wdp-scrim')).toBeNull();
+      expect(screen.queryByRole('dialog', { name: '画布显示设置' })).toBeNull();
+      expect(screen.queryByRole('switch')).toBeNull();
+      expect(screen.queryByRole('slider')).toBeNull();
+
+      // 点开复用同一保活节点，不重新创建 DOM
+      fireEvent.click(trigger());
+      expect(panel()).toBe(prewarmedPanel);
+      expect(prewarmedPanel).not.toHaveAttribute('hidden');
+
+      // 打开帮助气泡后按 Esc 收起面板，气泡一并收起且 Esc 不残留全局拦截
+      fireEvent.click(pinchModeHelpBtn());
+      expect(screen.getByRole('tooltip')).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: '画布显示设置' })).toBeNull();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(prewarmedPanel).toHaveAttribute('hidden');
+      expect(document.querySelector('.wdp-scrim')).toBeNull();
+
+      // 关闭态下再按 Esc 不拦截事件冒泡
+      const seen: KeyboardEvent[] = [];
+      const onKey = (e: KeyboardEvent) => seen.push(e);
+      window.addEventListener('keydown', onKey);
+      const notPrevented = fireEvent.keyDown(window, { key: 'Escape' });
+      window.removeEventListener('keydown', onKey);
+      expect(notPrevented).toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.cancelBubble).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

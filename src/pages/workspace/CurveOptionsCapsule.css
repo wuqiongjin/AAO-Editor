@@ -138,3 +138,8 @@
   min-width: 310px;
   padding: 10px;
 }
+
+.coc[hidden],
+.coc__body[hidden] {
+  display: none;
+}

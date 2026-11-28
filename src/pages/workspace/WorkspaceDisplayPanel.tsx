@@ -11,6 +11,7 @@ import HelpHint from '../../ui/HelpHint';
 import { useDismissOnOutside } from '../../ui/useDismissOnOutside';
 import { getActiveUiLanguage, t, type MessageKey } from '../../i18n';
 import { buildGridOptions, buildQualityOptions } from '../displayPanelOptions';
+import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
 import './WorkspaceDisplayPanel.css';
 
 /** 时间精度选项（映射至 settings.timePrecision.* 键） */
@@ -123,11 +124,12 @@ function Percent({
 
 export default memo(function WorkspaceDisplayPanel() {
   const { settings, setDisplay, setPlaybar, setSeVolume } = useConfig();
-    const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const [confirmingReset, setConfirmingReset] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const { shouldMount, prewarmMounted } = useWorkspacePrewarmMount(open);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -140,6 +142,8 @@ export default memo(function WorkspaceDisplayPanel() {
     const next = panelLayoutFor(btn.getBoundingClientRect());
     setPos((prev) => (prev.top === next.top && prev.left === next.left ? prev : next));
   }, []);
+
+  useOncePrewarmLayout(prewarmMounted, panelRef, open, computePos);
 
   const toggle = useCallback(() => {
     if (!open) computePos();
@@ -190,10 +194,15 @@ export default memo(function WorkspaceDisplayPanel() {
     return noteSkinPresetLabel(normalizeNoteSkinSelection(settings.visual?.noteSkin)) ?? t('preview.display.skin.custom');
   }, [settings.visual?.noteSkin, lang]);
 
-  const qualityOptions = buildQualityOptions();
-  const gridOptions = buildGridOptions();
-  const precisionOptions = TIME_PRECISION_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }));
-  const pinchModeOptions = PINCH_MODE_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }));
+  const { qualityOptions, gridOptions, precisionOptions, pinchModeOptions } = useMemo(() => {
+    void lang;
+    return {
+      qualityOptions: buildQualityOptions(),
+      gridOptions: buildGridOptions(),
+      precisionOptions: TIME_PRECISION_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) })),
+      pinchModeOptions: PINCH_MODE_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) })),
+    };
+  }, [lang]);
 
   const handleReset = () => {
     setDisplay(defaultSettings().display);
@@ -215,15 +224,15 @@ export default memo(function WorkspaceDisplayPanel() {
         <SlidersHorizontal size={14} />
       </button>
 
-      {open && createPortal(
-        <>
-          <div
-            ref={panelRef}
-            className="pp-menu__panel is-portaled wdp__panel"
-            style={{ top: pos.top, left: pos.left }}
-            role="dialog"
-            aria-label={t('workspace.displaySettings')}
-          >
+      {shouldMount && createPortal(
+        <div
+          ref={panelRef}
+          className="pp-menu__panel is-portaled wdp__panel"
+          style={{ top: pos.top, left: pos.left }}
+          role="dialog"
+          aria-label={t('workspace.displaySettings')}
+          hidden={!open}
+        >
             <section className="wdp__group" aria-label={t('workspace.displayGroup.canvas')}>
               <div className="wdp__group-head">
                 <h3 className="wdp__group-title">{t('workspace.displayGroup.canvas')}</h3>
@@ -271,7 +280,7 @@ export default memo(function WorkspaceDisplayPanel() {
               </Row>
               <Row
                 label={t('settings.judgeLineOffset')}
-                hint={<HelpHint text={t('settings.judgeLineOffset.hint')} placement="down" />}
+                hint={<HelpHint text={t('settings.judgeLineOffset.hint')} placement="down" active={open} />}
               >
                 <Percent
                   label={t('settings.judgeLineOffset')}
@@ -369,7 +378,7 @@ export default memo(function WorkspaceDisplayPanel() {
               </Row>
               <Row
                 label={t('settings.pinchMode')}
-                hint={<HelpHint text={t('settings.pinchMode.hint')} placement="up" />}
+                hint={<HelpHint text={t('settings.pinchMode.hint')} placement="up" active={open} />}
               >
                 <Select<PinchMode>
                   label={t('settings.pinchMode')}
@@ -380,7 +389,7 @@ export default memo(function WorkspaceDisplayPanel() {
               </Row>
               <Row
                 label={t('settings.stretchCurveOnNodeDrag')}
-                hint={<HelpHint text={t('settings.stretchCurveOnNodeDrag.hint')} placement="up" />}
+                hint={<HelpHint text={t('settings.stretchCurveOnNodeDrag.hint')} placement="up" active={open} />}
               >
                 <Toggle
                   label={t('settings.stretchCurveOnNodeDrag')}
@@ -437,8 +446,7 @@ export default memo(function WorkspaceDisplayPanel() {
                 </div>
               )}
             </div>
-          </div>
-        </>,
+          </div>,
         document.body,
       )}
     </div>

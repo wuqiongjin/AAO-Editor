@@ -1,5 +1,5 @@
 // 曲线工具配置面板（issue 114 抽出；issue 235 图形化选型；issue 241 连续参数；issue 242 缓动页同为图形化选型）。
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import {
   CURVE_PRECISIONS, EASING_FAMILIES, EASING_TYPES,
   type CurvePrecision,
@@ -277,7 +277,7 @@ function ExtraParamRow({
   );
 }
 
-export default function CurveConfigPanel({
+export default memo(function CurveConfigPanel({
   config,
   onChange,
 }: {
@@ -291,23 +291,23 @@ export default function CurveConfigPanel({
 
   const currentTemplate = config.templateId ? shapeTemplateById(config.templateId) : undefined;
   const templateActive = currentTemplate !== undefined;
+  // issue 260：两页签节点同时保活以消除切换至「形状模板」时的首次挂载与字体回退尖峰；
+  // 处于缓动页时，模板页以 `hidden` 收起并沿用 `lastTemplateId` 预热 18 张模板卡与偏向控件。
+  const displayTemplate = currentTemplate ?? shapeTemplateById(lastTemplateId) ?? SHAPE_TEMPLATES[0]!;
   const isFreeMode = config.templateParamMode === 'free';
   const mirrored = !!config.templateMirrored;
   const ampScale = config.templateScale ?? 1;
   const densityScale = config.templateDensity ?? 1;
-  const showMirror = currentTemplate ? templateSupportsMirror(currentTemplate) : false;
-  const showAmplitude = currentTemplate ? templateSupportsAmplitude(currentTemplate) : false;
-  const resolvedExtra = currentTemplate
-    ? resolveTemplateExtra(currentTemplate, curveConfigExtraView(currentTemplate, config))
-    : {};
+  const showMirror = templateSupportsMirror(displayTemplate);
+  const showAmplitude = templateSupportsAmplitude(displayTemplate);
+  const resolvedExtra = resolveTemplateExtra(displayTemplate, curveConfigExtraView(displayTemplate, config));
 
   const updateExtra = (key: string, value: TemplateExtraValue) => {
-    if (!currentTemplate) return;
-    const merged = { ...(config.templateExtras?.[currentTemplate.id] ?? {}), [key]: value };
-    const stripped = stripDefaultTemplateExtra(currentTemplate, merged);
+    const merged = { ...(config.templateExtras?.[displayTemplate.id] ?? {}), [key]: value };
+    const stripped = stripDefaultTemplateExtra(displayTemplate, merged);
     const nextExtras = { ...(config.templateExtras ?? {}) };
-    if (stripped) nextExtras[currentTemplate.id] = stripped;
-    else delete nextExtras[currentTemplate.id];
+    if (stripped) nextExtras[displayTemplate.id] = stripped;
+    else delete nextExtras[displayTemplate.id];
     const nextConfig: CurveConfig = { ...config };
     if (Object.keys(nextExtras).length > 0) nextConfig.templateExtras = nextExtras;
     else delete nextConfig.templateExtras;
@@ -351,135 +351,134 @@ export default function CurveConfigPanel({
         </button>
       </div>
 
-      {templateActive && currentTemplate ? (
-        <>
-          <div className="ccp__tabs" role="tablist" aria-label={t('curve.templateShort')}>
-            {TEMPLATE_CATEGORY_FILTERS.map((cat) => (
+      <div className="ccp__template" hidden={!templateActive}>
+        <div className="ccp__tabs" role="tablist" aria-label={t('curve.templateShort')}>
+          {TEMPLATE_CATEGORY_FILTERS.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              role="tab"
+              aria-selected={category === cat}
+              className={`ccp__tab${category === cat ? ' is-active' : ''}`}
+              onClick={() => onChange({ ...config, templateCategory: cat })}
+            >
+              {t(`curve.cat.${cat}` as MessageKey)}
+            </button>
+          ))}
+        </div>
+
+        {/* 4 列 SVG 缩略图网格 */}
+        <div className="ccp__grid">
+          {filteredTemplates.map((tp) => {
+            const active = displayTemplate.id === tp.id;
+            const name = shapeLabel(tp.id);
+            return (
               <button
-                key={cat}
+                key={tp.id}
                 type="button"
-                role="tab"
-                aria-selected={category === cat}
-                className={`ccp__tab${category === cat ? ' is-active' : ''}`}
-                onClick={() => onChange({ ...config, templateCategory: cat })}
+                aria-pressed={active}
+                className={`ccp__card${active ? ' is-active' : ''}`}
+                title={shapeTooltip(tp)}
+                onClick={() => onChange({ ...config, templateId: tp.id, lastTemplateId: tp.id })}
               >
-                {t(`curve.cat.${cat}` as MessageKey)}
-              </button>
-            ))}
-          </div>
-
-          {/* 4 列 SVG 缩略图网格 */}
-          <div className="ccp__grid">
-            {filteredTemplates.map((tp) => {
-              const active = currentTemplate.id === tp.id;
-              const name = shapeLabel(tp.id);
-              return (
-                <button
-                  key={tp.id}
-                  type="button"
-                  aria-pressed={active}
-                  className={`ccp__card${active ? ' is-active' : ''}`}
-                  title={shapeTooltip(tp)}
-                  onClick={() => onChange({ ...config, templateId: tp.id, lastTemplateId: tp.id })}
-                >
-                  <MiniTemplateSvg
-                    template={tp}
-                    width={46}
-                    height={48}
-                    mirrored={mirrored}
-                    ampScale={ampScale}
-                    densityScale={densityScale}
-                    extra={curveConfigExtraView(tp, config)}
-                  />
-                  <span className="ccp__card-name">{name}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* 底部控制区：按模板能力展示 偏向 + 幅度 + 段密/精度 + 模板专属参数 */}
-          <div className="ccp__controls">
-
-            {showMirror && (
-              <div className="ccp__ctrl-row" title={t('curve.dirHint')}>
-                <span className="ccp__ctrl-label">{t('curve.dir')}</span>
-                <div className="ccp__pills" role="group" aria-label={t('curve.dir')}>
-                  <button
-                    type="button"
-                    aria-pressed={mirrored}
-                    className={`ccp__pill-btn${mirrored ? ' is-active' : ''}`}
-                    onClick={() => onChange({ ...config, templateMirrored: true })}
-                  >
-                    {`↰ ${t('curve.dirLeft')}`}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={!mirrored}
-                    className={`ccp__pill-btn${!mirrored ? ' is-active' : ''}`}
-                    onClick={() => onChange({ ...config, templateMirrored: false })}
-                  >
-                    {`${t('curve.dirRight')} ↱`}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {showAmplitude && (
-              <ContinuousParamRow
-                isFree={isFreeMode}
-                label={t('curve.scale')}
-                hint={t('curve.scaleHint')}
-                value={ampScale}
-                range={TEMPLATE_SCALE_RANGE}
-                unit="×"
-                presets={TEMPLATE_SCALES.map((s) => ({
-                  value: s,
-                  label: t(`curve.scale.${s}` as MessageKey),
-                  tip: t(`curve.scaleTip.${s}` as MessageKey),
-                }))}
-                onChange={(s) => onChange({ ...config, templateScale: s })}
-              />
-            )}
-
-            {currentTemplate.adjustableDensity ? (
-              <ContinuousParamRow
-                isFree={isFreeMode}
-                label={t('curve.density')}
-                hint={t('curve.densityHint')}
-                value={densityScale}
-                range={TEMPLATE_DENSITY_RANGE}
-                unit="×"
-                presets={TEMPLATE_DENSITIES.map((d) => ({
-                  value: d,
-                  label: t(`curve.density.${d}` as MessageKey),
-                  tip: t(`curve.densityTip.${d}` as MessageKey),
-                }))}
-                onChange={(d) => onChange({ ...config, templateDensity: d })}
-              />
-            ) : (
-              <div className="ccp__ctrl-row" title={t('curve.precision')}>
-                <span className="ccp__ctrl-label">{t('curve.precisionShort')}</span>
-                <PrecisionPills
-                  precision={config.precision}
-                  onSelect={(p) => onChange({ ...config, precision: p })}
+                <MiniTemplateSvg
+                  template={tp}
+                  width={46}
+                  height={48}
+                  mirrored={mirrored}
+                  ampScale={ampScale}
+                  densityScale={densityScale}
+                  extra={curveConfigExtraView(tp, config)}
                 />
-              </div>
-            )}
+                <span className="ccp__card-name">{name}</span>
+              </button>
+            );
+          })}
+        </div>
 
-            {currentTemplate.extraParams?.map((spec) => (
-              <ExtraParamRow
-                key={spec.key}
-                spec={spec}
-                isFree={isFreeMode}
-                value={resolvedExtra[spec.key] ?? spec.defaultValue}
-                onChange={(val) => updateExtraParam(spec, val)}
+        {/* 底部控制区：按模板能力展示 偏向 + 幅度 + 段密/精度 + 模板专属参数 */}
+        <div className="ccp__controls">
+
+          {showMirror && (
+            <div className="ccp__ctrl-row" title={t('curve.dirHint')}>
+              <span className="ccp__ctrl-label">{t('curve.dir')}</span>
+              <div className="ccp__pills" role="group" aria-label={t('curve.dir')}>
+                <button
+                  type="button"
+                  aria-pressed={mirrored}
+                  className={`ccp__pill-btn${mirrored ? ' is-active' : ''}`}
+                  onClick={() => onChange({ ...config, templateMirrored: true })}
+                >
+                  {`↰ ${t('curve.dirLeft')}`}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!mirrored}
+                  className={`ccp__pill-btn${!mirrored ? ' is-active' : ''}`}
+                  onClick={() => onChange({ ...config, templateMirrored: false })}
+                >
+                  {`${t('curve.dirRight')} ↱`}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showAmplitude && (
+            <ContinuousParamRow
+              isFree={isFreeMode}
+              label={t('curve.scale')}
+              hint={t('curve.scaleHint')}
+              value={ampScale}
+              range={TEMPLATE_SCALE_RANGE}
+              unit="×"
+              presets={TEMPLATE_SCALES.map((s) => ({
+                value: s,
+                label: t(`curve.scale.${s}` as MessageKey),
+                tip: t(`curve.scaleTip.${s}` as MessageKey),
+              }))}
+              onChange={(s) => onChange({ ...config, templateScale: s })}
+            />
+          )}
+
+          {displayTemplate.adjustableDensity ? (
+            <ContinuousParamRow
+              isFree={isFreeMode}
+              label={t('curve.density')}
+              hint={t('curve.densityHint')}
+              value={densityScale}
+              range={TEMPLATE_DENSITY_RANGE}
+              unit="×"
+              presets={TEMPLATE_DENSITIES.map((d) => ({
+                value: d,
+                label: t(`curve.density.${d}` as MessageKey),
+                tip: t(`curve.densityTip.${d}` as MessageKey),
+              }))}
+              onChange={(d) => onChange({ ...config, templateDensity: d })}
+            />
+          ) : templateActive ? (
+            <div className="ccp__ctrl-row" title={t('curve.precision')}>
+              <span className="ccp__ctrl-label">{t('curve.precisionShort')}</span>
+              <PrecisionPills
+                precision={config.precision}
+                onSelect={(p) => onChange({ ...config, precision: p })}
               />
-            ))}
-          </div>
-        </>
-      ) : (
-        /* 缓动函数视图（issue 242）：上排缓动型胶囊 → 5×2 缓动族缩略图网格 → 底部精度 */
-        <div className="ccp__easing">
+            </div>
+          ) : null}
+
+          {displayTemplate.extraParams?.map((spec) => (
+            <ExtraParamRow
+              key={spec.key}
+              spec={spec}
+              isFree={isFreeMode}
+              value={resolvedExtra[spec.key] ?? spec.defaultValue}
+              onChange={(val) => updateExtraParam(spec, val)}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* 缓动函数视图（issue 242）：上排缓动型胶囊 → 5×2 缓动族缩略图网格 → 底部精度 */}
+      <div className="ccp__easing" hidden={templateActive}>
           <div className="ccp__pills" role="group" aria-label={t('curve.type')}>
             {EASING_TYPES.map((tp) => (
               <button
@@ -517,15 +516,16 @@ export default function CurveConfigPanel({
             })}
           </div>
 
-          <div className="ccp__ctrl-row" title={t('curve.precision')}>
-            <span className="ccp__ctrl-label">{t('curve.precisionShort')}</span>
-            <PrecisionPills
-              precision={config.precision}
-              onSelect={(p) => onChange({ ...config, precision: p })}
-            />
-          </div>
+          {!templateActive && (
+            <div className="ccp__ctrl-row" title={t('curve.precision')}>
+              <span className="ccp__ctrl-label">{t('curve.precisionShort')}</span>
+              <PrecisionPills
+                precision={config.precision}
+                onSelect={(p) => onChange({ ...config, precision: p })}
+              />
+            </div>
+          )}
         </div>
-      )}
     </div>
   );
-}
+});

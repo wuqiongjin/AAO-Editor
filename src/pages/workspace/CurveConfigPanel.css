@@ -318,10 +318,16 @@
 
 /* 缓动函数页（issue 242）：与形状模板页同构——上排缓动型胶囊、中部族卡网格、底部精度。
    型 / 族各自做成一组直选按钮：选曲线看的是形状不是文字，改一次值只该点一次。 */
-.ccp__easing {
+.ccp__easing,
+.ccp__template {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.ccp__template[hidden],
+.ccp__easing[hidden] {
+  display: none;
 }
 
 /* 5 列 × 10 族 = 恰好两行、无尾行空位；不设 max-height / overflow —— 两行本就不用滚，

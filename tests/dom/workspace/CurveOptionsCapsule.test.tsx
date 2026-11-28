@@ -2,11 +2,12 @@
 // issue 179 & issue 235 & issue 242 锁测：画布左上角的曲线选项胶囊
 // （177 Q15 / 235 图形化选型与 18 款模板 / 242 常驻展开与缓动图形化选型）
 import '@testing-library/jest-dom/vitest';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { ConfigProvider } from '@/src/app/providers/ConfigProvider';
 import { UIProvider, useUI, type ArmedTool } from '@/src/app/providers/UIProvider';
 import CurveOptionsCapsule from '@/src/pages/workspace/CurveOptionsCapsule';
+import { WorkspacePrewarmContext } from '@/src/pages/workspace/WorkspacePrewarmContext';
 import { curveConfigSummary } from '@/src/pages/workspace/curveLabels';
 import { buildTemplateSvgPath } from '@/src/pages/workspace/curveSvg';
 import { SHAPE_TEMPLATES, shapeTemplateById } from '@/src/chart/editing/ShapeTemplates';
@@ -749,5 +750,63 @@ describe('issue 179 · 曲线选项胶囊', () => {
     // 共用一个「点击切换…」的含糊提示等于没提示：两个模式调的是同一批参数，差别正在「怎么调」
     expect(preset).toHaveAttribute('title', '档位：按小 / 中 / 大预设调节');
     expect(free).toHaveAttribute('title', '自由：滑块连续调节，可超出预设档位范围');
+  });
+
+  it('issue 260 · 空闲预热与 hidden 保活：非工作台不抢跑，预热后切工具与切页复用同一 DOM 节点', () => {
+    vi.useFakeTimers();
+    try {
+      seedZhSettings({ layout: { curveCapsuleOpen: true } });
+      const ui = (prewarm: boolean) => (
+        <WorkspacePrewarmContext.Provider value={prewarm}>
+          <ConfigProvider>
+            <UIProvider>
+              <Arm tool="curve" />
+              <Arm tool="single" />
+              <CurveOptionsCapsule />
+            </UIProvider>
+          </ConfigProvider>
+        </WorkspacePrewarmContext.Provider>
+      );
+      const { rerender } = render(ui(false));
+
+      // 未允许预热时不抢跑挂载
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(document.querySelector('.coc')).toBeNull();
+
+      // 允许预热后空闲挂载整枚胶囊与双页（均带 hidden，读屏不可见）
+      rerender(ui(true));
+      act(() => { vi.advanceTimersByTime(50); });
+
+      const root = document.querySelector('.coc') as HTMLElement | null;
+      expect(root).not.toBeNull();
+      expect(root).toHaveAttribute('hidden');
+      expect(queryPill()).toBeNull();
+      expect(queryForm()).toBeNull();
+      expect(document.querySelector('.ccp__template')).not.toBeNull();
+      expect(document.querySelector('.ccp__easing')).not.toBeNull();
+
+      // 切入曲线工具（展开态）直接显示既有保活节点，并保留 '↰ 左偏' 交互契约
+      arm('curve');
+      expect(document.querySelector('.coc')).toBe(root);
+      expect(root).not.toHaveAttribute('hidden');
+      expect(form()).toBeInTheDocument();
+
+      fireEvent.click(within(form()).getByRole('tab', { name: '形状模板' }));
+      expect(within(form()).getByRole('button', { name: '↰ 左偏' })).toBeInTheDocument();
+      expect(within(form()).getByRole('button', { name: '右偏 ↱' })).toBeInTheDocument();
+
+      // 切走工具再切回仍复用同一个根 DOM 与面板 DOM
+      const panelBody = document.querySelector('.coc__body');
+      arm('single');
+      expect(root).toHaveAttribute('hidden');
+      expect(queryPill()).toBeNull();
+      expect(queryForm()).toBeNull();
+      arm('curve');
+      expect(document.querySelector('.coc')).toBe(root);
+      expect(document.querySelector('.coc__body')).toBe(panelBody);
+      expect(root).not.toHaveAttribute('hidden');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

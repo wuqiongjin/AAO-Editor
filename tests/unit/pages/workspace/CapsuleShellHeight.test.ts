@@ -6,10 +6,16 @@ import { describe, expect, it } from 'vitest';
 import {
   CAPSULE_BOTTOM_GAP,
   CAPSULE_MIN_HEIGHT,
+  CAPSULE_TOP_GAP,
   capsuleMaxHeight,
 } from '@/src/pages/workspace/useCapsuleMaxHeight';
+import { buildEasingSvgPath, buildTemplateSvgPath } from '@/src/pages/workspace/curveSvg';
+import { shapeTemplateById } from '@/src/chart/editing/ShapeTemplates';
 
 describe('basic-editor 246 · capsuleMaxHeight', () => {
+  it('默认上缘偏移常量为 10px（对齐 .ccap top: 10px）', () => {
+    expect(CAPSULE_TOP_GAP).toBe(10);
+  });
   it('扣掉上缘偏移与下缘留白（画布区多高，胶囊就最多到「高 − 20」）', () => {
     expect(capsuleMaxHeight(506, 10)).toBe(486);
     expect(capsuleMaxHeight(466, 10)).toBe(446);
@@ -29,5 +35,39 @@ describe('basic-editor 246 · capsuleMaxHeight', () => {
 
   it('量不到画布区（NaN）时退到最小可用高，而不是把 NaN 写进 CSS', () => {
     expect(capsuleMaxHeight(Number.NaN, 10)).toBe(CAPSULE_MIN_HEIGHT);
+  });
+});
+
+describe('basic-editor 260 · curveSvg 几何路径缓存', () => {
+  it('相同参数的缓动与模板路径命中同一缓存对象，不同参数产出不同几何', () => {
+    const e1 = buildEasingSvgPath('sine', 'in', 44, 46);
+    const e2 = buildEasingSvgPath('sine', 'in', 44, 46);
+    const e3 = buildEasingSvgPath('sine', 'out', 44, 46);
+    expect(e2).toBe(e1);
+    expect(e3).not.toBe(e1);
+    expect(e3.strokePath).not.toBe(e1.strokePath);
+
+    const tp = shapeTemplateById('pulse')!;
+    const t1 = buildTemplateSvgPath(tp, 46, 48, {
+      mirrored: false,
+      ampScale: 1,
+      densityScale: 1,
+      extra: { pulsePos: 50 },
+    });
+    const t2 = buildTemplateSvgPath(tp, 46, 48, {
+      mirrored: false,
+      ampScale: 1,
+      densityScale: 1,
+      extra: { pulsePos: 50 },
+    });
+    const t3 = buildTemplateSvgPath(tp, 46, 48, {
+      mirrored: false,
+      ampScale: 1,
+      densityScale: 1,
+      extra: { pulsePos: 0 },
+    });
+    expect(t2).toBe(t1);
+    expect(t3).not.toBe(t1);
+    expect(t3.strokePath).not.toBe(t1.strokePath);
   });
 });
