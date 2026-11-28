@@ -7,6 +7,7 @@ import {
   createHistory, pushHistory, pushHistoryIfChanged, currentHistory, canRedo, undoHistory, redoHistory,
 } from '@/src/chart/editing/History';
 import { handleNoteReplacement } from '@/src/chart/editing/NoteReplacementRules';
+import { buildNoteCode, applyNoteCode } from '@/src/chart/editing/NoteCodeOps';
 
 const bpm0: ChartNote = { beat: 0, type: 'BPM', bpm: 120 };
 const single = (beat: number, lane: number, extra: Partial<ChartNote> = {}): ChartNote =>
@@ -167,6 +168,93 @@ describe('notesEqual + pushHistoryIfChanged（历史去重）', () => {
     // 撤销 1 次 → 该音符真正消失
     const undone = undoHistory(h)!;
     expect(currentHistory(undone)).toEqual([bpm0]);
+  });
+
+  it('issue 266：拖拽后的旧 source（含旧 beat/lane、已清除的 flick）经对象视图原样回写 → 相等、不压栈', () => {
+    // 存量脏 source：拖拽前的 beat/lane 与已被清除的 flick 仍留在 source 里
+    const dragged = single(9, 4, {
+      source: { beat: 4, lane: 2, type: 'Single', flick: true, custom: 'x' },
+    });
+    const notes = [bpm0, dragged];
+    const code = buildNoteCode(notes, { noteIndex: 1 })!;
+    expect(code[0]).toMatchObject({ beat: 9, lane: 4, type: 'Single', custom: 'x' });
+    expect((code[0] as { flick?: boolean }).flick).toBeUndefined();
+
+    const applied = applyNoteCode(notes, { noteIndex: 1 }, code);
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    expect(noteEqual(dragged, applied.notes[1] as ChartNote)).toBe(true);
+
+    const h = pushHistoryIfChanged(createHistory<ChartNote[]>(notes), applied.notes, notesEqual);
+    expect(h.stack).toHaveLength(1); // 没有幽灵历史步
+  });
+
+  it('issue 266：滑条端点去标后的旧 source.flick 经结点视图原样回写 → 相等', () => {
+    const conn = { beat: 2, lane: 2, source: { beat: 2, lane: 2, flick: true, custom: 'keep' } };
+    const notes: ChartNote[] = [
+      bpm0,
+      { type: 'Slide', connections: [{ beat: 1, lane: 0 }, conn] },
+    ];
+    const code = buildNoteCode(notes, { noteIndex: 1, connIndex: 1 })!;
+    expect((code[0] as { flick?: boolean }).flick).toBeUndefined();
+
+    const applied = applyNoteCode(notes, { noteIndex: 1, connIndex: 1 }, code);
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    expect(noteEqual(notes[1], applied.notes[1])).toBe(true);
+  });
+
+  it('issue 266：镜像后的存量脏 source（旧 direction + 自定义字段）经整条对象视图回写 → 相等、不压栈', () => {
+    // 旧版本镜像产物：LDirectional 的 source 仍留着原 RDirectional 的 direction
+    const mirrored = {
+      beat: 4, lane: 1, type: 'LDirectional', length: 2,
+      source: { beat: 4, lane: 5, type: 'Directional', direction: 'Right', width: 2, custom: 'x' },
+    } as ChartNote;
+    const notes = [bpm0, mirrored];
+    const code = buildNoteCode(notes, { noteIndex: 1 })!;
+    expect(code[0]).toMatchObject({ type: 'Directional', direction: 'Left', custom: 'x' });
+
+    const applied = applyNoteCode(notes, { noteIndex: 1 }, code);
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    expect(noteEqual(mirrored, applied.notes[1] as ChartNote)).toBe(true);
+
+    const h = pushHistoryIfChanged(createHistory<ChartNote[]>(notes), applied.notes, notesEqual);
+    expect(h.stack).toHaveLength(1);
+  });
+
+  it('issue 266：镜像后残留的旧 source.direction=Right 不再被当成改动', () => {
+    const dirty = {
+      beat: 2, lane: 3, type: 'LDirectional', length: 2,
+      source: { direction: 'Right', custom: 'x' },
+    } as ChartNote;
+    const clean = {
+      beat: 2, lane: 3, type: 'LDirectional', length: 2,
+      source: { custom: 'x' },
+    } as ChartNote;
+    expect(noteEqual(dirty, clean)).toBe(true);
+  });
+
+  it('issue 266：净化的反向约束——Other→Right / 跨类型属性 / 自定义字段改动仍判定不等（221 零回退）', () => {
+    const other = {
+      beat: 2, lane: 3, type: 'RDirectional', length: 2,
+      source: { direction: 'Other' },
+    } as ChartNote;
+    const right = { beat: 2, lane: 3, type: 'RDirectional', length: 2 } as ChartNote;
+    expect(noteEqual(other, right)).toBe(false);
+
+    const h = pushHistoryIfChanged(createHistory<ChartNote[]>([bpm0, other]), [bpm0, right], notesEqual);
+    expect(h.stack).toHaveLength(2); // 真实改动正常压栈
+
+    expect(noteEqual(
+      single(4, 2, { source: { direction: 'Left', width: 2 } }),
+      single(4, 2, { source: { direction: 'Left', width: 3 } }),
+    )).toBe(false);
+
+    expect(noteEqual(
+      single(1, 1, { source: { custom: 'a' } }),
+      single(1, 1, { source: { custom: 'b' } }),
+    )).toBe(false);
   });
 
   it('超出 cap 后撤销/重做仍对齐，去重不被 cap 破坏', () => {

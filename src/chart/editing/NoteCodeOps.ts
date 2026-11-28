@@ -20,7 +20,7 @@ import { slideSpans, regionIdentity } from './SlideSegments';
 import { countVisibleNodes, pruneSpanParam } from './SpanCurve';
 import {
     convertNotesToChartCode, convertChartCodeToNotes, validateChartCode, hasAnyBpmNote, parseCodeRaw,
-    chartCodeToCompactJSON,
+    chartCodeToCompactJSON, overlaySource, KNOWN_CONN,
     type ChartCodeNote, type ChartCodeSingle, type ValidationError,
 } from './ChartConverter';
 
@@ -86,7 +86,8 @@ export function buildNoteCode(notes: readonly ChartNote[], target: NoteCodeTarge
         if (conn.skill) projection.skill = true;
         if (conn.charge) projection.charge = true;
         // issue 221：滑条结点携带的 source 自定义属性/跨类型属性叠入初值
-        const full = conn.source ? { ...conn.source, ...projection } : projection;
+        // issue 266：已清除的受管标记（flick/skill/hidden/charge）不得从旧 source 复活
+        const full = overlaySource(conn.source, projection, KNOWN_CONN);
         return [full as ChartCodeNote];
     }
 
@@ -165,7 +166,8 @@ export function applyNoteCode(
         // 可见 1 → 按单键显示、可见 0 → 画布无效果）。数据照原样回写，不做静默修正。
         // 只写 beat/lane/flick/skill/hidden；subBeat 代码侧无从表达，保留原值（不静默改位置）
         // issue 221：结点投影已知字段外的一切自定义属性 / 跨类型属性保留进 source（且剥除 type）。
-        const KNOWN_NODE_PROJECTION = ['beat', 'lane', 'type', 'hidden', 'flick', 'skill', 'charge'];
+        // 投射形态 = conn 的受管字段 + type（与序列化同一真相源，issue 266）
+        const KNOWN_NODE_PROJECTION: readonly string[] = ['type', ...KNOWN_CONN];
         const extraKeys = Object.keys(c).filter(k => !KNOWN_NODE_PROJECTION.includes(k));
         const next: ConnectionNote = {
             ...conn,

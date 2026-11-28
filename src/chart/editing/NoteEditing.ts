@@ -1,5 +1,6 @@
 import type { ChartNote, ConnectionNote } from '../types';
 import { effectiveSpanParams, mirrorSpanParam } from './SpanCurve';
+import { stripDirectionalSourceDirection } from './ChartConverter';
 
 
 /**
@@ -122,9 +123,18 @@ export const mirrorNote = (n: ChartNote): ChartNote => {
     case "Single":
       return { ...n, lane: mirrorLane(n.lane) };
     case "LDirectional":
-      return { ...n, lane: mirrorLane(n.lane), type: "RDirectional" };
-    case "RDirectional":
-      return { ...n, lane: mirrorLane(n.lane), type: "LDirectional" };
+    case "RDirectional": {
+      // issue 266 / ADR-0014 §4：镜像直接编辑了方向 → 剥掉 source.direction（无未知扩展字段则整个 source 作废），
+      // 否则旧源方向会反向覆盖新 type（画布 LDirectional、谱面代码却写 "Right"）。
+      const { source, ...rest } = n;
+      const nextSource = stripDirectionalSourceDirection(source);
+      return {
+        ...rest,
+        lane: mirrorLane(n.lane),
+        type: n.type === "LDirectional" ? "RDirectional" : "LDirectional",
+        ...(nextSource ? { source: nextSource } : {}),
+      };
+    }
     case "Slide":
     case "Long": {
       const effective = effectiveSpanParams(n);

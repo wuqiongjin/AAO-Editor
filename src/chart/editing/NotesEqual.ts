@@ -5,11 +5,14 @@
 //   - boolean 标记（flick/skill/hidden/charge）按键缺省 === false（所有消费点均真值判断）；
 //   - subBeat 键缺省 === 0；
 //   - source 携带未知字段 / 自定义属性 / 跨类型字段（issue 221）：按深层 JSON 值比对，有属性改动不被去重吞掉；
+//   - source 里**已由外层显式比对的受管字段**不参与比较（issue 266）：拖拽 / 镜像 / 端点去标后
+//     存量 source 还留着旧 beat/lane/flick/direction，代码弹窗空点「应用」不得产生幽灵历史步；
 //   - 其余字段严格 ===。
 // 语义不同的快照（如方向键 length+1、flick→skill 切换、source 属性增删改）不会被误判相等。
 import type {
   ChartNote, SingleNote, LDirectionalNote, SlideNote, BpmNote, SystemNote, ConnectionNote, OpaqueNote, ChartSourceObject,
 } from '../types';
+import { KNOWN_BPM, KNOWN_CONN, KNOWN_DIR, KNOWN_SINGLE, KNOWN_SLIDE, KNOWN_SYS } from './ChartConverter';
 
 function jsonValueEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -40,14 +43,52 @@ function isEmptyObject(obj: Record<string, unknown>): boolean {
   return true;
 }
 
-/** 比较 source 自定义属性 / 跨类型字段（issue 221） */
-export function sourceEqual(a: ChartSourceObject | undefined, b: ChartSourceObject | undefined): boolean {
+export interface SourceEqualOptions {
+  /** 已由外层显式比对的受管字段：比较前剔除（issue 266，各类型传 `KNOWN_*`） */
+  ignore?: readonly string[];
+  /**
+   * Directional 专用（issue 266）：内部类型只承载 Left/Right 二态，但 `RDirectional` 的
+   * source 可能携带非标准源方向（如 `"Other"`）——它没有外层字段可比，须继续按值参与比较。
+   */
+  keepNonStandardDirection?: boolean;
+}
+
+/** 取出 source 中需要参与比较的键（剔除 `ignore`，按需保留非标准方向） */
+function comparableSource(
+  source: ChartSourceObject | undefined,
+  options: SourceEqualOptions,
+): ChartSourceObject {
+  const ignore = options.ignore ?? [];
+  const out: ChartSourceObject = {};
+  if (!source) return out;
+  for (const [k, v] of Object.entries(source)) {
+    if (v === undefined || ignore.includes(k)) continue;
+    out[k] = v;
+  }
+  if (options.keepNonStandardDirection) {
+    const d = source.direction;
+    if (typeof d === 'string' && d !== 'Left' && d !== 'Right') out.direction = d;
+  }
+  return out;
+}
+
+/** 比较 source 自定义属性 / 跨类型字段（issue 221；issue 266 支持忽略外层已比对的受管字段） */
+export function sourceEqual(
+  a: ChartSourceObject | undefined,
+  b: ChartSourceObject | undefined,
+  options: SourceEqualOptions = {},
+): boolean {
   if (a === b) return true;
-  const aEmpty = !a || isEmptyObject(a);
-  const bEmpty = !b || isEmptyObject(b);
-  if (aEmpty && bEmpty) return true;
-  if (aEmpty !== bEmpty) return false;
-  return jsonValueEqual(a, b);
+  if (!options.ignore?.length && !options.keepNonStandardDirection) {
+    const aEmpty = !a || isEmptyObject(a);
+    const bEmpty = !b || isEmptyObject(b);
+    if (aEmpty && bEmpty) return true;
+    if (aEmpty !== bEmpty) return false;
+    return jsonValueEqual(a, b);
+  }
+  const aComparable = comparableSource(a, options);
+  const bComparable = comparableSource(b, options);
+  return jsonValueEqual(aComparable, bComparable);
 }
 
 const connEqual = (a: ConnectionNote, b: ConnectionNote): boolean =>
@@ -55,7 +96,7 @@ const connEqual = (a: ConnectionNote, b: ConnectionNote): boolean =>
   (a.subBeat || 0) === (b.subBeat || 0) &&
   !!a.flick === !!b.flick && !!a.skill === !!b.skill && !!a.hidden === !!b.hidden &&
   !!a.charge === !!b.charge &&
-  sourceEqual(a.source, b.source);
+  sourceEqual(a.source, b.source, { ignore: KNOWN_CONN });
 
 export function noteEqual(a: ChartNote, b: ChartNote): boolean {
   if (a === b) return true;
@@ -67,7 +108,7 @@ export function noteEqual(a: ChartNote, b: ChartNote): boolean {
         (a.subBeat || 0) === (o.subBeat || 0) &&
         !!a.flick === !!o.flick && !!a.skill === !!o.skill &&
         !!a.charge === !!o.charge &&
-        sourceEqual(a.source, o.source);
+        sourceEqual(a.source, o.source, { ignore: KNOWN_SINGLE });
     }
     case 'LDirectional':
     case 'RDirectional': {
@@ -76,26 +117,30 @@ export function noteEqual(a: ChartNote, b: ChartNote): boolean {
         (a.subBeat || 0) === (o.subBeat || 0) && a.length === o.length &&
         !!a.flick === !!o.flick && !!a.skill === !!o.skill &&
         !!a.charge === !!o.charge &&
-        sourceEqual(a.source, o.source);
+        sourceEqual(a.source, o.source, {
+          ignore: KNOWN_DIR,
+          keepNonStandardDirection: a.type === 'RDirectional',
+        });
     }
     case 'Slide':
     case 'Long': {
       // type 相等已在上方判定（Slide ≠ Long）；结点顺序是连接语义的一部分，逐下标比较
       const o = b as SlideNote;
-      return sourceEqual(a.source, o.source) &&
+      return sourceEqual(a.source, o.source, { ignore: KNOWN_SLIDE }) &&
         a.connections.length === o.connections.length &&
         a.connections.every((c, i) => connEqual(c, o.connections[i]));
     }
     case 'BPM': {
       const o = b as BpmNote;
-      return a.beat === o.beat && a.bpm === o.bpm && sourceEqual(a.source, o.source);
+      return a.beat === o.beat && a.bpm === o.bpm && sourceEqual(a.source, o.source, { ignore: KNOWN_BPM });
     }
     case 'System': {
       const o = b as SystemNote;
-      return a.beat === o.beat && a.data === o.data && sourceEqual(a.source, o.source);
+      return a.beat === o.beat && a.data === o.data && sourceEqual(a.source, o.source, { ignore: KNOWN_SYS });
     }
     case 'Opaque': {
       const o = b as OpaqueNote;
+      // Opaque 的 source 就是整份源对象（未知 type 无法区分受管字段）→ 不忽略任何键
       return a.beat === o.beat && a.sourceType === o.sourceType && sourceEqual(a.source, o.source);
     }
   }
