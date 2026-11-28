@@ -25,6 +25,7 @@ import { makeCoords } from '../coords';
 import { bufferSizeFor } from '../rasterScale';
 import type { RenderCtx } from '../types';
 import { VIEWPORT_PADDING, type GeometryBounds } from '../../chart/geometry/ChartGeometry';
+import { hasNonZeroSubBeat } from '../../chart/editing/ChartEndBounds';
 import type { BpmTimelineEvent } from '../../chart/geometry/BpmTimeline';
 import type { ChartNote, SlideNote } from '../../chart/types';
 import { perf } from '../../chart/perf';
@@ -212,6 +213,8 @@ interface NoteLayerStats {
   layerMode: 'tiles' | 'direct';
   rebuilt: number;
   blitted: number;
+  /** 本帧走轻量几何兜底直绘（`deferredScrollTiles`）的视口瓦片数 */
+  deferred: number;
   lo: number;
   hi: number;
   blitCssPx: number;
@@ -239,6 +242,60 @@ export interface NoteLayerCache {
   /** 测试专用：同步清空播放瓦片队列（drain 到空）。 */
   __flushPlayingTileQueueForTests(): void;
 }
+
+/**
+ * pos 几何坐标空间依据（issue 259 拆分）：变化后旧瓦片拍位与新 pos 失配，不可续用旧位图，
+ * 必须清空并（在播放态）将视口覆盖块纳入轻量几何直绘兜底直至新瓦片就绪。
+ */
+export interface GeometryBasis {
+  bpmEvents: readonly BpmTimelineEvent[];
+  /** issue 104：瓦片位图活在**布局坐标空间**，其原点 = chartEndVirtualY（画布高度由秒直出），
+   *  故失效依据按它比较，而不是按派生出来的 chartEndBeat */
+  chartEndVirtualY: number;
+  /** issue 39 #5：纵向比例改变 timeline 高度 → pos 空间整体缩放 */
+  verticalRatio: number;
+}
+
+/**
+ * 同 pos 坐标空间的视觉依据（issue 259 拆分）：变化后旧瓦片 pos 未失配，
+ * 播放态打脏保留旧位图平滑过渡、绝不断像素（issue 146 口径）。
+ */
+export interface VisualBasis {
+  beatDisplay: number;
+  dpr: number;
+  skinVersion: number;
+  /** issue 39：节奏图示大小 / 长压线不透明度烘进音符瓦片，变化时需失效 */
+  noteSize: number;
+  slideOpacity: number;
+  /** issue 39 #3：同时点击线烘进音符瓦片，变化时需失效 */
+  simultaneousClickLines: boolean;
+  /** issue 39 #4：色觉辅助改变 tap 款式（实拍/虚拍位图），变化时需失效 */
+  colorAssist: boolean;
+  /** chart-preview 08：轨道镜像翻转音符位置与方向键，变化时需失效 */
+  mirror: boolean;
+}
+
+export type NoteLayerBasisKey = keyof GeometryBasis | keyof VisualBasis;
+
+const geometryBasisChanged = (a: GeometryBasis, b: GeometryBasis): boolean =>
+  a.chartEndVirtualY !== b.chartEndVirtualY ||
+  a.verticalRatio !== b.verticalRatio ||
+  !bpmEventsEqual(a.bpmEvents, b.bpmEvents);
+
+const visualBasisChanged = (
+  a: VisualBasis,
+  b: VisualBasis,
+  prevHasSubBeat: boolean,
+  nextHasSubBeat: boolean,
+): boolean =>
+  (a.beatDisplay !== b.beatDisplay && (prevHasSubBeat || nextHasSubBeat)) ||
+  a.dpr !== b.dpr ||
+  a.skinVersion !== b.skinVersion ||
+  a.noteSize !== b.noteSize ||
+  a.slideOpacity !== b.slideOpacity ||
+  a.simultaneousClickLines !== b.simultaneousClickLines ||
+  a.colorAssist !== b.colorAssist ||
+  a.mirror !== b.mirror;
 
 /** BPM 事件表内容相等（事件数通常 ≤ 个位数）：surface 变化时组件会重建 geometry 实例，
  *  但时间线内容未变 → 瓦片续用，故失效依据按内容而非实例比较（issue 36 F3a） */
@@ -503,23 +560,13 @@ export function createNoteLayerCache(options: {
    *   仅删除覆盖「变更拍区间」的瓦片。单次放置从全量 4-5 块重建降为 ≈1 块。
    */
   let basis: {
-    notes: readonly ChartNote[]; bpmEvents: readonly BpmTimelineEvent[];
-    /** issue 104：瓦片位图活在**布局坐标空间**，其原点 = chartEndVirtualY（画布高度由秒直出），
-     *  故失效依据按它比较，而不是按派生出来的 chartEndBeat */
-    chartEndVirtualY: number; beatDisplay: number; dpr: number; skinVersion: number;
-    /** issue 39：节奏图示大小 / 长压线不透明度烘进音符瓦片，变化时需全量失效 */
-    noteSize: number; slideOpacity: number;
-    /** issue 39 #3：同时点击线烘进音符瓦片，变化时需全量失效 */
-    simultaneousClickLines: boolean;
-    /** issue 39 #4：色觉辅助改变 tap 款式（实拍/虚拍位图），变化时需全量失效 */
-    colorAssist: boolean;
-    /** chart-preview 08：轨道镜像翻转音符位置与方向键，变化时需全量失效 */
-    mirror: boolean;
-    /** issue 39 #5：纵向比例改变 timeline 高度 → pos 空间平移，需全量失效 */
-    verticalRatio: number;
+    geometry: GeometryBasis;
+    visual: VisualBasis;
+    notes: readonly ChartNote[];
+    hasSubBeat: boolean;
   } | null = null;
 
-  let lastNoteLayerStats: NoteLayerStats = { layerMode: 'tiles', rebuilt: 0, blitted: 0, lo: 0, hi: -1, blitCssPx: 0, backlog: 0 };
+  let lastNoteLayerStats: NoteLayerStats = { layerMode: 'tiles', rebuilt: 0, blitted: 0, deferred: 0, lo: 0, hi: -1, blitCssPx: 0, backlog: 0 };
 
   /** 手势期「上次因预算/单块超支而中断」的瓦片 id（issue 173）：下一帧从它续建，而不是每帧都从 lo 重扫。
    *  旧行为下预算被抢占吃光时，id 更大（视口上方）的瓦片帧帧排在后面 → 整个手势期都轮不到，
@@ -673,7 +720,7 @@ export function createNoteLayerCache(options: {
     basis = null;
     rebuildCursor = null;
     protectedTiles = new Set();
-    lastNoteLayerStats = { layerMode: 'tiles', rebuilt: 0, blitted: 0, lo: 0, hi: -1, blitCssPx: 0, backlog: 0 };
+    lastNoteLayerStats = { layerMode: 'tiles', rebuilt: 0, blitted: 0, deferred: 0, lo: 0, hi: -1, blitCssPx: 0, backlog: 0 };
     playTileQueue.length = 0;
     playTileSnap = null;
     cancelPlayTileSchedule();
@@ -718,7 +765,7 @@ export function createNoteLayerCache(options: {
     }
   }
 
-  /** issue 146 / 232：变更收敛不到拍区间（undo/redo 整份换引用等）—— 视口内打脏，视口外直接淘汰 */
+  /** issue 146 / 232：变更收敛不到拍区间（undo/redo 整份换引用或同 pos 视觉设置变化）—— 视口内打脏，视口外直接淘汰 */
   function markAllTilesDirty(rc: RenderCtx) {
     const es = rc.viewport.scale;
     const anchorY = (rc.geometry.chartEndVirtualY - rc.viewport.scrollY) * es + rc.surface.h;
@@ -731,6 +778,75 @@ export function createNoteLayerCache(options: {
         if (qIdx !== -1) playTileQueue.splice(qIdx, 1);
       }
     }
+  }
+
+  /**
+   * issue 259：pos 几何依据失效的唯一出口。
+   * 旧瓦片拍位已与新 pos 失配，清空失配瓦片；在播放期（且非冷启动）把当前视口覆盖块
+   * 并入轻量几何直绘兜底（`deferredScrollTiles`），严禁在播放态留下无过渡兜底的裸 `tiles.clear()`。
+   */
+  function invalidateGeometryBasis(rc: RenderCtx, viewIds: readonly number[], hadBasis: boolean) {
+    tiles.clear();
+    cancelTileBuild();
+    playTileQueue.length = 0;
+    deferredScrollTiles.clear();
+    if (rc.playing && hadBasis) {
+      for (const id of viewIds) deferredScrollTiles.add(id);
+    }
+  }
+
+  /**
+   * issue 259：basis 与 notes 失效收敛的单一入口。
+   * - pos 几何依据变化 → `invalidateGeometryBasis`（播放态挂直绘兜底，避免错拍残影与闪空）；
+   * - 同 pos 视觉依据变化 → `markAllTilesDirty`（播放态保留旧位图平滑过渡，静止态全量同步重建）；
+   * - 不含非零 subBeat 时仅 `beatDisplay` 变化 → 不触发任何音符瓦片失效；
+   * - notes 引用变化 → F3 结构共享增量 diff。
+   */
+  function reconcileBasisAndNotes(
+    rc: RenderCtx,
+    viewIds: readonly number[],
+  ): { fullInvalidated: boolean; geometryFallbackApplied: boolean } {
+    const nextGeometry: GeometryBasis = {
+      bpmEvents: rc.geometry.bpmEvents,
+      chartEndVirtualY: rc.geometry.chartEndVirtualY,
+      verticalRatio: rc.geometry.verticalRatio,
+    };
+    const nextVisual: VisualBasis = {
+      beatDisplay: rc.beatDisplay,
+      dpr: rc.dpr,
+      skinVersion: rc.skinVersion ?? 0,
+      noteSize: rc.display?.noteSize ?? 1,
+      slideOpacity: rc.display?.slideOpacity ?? 1,
+      simultaneousClickLines: rc.display?.simultaneousClickLines ?? false,
+      colorAssist: rc.display?.colorAssist ?? false,
+      mirror: rc.display?.mirror === true,
+    };
+    const nextHasSubBeat = basis && basis.notes === rc.notes
+      ? basis.hasSubBeat
+      : hasNonZeroSubBeat(rc.notes);
+
+    let result: { fullInvalidated: boolean; geometryFallbackApplied: boolean } = {
+      fullInvalidated: false,
+      geometryFallbackApplied: false,
+    };
+
+    if (!basis || geometryBasisChanged(basis.geometry, nextGeometry)) {
+      const hadBasis = basis !== null;
+      invalidateGeometryBasis(rc, viewIds, hadBasis);
+      result = { fullInvalidated: !rc.playing || !hadBasis, geometryFallbackApplied: rc.playing === true && hadBasis };
+    } else if (visualBasisChanged(basis.visual, nextVisual, basis.hasSubBeat, nextHasSubBeat)) {
+      cancelTileBuild();
+      markAllTilesDirty(rc);
+      result = { fullInvalidated: !rc.playing, geometryFallbackApplied: false };
+    } else if (basis.notes !== rc.notes) {
+      cancelTileBuild();
+      const diff = diffNotes(basis.notes, rc.notes, rc.beatDisplay);
+      if (diff.kind === 'full') markAllTilesDirty(rc);
+      else if (diff.kind === 'range') invalidateTilesForBeatRange(diff.minBeat, diff.maxBeat, rc);
+    }
+
+    basis = { geometry: nextGeometry, visual: nextVisual, notes: rc.notes, hasSubBeat: nextHasSubBeat };
+    return result;
   }
 
   function evictOverBudget() {
@@ -851,49 +967,9 @@ export function createNoteLayerCache(options: {
       renderNotes(ctx, c, rc, vis);
       // 选中/hover 叠加层（issue 56）：直渲路径与瓦片路径共用同一描边实现
       renderSelectionOverlay(ctx, c, rc, vis);
-      lastNoteLayerStats = { layerMode: 'direct', rebuilt: 0, blitted: 0, lo: 0, hi: -1, blitCssPx: 0, backlog: 0 };
+      lastNoteLayerStats = { layerMode: 'direct', rebuilt: 0, blitted: 0, deferred: 0, lo: 0, hi: -1, blitCssPx: 0, backlog: 0 };
       perf.info({ layerMode: 'direct', visibleNotes: vis.length });
       return;
-    }
-
-    const nb = {
-      notes: rc.notes,
-      bpmEvents: rc.geometry.bpmEvents,
-      chartEndVirtualY: rc.geometry.chartEndVirtualY,
-      beatDisplay: rc.beatDisplay, dpr: rc.dpr,
-      skinVersion: rc.skinVersion ?? 0,
-      noteSize: rc.display?.noteSize ?? 1,
-      slideOpacity: rc.display?.slideOpacity ?? 1,
-      simultaneousClickLines: rc.display?.simultaneousClickLines ?? false,
-      colorAssist: rc.display?.colorAssist ?? false,
-      mirror: rc.display?.mirror === true,
-      verticalRatio: rc.geometry.verticalRatio,
-    };
-    let fullInvalidated = false;
-    if (
-      !basis || basis.chartEndVirtualY !== nb.chartEndVirtualY || basis.beatDisplay !== nb.beatDisplay ||
-      basis.dpr !== nb.dpr || basis.skinVersion !== nb.skinVersion ||
-      basis.noteSize !== nb.noteSize || basis.slideOpacity !== nb.slideOpacity ||
-      basis.simultaneousClickLines !== nb.simultaneousClickLines ||
-      basis.colorAssist !== nb.colorAssist ||
-      basis.mirror !== nb.mirror ||
-      basis.verticalRatio !== nb.verticalRatio ||
-      !bpmEventsEqual(basis.bpmEvents, nb.bpmEvents)
-    ) {
-      // 时间线内容/节拍显示/dpr/皮肤/音符大小/长压线不透明度/同时点击线/色觉辅助/镜像/纵向比例变化 → pos 空间或位图语义变化，全量失效。
-      // 注意：surface 宽高与 geometry 实例不在失效依据内（issue 36 F3a，见 basis 注释）。
-      tiles.clear();
-      cancelTileBuild();
-      basis = nb;
-      // 全量失效帧保持旧口径：本帧把 [lo,hi] 全部同步重建（一次性事件，非 hover 热路径）。
-      fullInvalidated = true;
-    } else if (basis.notes !== nb.notes) {
-      cancelTileBuild();
-      // F3：notes 引用变化 → 结构共享 diff，仅失效覆盖变更拍区间的瓦片
-      const diff = diffNotes(basis.notes, rc.notes, rc.beatDisplay);
-      if (diff.kind === 'full') markAllTilesDirty(rc);                                     // issue 146：不清空
-      else if (diff.kind === 'range') invalidateTilesForBeatRange(diff.minBeat, diff.maxBeat, rc);
-      basis = nb;
     }
 
     const { posMin, posMax } = posRangeOf(rc);
@@ -905,23 +981,29 @@ export function createNoteLayerCache(options: {
       if (tileIntersectsViewport(id, es, anchorY, rc.surface.h)) viewIds.push(id);
     }
     protectedTiles = new Set(viewIds);
+    const { fullInvalidated, geometryFallbackApplied } = reconcileBasisAndNotes(rc, viewIds);
+
     const sameScale = previous?.viewport.scale === es;
     const movedWhilePaused = sameScale && !previous.playing && !rc.playing &&
       previous.viewport.scrollY !== rc.viewport.scrollY;
     const manualScroll = movedWhilePaused && rc.manualScroll === true && !!options.onScrollTileReady;
-    // 用户滚动/拖拽才创建冷区预览。进入播放后，仍用预览覆盖未就绪的块，直到正式瓦片接替。
-    if (!sameScale || fullInvalidated || rc.zoomGesture ||
-        (!rc.playing && previous?.notes !== rc.notes) || (movedWhilePaused && !manualScroll)) {
-      deferredScrollTiles.clear();
-      if (movedWhilePaused && !manualScroll) prefetchAfter = 0;
-    } else if (manualScroll || deferredScrollTiles.size > 0) {
-      for (const id of deferredScrollTiles) {
-        if (!viewIds.includes(id)) deferredScrollTiles.delete(id);
-      }
-      for (const id of viewIds) {
-        const tile = tiles.get(id);
-        if (tile && (tile.dirty || !isTileStale(tile, es))) deferredScrollTiles.delete(id);
-        else if (manualScroll) deferredScrollTiles.add(id);
+    // 用户滚动/拖拽才创建冷区预览；pos 几何失效在播放态也启用同款预览。进入播放后持续覆盖未就绪块直到正式瓦片接替。
+    const keepPlayingFallback = rc.playing === true && deferredScrollTiles.size > 0 && !fullInvalidated;
+    if (!geometryFallbackApplied) {
+      const pausedFromPlaying = Boolean(previous?.playing && !rc.playing);
+      if ((!keepPlayingFallback && (!sameScale || rc.zoomGesture)) || fullInvalidated ||
+          (!rc.playing && (pausedFromPlaying || previous?.notes !== rc.notes)) || (movedWhilePaused && !manualScroll)) {
+        deferredScrollTiles.clear();
+        if (movedWhilePaused && !manualScroll) prefetchAfter = 0;
+      } else if (manualScroll || deferredScrollTiles.size > 0) {
+        for (const id of deferredScrollTiles) {
+          if (!viewIds.includes(id)) deferredScrollTiles.delete(id);
+        }
+        for (const id of viewIds) {
+          const tile = tiles.get(id);
+          if (tile && (tile.dirty || !isTileStale(tile, es))) deferredScrollTiles.delete(id);
+          else if (manualScroll || rc.playing) deferredScrollTiles.add(id);
+        }
       }
     }
 
@@ -1025,12 +1107,14 @@ export function createNoteLayerCache(options: {
     ctx.imageSmoothingQuality = prevQuality;
     let frameCoords: ReturnType<typeof makeCoords> | null = null;
     const getFrameCoords = () => (frameCoords ??= makeCoords(rc.geometry, rc.viewport, rc.beatDisplay, rc.notes, rc.display?.mirror === true));
+    let deferredCount = 0;
     if (deferredScrollTiles.size > 0) {
       const { w, h } = rc.surface;
       // 相邻冷瓦片合并为单个矩形；覆盖整个视口时跳过 ctx.clip()，避免多矩形路径触发 Skia 着色器链接停顿。
       const ranges: { top: number; bottom: number }[] = [];
       for (const id of viewIds) {
         if (!deferredScrollTiles.has(id) || tiles.has(id)) continue;
+        deferredCount++;
         const rect = tileBlitRect(id, es, es, anchorY, w);
         const top = Math.max(0, rect.y);
         const bottom = Math.min(h, anchorY - id * TILE_PX * es);
@@ -1070,8 +1154,8 @@ export function createNoteLayerCache(options: {
       const c = getFrameCoords();
       renderSelectionOverlay(ctx, c, rc, c.getVisibleNotes());
     }
-    lastNoteLayerStats = { layerMode: 'tiles', rebuilt, blitted, lo, hi, blitCssPx, backlog: pending.length - rebuilt };
-    perf.info({ layerMode: 'tiles', tiles: tiles.size, blitted, rebuilt, staleBlit, blitCssPx });
+    lastNoteLayerStats = { layerMode: 'tiles', rebuilt, blitted, deferred: deferredCount, lo, hi, blitCssPx, backlog: pending.length - rebuilt };
+    perf.info({ layerMode: 'tiles', tiles: tiles.size, blitted, deferred: deferredCount, rebuilt, staleBlit, blitCssPx });
   }
 
   function __flushPlayingTileQueueForTests() {

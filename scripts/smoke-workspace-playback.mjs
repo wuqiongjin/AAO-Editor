@@ -1,5 +1,6 @@
 // 工作台播放期交互回归冒烟脚本（Playwright，需 dev server）：
 //   - issue 258：工作台播放条倍速弹层（.pv-rate__panel）命中与切档不被画布遮挡
+//   - issue 259：播放中滚轮/弹窗/快捷键切换节拍吸附及拖动显示设置滑杆/开关均真实改值，且无音符闪空（zeroBlitFrames === 0、几何项走直绘兜底）
 //
 // 用法：
 //   node scripts/smoke-workspace-playback.mjs [--url=http://localhost:5173/]
@@ -14,7 +15,10 @@ const opt = (name, dflt) => {
 // 云环境（AGENTS.md）：CNB_VSCODE_PROXY_URI 形如 https://<id>-{{port}}.cnb.run ⇒ 换 5173；
 // 本地 / 普通远程开发走 localhost。
 const proxy = process.env.CNB_VSCODE_PROXY_URI;
-const url = opt('url', process.env.URL ?? (proxy ? proxy.replace('{{port}}', '5173') : 'http://localhost:5173/'));
+const rawUrl = opt('url', process.env.URL ?? (proxy ? proxy.replace('{{port}}', '5173') : 'http://localhost:5173/'));
+const parsedUrl = new URL(rawUrl);
+parsedUrl.searchParams.set('perf', '1');
+const url = parsedUrl.toString();
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`断言失败：${msg}`);
@@ -119,6 +123,113 @@ try {
   const updatedRateText = (await rateBtn.textContent())?.trim();
   console.log('[258 rateText]', updatedRateText);
   assert(updatedRateText === '2×', `切换档位后倍速按钮应显示 2×，实际为 ${updatedRateText}`);
+
+  // 4. issue 259：切回 1× 倍速继续播放，采样切换节拍吸附（滚轮/弹窗/快捷键）与显示设置滑杆/开关期间 zeroBlitFrames === 0
+  await rateBtn.click();
+  await ratePanel.getByRole('menuitem', { name: '1×' }).click();
+  await ratePanel.waitFor({ state: 'hidden', timeout: 3000 });
+  await page.waitForTimeout(200);
+
+  await page.evaluate(() => {
+    window.__probe259Frames = [];
+    const p = window.__perf;
+    if (!p) throw new Error('window.__perf 未启用（需 ?perf=1）');
+    const origRecord = p.record.bind(p);
+    p.record = (ms) => {
+      origRecord(ms);
+      if (window.__probe259Active) {
+        window.__probe259Frames.push({ ms, info: { ...p.snapshot().info } });
+      }
+    };
+    window.__probe259Active = true;
+  });
+
+  const pill = page.locator('.bsc__pill');
+  const pillBox = await pill.boundingBox();
+  assert(pillBox, '.bsc__pill 盒模型可见');
+  const beatText = () => pill.locator('.bsc__val').innerText();
+  const beatBeforeWheel = await beatText();
+  await page.mouse.move(pillBox.x + pillBox.width / 2, pillBox.y + pillBox.height / 2);
+  for (const dy of [-120, -120, -120, 120, -120]) {
+    await page.mouse.wheel(0, dy);
+    await page.waitForTimeout(100);
+  }
+  const beatAfterWheel = await beatText();
+  assert(beatAfterWheel !== beatBeforeWheel, `滚轮未改变节拍吸附：${beatBeforeWheel} → ${beatAfterWheel}`);
+
+  await pill.click();
+  await page.locator('.bsc__pop').waitFor({ state: 'visible', timeout: 3000 });
+  await page.getByRole('button', { name: '1/6', exact: true }).click();
+  const beatPicked6 = await beatText();
+  assert(beatPicked6 === '1/6', `弹窗点选 1/6 未生效：${beatPicked6}`);
+  await page.waitForTimeout(120);
+  await pill.click();
+  await page.getByRole('button', { name: '1/16', exact: true }).click();
+  const beatPicked16 = await beatText();
+  assert(beatPicked16 === '1/16', `弹窗点选 1/16 未生效：${beatPicked16}`);
+  await page.waitForTimeout(120);
+
+  for (const [key, expected] of [['6', '1/6'], ['9', '1/12'], ['0', '1/16'], ['4', '1/4']]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(100);
+    const actual = await beatText();
+    assert(actual === expected, `快捷键 ${key} 应切到 ${expected}，实际 ${actual}`);
+  }
+
+  const dispBtn = page.locator('.wdp button').first();
+  await dispBtn.click();
+  await page.locator('.wdp__panel').waitFor({ state: 'visible', timeout: 3000 });
+
+  const dragRange = async (labelRegex, val) => {
+    const inp = page.getByRole('slider', { name: labelRegex }).first();
+    const box = await inp.boundingBox();
+    assert(box, `缺少滑杆 ${labelRegex}`);
+    const before = Number(await inp.inputValue());
+    const min = Number((await inp.getAttribute('min')) ?? 0);
+    const max = Number((await inp.getAttribute('max')) ?? 100);
+    const ratio = (val - min) / (max - min);
+    const x = box.x + Math.max(2, Math.min(box.width - 2, box.width * ratio));
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(50);
+    const after = Number(await inp.inputValue());
+    assert(after !== before, `滑杆 ${labelRegex} 拖拽未改值：${before} → ${after}`);
+  };
+
+  await dragRange(/节奏图示大小|Note size/i, 150);
+  await page.waitForTimeout(150);
+  await dragRange(/节奏图示大小|Note size/i, 100);
+  await page.waitForTimeout(150);
+
+  const colorAssist = page.getByRole('switch', { name: /色觉辅助|Color assist/i }).first();
+  const colorBefore = await colorAssist.isChecked();
+  await colorAssist.click();
+  await page.waitForTimeout(150);
+  assert((await colorAssist.isChecked()) !== colorBefore, '色觉辅助开关点击后状态未变化');
+  await colorAssist.click();
+  await page.waitForTimeout(150);
+  assert((await colorAssist.isChecked()) === colorBefore, '色觉辅助开关未恢复原状态');
+
+  await dragRange(/纵向比例|Vertical scale/i, 150);
+  await page.waitForTimeout(180);
+  await dragRange(/纵向比例|Vertical scale/i, 100);
+  await page.waitForTimeout(180);
+
+  const probe259 = await page.evaluate(() => {
+    window.__probe259Active = false;
+    const frames = window.__probe259Frames ?? [];
+    const tileFrames = frames.filter((f) => f.info.layerMode === 'tiles');
+    const zeroBlitFrames = tileFrames.filter((f) => (f.info.blitted ?? 0) === 0 && (f.info.deferred ?? 0) === 0);
+    const deferredUsed = tileFrames.filter((f) => (f.info.deferred ?? 0) > 0).length;
+    return { totalFrames: frames.length, tileFrames: tileFrames.length, zeroBlitFrames: zeroBlitFrames.length, deferredUsed };
+  });
+  console.log('[259 zeroBlitProbe]', JSON.stringify(probe259));
+  assert(probe259.tileFrames > 0, '259 采样窗口应记录到 tiles 帧');
+  assert(probe259.zeroBlitFrames === 0, `259 播放期切换采样窗口出现 ${probe259.zeroBlitFrames} 个零像素空白帧`);
+  assert(probe259.deferredUsed > 0, `纵向比例变更未触发直绘兜底：${JSON.stringify(probe259)}`);
 
   // 停止播放收尾
   await playBtn.click();

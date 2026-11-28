@@ -27,6 +27,7 @@ import { useChartViewSession } from '../../playback/useChartViewSession';
 import { useChartProjectPersistence } from '../../project/useChartProjectPersistence';
 import { useShortcutDispatch } from '../../settings/useShortcutDispatch';
 import { resolveEscapeTarget } from '../../chart/editing/CanvasGesture';
+import { hasNonZeroSubBeat } from '../../chart/editing/ChartEndBounds';
 import { stepBeatSnap, cycleBeatSnap } from '../../chart/editing/BeatSnap';
 import { isChartReadonly, isChartEditFunction } from '../../project/chartReadonlyGate';
 import { isProjectAudioLocked } from '../../project/workspaceProject';
@@ -452,6 +453,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
   keysPlayingRef.current = isPlaying;
   const pendingKeysTimerRef = useRef<number | null>(null);
   const pendingChartParamsRef = useRef<{ notes: typeof notes; beatDisplay: number } | null>(null);
+  const lastChartSyncInputsRef = useRef<{ notes: typeof notes; beatDisplay: number; engine: typeof engine } | null>(null);
   const flushPendingKeysSync = useCallback(() => {
     if (pendingKeysTimerRef.current !== null) {
       window.clearTimeout(pendingKeysTimerRef.current);
@@ -463,6 +465,14 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
     }
   }, [engine]);
   useEffect(() => {
+    const prev = lastChartSyncInputsRef.current;
+    const onlyBeatDisplayChanged = prev !== null && prev.notes === notes && prev.engine === engine && prev.beatDisplay !== beatDisplay;
+    lastChartSyncInputsRef.current = { notes, beatDisplay, engine };
+    // issue 259：无非零 subBeat 时切节拍吸附不改变任何键音时间（CONTEXT.md「改档不重排已有音符」），
+    // 跳过全谱键音重建；仅在无在途未决同步时跳过，避免把 300ms 防抖期内的改谱同步吞掉。
+    if (onlyBeatDisplayChanged && pendingChartParamsRef.current === null && !hasNonZeroSubBeat(notes)) {
+      return;
+    }
     pendingChartParamsRef.current = { notes, beatDisplay };
     const delay = keysPlayingRef.current ? 0 : 300;
     const t = window.setTimeout(flushPendingKeysSync, delay);

@@ -15,6 +15,24 @@ export const trueBeat = (beat: number, subBeat: number | undefined, beatDisplay:
   beat + (subBeat && subBeat > 0 ? subBeat / beatDisplay : 0);
 
 /**
+ * 谱面是否包含任一非零 `subBeat`（含单键/方向键/滑条可见或隐藏结点）。
+ * 按 `CONTEXT.md`「改档不重排已有音符」：不含非零 `subBeat` 时，切换 `beatDisplay`
+ * 不改变任何音符/键音的真实拍位与视觉款式。
+ */
+export function hasNonZeroSubBeat(notes: readonly ChartNote[]): boolean {
+  for (const n of notes) {
+    if (n.type === 'Slide' || n.type === 'Long') {
+      for (const c of (n as SlideNote).connections) {
+        if (c.subBeat !== undefined && c.subBeat !== 0) return true;
+      }
+    } else if ('subBeat' in n && n.subBeat !== undefined && n.subBeat !== 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 一组音符（含滑条/长条的**全部结点**）的**最大真实拍位**。
  * 用于粘贴等"整组落子"的入口：只要组里任一成员越出谱面末端，就整组拒绝。
  */
