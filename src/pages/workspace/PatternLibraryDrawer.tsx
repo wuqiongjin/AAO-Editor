@@ -49,9 +49,13 @@ import PatternLibraryMenu from './PatternLibraryMenu';
 import PatternLibrarySortMenu from './PatternLibrarySortMenu';
 import PatternSelectionBar from './PatternSelectionBar';
 import PatternThumbnail from './PatternThumbnail';
+import { AnchoredMenuHostContext, type AnchoredMenuHost } from './useAnchoredMenu';
+import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
 import './PatternLibraryDrawer.css';
 
 interface PatternLibraryDrawerProps {
+  /** 是否展开（issue 261：空闲预热后以原生 hidden 保活显隐；独立单测省略时默认 true） */
+  open?: boolean;
   /** 库状态与写入口（活在 WorkspacePage：抽屉没开也能用快捷键收藏） */
   library: PatternLibraryApi;
   /** 当前有选区 → 「收藏选区」可点（与快捷键同一判据，由页面给出） */
@@ -214,10 +218,22 @@ export const PatternCard = memo(function PatternCard({
 });
 
 export default memo(function PatternLibraryDrawer({
-  library, canSaveSelection, readOnly = false, onSaveSelection, onPastePattern,
+  open = true, library, canSaveSelection, readOnly = false, onSaveSelection, onPastePattern,
   onExitPaste, activePatternId = null, onResizingChange,
 }: PatternLibraryDrawerProps) {
   const { settings, setPatternDrawer, setPatternLibrarySort } = useConfig();
+  const { shouldMount, prewarmMounted } = useWorkspacePrewarmMount(open);
+  const drawerRef = useRef<HTMLElement>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const menuCloseListenersRef = useRef(new Set<() => void>());
+  const menuHost = useMemo<AnchoredMenuHost>(() => ({
+    isOpen: () => openRef.current,
+    subscribeClose: (cb) => {
+      menuCloseListenersRef.current.add(cb);
+      return () => { menuCloseListenersRef.current.delete(cb); };
+    },
+  }), []);
   const storedWidth = settings.layout.patternDrawer.width;
   // 拖动中只改本地宽度，松手才写设置：每帧写 localStorage + 广播设置变更不划算
   const [dragWidth, setDragWidth] = useState<number | null>(null);
@@ -228,7 +244,7 @@ export default memo(function PatternLibraryDrawer({
   const onResizingChangeRef = useRef(onResizingChange);
   onResizingChangeRef.current = onResizingChange;
   useEffect(() => {
-    if (!resizing) return;
+    if (!open || !resizing) return;
     onResizingChangeRef.current?.(true);
     const widthAt = (clientX: number) => {
       const drag = dragRef.current!;
@@ -252,7 +268,7 @@ export default memo(function PatternLibraryDrawer({
       document.removeEventListener('mouseup', onUp);
       onResizingChangeRef.current?.(false);
     };
-  }, [resizing, setPatternDrawer]);
+  }, [open, resizing, setPatternDrawer]);
 
   // 先按搜索词过滤，再按视图偏好排序，不改库（issue 192）
   const [query, setQuery] = useState('');
@@ -296,7 +312,7 @@ export default memo(function PatternLibraryDrawer({
 
   // Esc 键退出选择模式（有弹窗时交给弹窗自行处理）
   useEffect(() => {
-    if (!selectionMode) return;
+    if (!open || !selectionMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (pendingBatchDelete || pendingDelete || pendingImport) return;
@@ -307,7 +323,26 @@ export default memo(function PatternLibraryDrawer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectionMode, pendingBatchDelete, pendingDelete, pendingImport]);
+  }, [open, selectionMode, pendingBatchDelete, pendingDelete, pendingImport]);
+
+  // issue 261：抽屉保活收起态下不残留菜单 Portal、弹窗、拖宽或选择模式全局监听
+  useEffect(() => {
+    if (open) return;
+    for (const closeMenu of menuCloseListenersRef.current) closeMenu();
+    setSelectionMode(false);
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+    setRenaming(null);
+    setPendingDelete(null);
+    setPendingBatchDelete(false);
+    setPendingImport(null);
+    if (dragRef.current) {
+      dragRef.current = null;
+      setDragWidth(null);
+    }
+  }, [open]);
+
+  // issue 261：空闲预热挂载且库内容就绪后，离屏执行一次样式/布局/字体塑形预热
+  useOncePrewarmLayout(prewarmMounted, drawerRef, open, undefined, library.status !== 'loading');
 
   const libraryRef = useRef(library);
   libraryRef.current = library;
@@ -495,8 +530,47 @@ export default memo(function PatternLibraryDrawer({
     reportImport(await library.applyImport(preparation, strategy));
   };
 
+  const listContent = useMemo(() => (
+    <ul className="pld__list">
+      {visible.map((pattern) => (
+        <PatternCard
+          key={pattern.id}
+          pattern={pattern}
+          icons={icons}
+          readOnly={readOnly}
+          selectionMode={selectionMode}
+          active={!readOnly && !selectionMode && activePatternId === pattern.id}
+          isSelected={selectionMode && selectedIds.has(pattern.id)}
+          isPinned={isPatternPinned(pattern)}
+          renamingDraft={renaming?.id === pattern.id ? renaming.draft : null}
+          onCardClick={onCardClick}
+          onStartRename={startRename}
+          onDraftChange={handleDraftChange}
+          onCommitRename={commitRename}
+          onCancelRename={handleCancelRename}
+          onTogglePin={handleTogglePin}
+          onExport={exportPattern}
+          onDelete={handleDelete}
+        />
+      ))}
+    </ul>
+  ), [
+    visible, icons, readOnly, selectionMode, activePatternId, selectedIds, renaming,
+    onCardClick, startRename, handleDraftChange, commitRename, handleCancelRename,
+    handleTogglePin, exportPattern, handleDelete,
+  ]);
+
+  if (!shouldMount) return null;
+
   return (
-    <aside className={`pld ws-island${selectionMode ? ' pld--selection-mode' : ''}`} aria-label={t('patternLibrary.title')} style={{ width }}>
+    <AnchoredMenuHostContext.Provider value={menuHost}>
+    <aside
+      ref={drawerRef}
+      className={`pld ws-island${selectionMode ? ' pld--selection-mode' : ''}`}
+      aria-label={t('patternLibrary.title')}
+      style={{ width }}
+      hidden={!open}
+    >
       <div
         className={`pld__resizer${resizing ? ' is-dragging' : ''}`}
         role="separator"
@@ -594,29 +668,7 @@ export default memo(function PatternLibraryDrawer({
             <span>{t('patternLibrary.searchEmptyHint')}</span>
           </div>
         ) : (
-          <ul className="pld__list">
-            {visible.map((pattern) => (
-              <PatternCard
-                key={pattern.id}
-                pattern={pattern}
-                icons={icons}
-                readOnly={readOnly}
-                selectionMode={selectionMode}
-                active={!readOnly && !selectionMode && activePatternId === pattern.id}
-                isSelected={selectionMode && selectedIds.has(pattern.id)}
-                isPinned={isPatternPinned(pattern)}
-                renamingDraft={renaming?.id === pattern.id ? renaming.draft : null}
-                onCardClick={onCardClick}
-                onStartRename={startRename}
-                onDraftChange={handleDraftChange}
-                onCommitRename={commitRename}
-                onCancelRename={handleCancelRename}
-                onTogglePin={handleTogglePin}
-                onExport={exportPattern}
-                onDelete={handleDelete}
-              />
-            ))}
-          </ul>
+          listContent
         )}
       </div>
 
@@ -647,7 +699,7 @@ export default memo(function PatternLibraryDrawer({
         )}
       </footer>
 
-      {pendingDelete && (
+      {open && pendingDelete && (
         <ConfirmDialog
           title={t('patternLibrary.deleteTitle', { name: pendingDelete.name })}
           message={t('patternLibrary.deleteMessage')}
@@ -661,7 +713,7 @@ export default memo(function PatternLibraryDrawer({
         />
       )}
 
-      {pendingBatchDelete && (
+      {open && pendingBatchDelete && (
         <ConfirmDialog
           title={t('patternLibrary.deleteSelectedConfirm', { count: selectedIds.size })}
           message={t('patternLibrary.deleteSelectedWarning')}
@@ -675,7 +727,7 @@ export default memo(function PatternLibraryDrawer({
       )}
 
       {/* 导入确认（189）：取消 / 关闭 = 不写盘；确认才走库层合并 */}
-      {pendingImport && (
+      {open && pendingImport && (
         <PatternImportDialog
           preview={pendingImport.preview}
           onCancel={() => setPendingImport(null)}
@@ -683,5 +735,6 @@ export default memo(function PatternLibraryDrawer({
         />
       )}
     </aside>
+    </AnchoredMenuHostContext.Provider>
   );
 });

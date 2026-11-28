@@ -3,11 +3,11 @@
 // 提前主动切入工作台或点进入工作台立刻取消延迟开始恢复；预热前调用 flushPersist 不把空状态写回覆盖磁盘。
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import WorkspacePage from '@/src/pages/workspace/WorkspacePage';
 import { ConfigProvider } from '@/src/app/providers/ConfigProvider';
 import { UIProvider } from '@/src/app/providers/UIProvider';
-import { EditingProvider } from '@/src/app/providers/EditingProvider';
+import { EditingProvider, useEditing } from '@/src/app/providers/EditingProvider';
 import { PlaybackProvider } from '@/src/app/providers/PlaybackProvider';
 import { useCurrentProject } from '@/src/app/providers/CurrentProjectProvider';
 import { AppNavProvider } from '@/src/layouts/AppNav';
@@ -73,8 +73,10 @@ function setup(deferList = false) {
   const saveSpy = vi.spyOn(store, 'save');
 
   let controls!: ReturnType<typeof useCurrentProject>;
+  let editingControls!: ReturnType<typeof useEditing>;
   function Probe() {
     controls = useCurrentProject();
+    editingControls = useEditing();
     return null;
   }
 
@@ -104,6 +106,7 @@ function setup(deferList = false) {
     getSummarySpy,
     saveSpy,
     getControls: () => controls,
+    getEditing: () => editingControls,
   };
 }
 
@@ -238,11 +241,114 @@ describe('chart-projects 44 · 冷启动后台工作台延迟预热与竞态守�
 
     const displayPanel = document.querySelector('.wdp__panel') as HTMLElement | null;
     const curveCapsule = document.querySelector('.coc') as HTMLElement | null;
+    const patternDrawer = document.querySelector('.pld') as HTMLElement | null;
     expect(displayPanel).not.toBeNull();
     expect(displayPanel).toHaveAttribute('hidden');
     expect(curveCapsule).not.toBeNull();
     expect(curveCapsule).toHaveAttribute('hidden');
+    expect(patternDrawer).not.toBeNull();
+    expect(patternDrawer).toHaveAttribute('hidden');
     expect(screen.queryByRole('dialog', { name: '画布显示设置' })).toBeNull();
     expect(screen.queryByRole('button', { name: '曲线配置' })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: '片段库' })).toBeNull();
+  });
+
+  it('issue 261 · 停在预览页时不提前挂载片段库抽屉；抽屉收起保活态下 Ctrl+Shift+D 收藏选区照常可用', async () => {
+    const origIDB = (globalThis as { indexedDB?: unknown }).indexedDB;
+    let storedDoc: unknown = undefined;
+    (globalThis as { indexedDB: unknown }).indexedDB = {
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => {},
+          transaction: () => {
+            const tx: Record<string, unknown> = {
+              oncomplete: null,
+              onerror: null,
+              objectStore: () => ({
+                get: () => {
+                  const req: Record<string, unknown> = { result: storedDoc, onsuccess: null, onerror: null };
+                  queueMicrotask(() => (req.onsuccess as (() => void) | null)?.());
+                  return req;
+                },
+                put: (val: unknown) => {
+                  storedDoc = val;
+                  queueMicrotask(() => (tx.oncomplete as (() => void) | null)?.());
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        const req: Record<string, unknown> = { result: db, onupgradeneeded: null, onsuccess: null, onerror: null };
+        queueMicrotask(() => (req.onsuccess as (() => void) | null)?.());
+        return req;
+      },
+    };
+
+    try {
+      vi.useFakeTimers();
+      const s = setup(true);
+
+      await act(async () => {
+        s.backend.releaseList();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      s.rerender(s.ui(false, 'preview'));
+
+      // 停留在预览页期间不提前挂载片段库抽屉
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(document.querySelector('.pld')).toBeNull();
+
+      // 切入工作台恢复后，抽屉默认收起并以 hidden 保活
+      vi.useRealTimers();
+      s.rerender(s.ui(true, 'workspace'));
+      await waitFor(() => expect(s.loadSpy).toHaveBeenCalledOnce());
+      await waitFor(() => expect(document.querySelector('.pld')).not.toBeNull());
+      const prewarmed = document.querySelector('.pld') as HTMLElement;
+      expect(prewarmed).toHaveAttribute('hidden');
+
+      // 抽屉收起保活态下选中音符并按 Ctrl+Shift+D，收藏选区照常入库
+      await waitFor(() => expect(s.getEditing().notes.length).toBeGreaterThanOrEqual(2));
+      act(() => {
+        s.getEditing().setSelectedItems([{ kind: 'note', noteIndex: 1 }]);
+      });
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'd', ctrlKey: true, shiftKey: true });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // 展开抽屉复用同一节点并能看到刚收藏的片段
+      fireEvent.click(screen.getByRole('button', { name: /片段库/ }));
+      expect(document.querySelector('.pld')).toBe(prewarmed);
+      expect(prewarmed).not.toHaveAttribute('hidden');
+      await waitFor(() => expect(screen.getByText('片段 1')).toBeInTheDocument());
+    } finally {
+      (globalThis as { indexedDB?: unknown }).indexedDB = origIDB;
+    }
+  });
+
+  it('issue 261 · 即便设置持久化 patternDrawer.open=true，冷启动停在工程页未恢复前也不提前挂载抽屉', async () => {
+    vi.useFakeTimers();
+    seedZhSettings({ layout: { patternDrawer: { open: true, width: 300 } } });
+    const s = setup(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(document.querySelector('.pld')).toBeNull();
+
+    await act(async () => {
+      s.backend.releaseList();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+
+    const drawerEl = document.querySelector('.pld') as HTMLElement | null;
+    expect(drawerEl).not.toBeNull();
+    expect(drawerEl).not.toHaveAttribute('hidden');
   });
 });

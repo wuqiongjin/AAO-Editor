@@ -105,9 +105,11 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
   const drawerResizingRef = useRef(false);
   const onDrawerResizingChange = useCallback((resizing: boolean) => { drawerResizingRef.current = resizing; }, []);
   const drawerAnimUntilRef = useRef(0);
-  useEffect(() => {
+  const prevDrawerOpenRef = useRef(drawerOpen);
+  if (prevDrawerOpenRef.current !== drawerOpen) {
+    prevDrawerOpenRef.current = drawerOpen;
     drawerAnimUntilRef.current = performance.now() + DRAWER_TOGGLE_GUARD_MS;
-  }, [drawerOpen]);
+  }
   const surfaceLive = useCallback(
     () => drawerResizingRef.current || performance.now() < drawerAnimUntilRef.current,
     [],
@@ -746,19 +748,18 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
         />
       </div>
 
-      {drawerOpen && (
-        <PatternLibraryDrawer
-          library={patternLibrary}
-          canSaveSelection={canSaveSelection}
-          readOnly={isReadOnly}
-          onSaveSelection={handleSaveSelection}
-          // 186 二轮：同一张卡再点 = 退出粘贴态（回指针）；高亮由 `activePatternId` 决定
-          onPastePattern={ui.togglePatternPaste}
-          onExitPaste={handleExitPaste}
-          activePatternId={ui.patternPaste?.id ?? null}
-          onResizingChange={onDrawerResizingChange}
-        />
-      )}
+      <PatternLibraryDrawer
+        open={restoreEnabled && drawerOpen}
+        library={patternLibrary}
+        canSaveSelection={canSaveSelection}
+        readOnly={isReadOnly}
+        onSaveSelection={handleSaveSelection}
+        // 186 二轮：同一张卡再点 = 退出粘贴态（回指针）；高亮由 `activePatternId` 决定
+        onPastePattern={ui.togglePatternPaste}
+        onExitPaste={handleExitPaste}
+        activePatternId={ui.patternPaste?.id ?? null}
+        onResizingChange={onDrawerResizingChange}
+      />
     </div>
     {preparing && (
       <div className="ws-preparing" role="status">

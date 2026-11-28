@@ -19,6 +19,49 @@ import CanvasSpriteIcon from '../../ui/CanvasSpriteIcon';
 
 const THUMB_W = 88;
 const THUMB_H = 56;
+/** 单帧内最多光栅化缩略图张数与耗时预算（issue 261）：避免抽屉展开次帧多卡齐绘抢占播放帧 */
+export const THUMBNAIL_MAX_PER_FRAME = 2;
+export const THUMBNAIL_FRAME_BUDGET_MS = 2.5;
+
+interface ThumbnailPaintTask {
+  run: () => void;
+  cancelled: boolean;
+}
+
+const paintQueue: ThumbnailPaintTask[] = [];
+let queueRafId = 0;
+
+function flushThumbnailQueue(): void {
+  queueRafId = 0;
+  const start = performance.now();
+  let ran = 0;
+  while (paintQueue.length > 0) {
+    const task = paintQueue.shift()!;
+    if (task.cancelled) continue;
+    task.run();
+    ran += 1;
+    if (ran >= THUMBNAIL_MAX_PER_FRAME || performance.now() - start >= THUMBNAIL_FRAME_BUDGET_MS) {
+      break;
+    }
+  }
+  while (paintQueue.length > 0 && paintQueue[0]!.cancelled) {
+    paintQueue.shift();
+  }
+  if (paintQueue.length > 0) {
+    queueRafId = requestAnimationFrame(flushThumbnailQueue);
+  }
+}
+
+export function enqueueThumbnailPaint(run: () => void): () => void {
+  const task: ThumbnailPaintTask = { run, cancelled: false };
+  paintQueue.push(task);
+  if (queueRafId === 0) {
+    queueRafId = requestAnimationFrame(flushThumbnailQueue);
+  }
+  return () => {
+    task.cancelled = true;
+  };
+}
 
 let sharedSprite: CanvasSpriteIcon | null = null;
 function getSharedSprite(): CanvasSpriteIcon {
@@ -42,6 +85,8 @@ export default memo(function PatternThumbnail({
     if (!canvas) return;
 
     let cancelled = false;
+    let cancelScheduledPaint: (() => void) | null = null;
+    let cancelScheduledRepaint: (() => void) | null = null;
 
     const paint = () => {
       if (cancelled) return;
@@ -66,21 +111,30 @@ export default memo(function PatternThumbnail({
     };
 
     const renderWithPreload = () => {
+      if (cancelled) return;
       paint();
-      CanvasSpriteIcon.ensureImagesLoaded(icons.preloadSrcs())
-        .catch(() => undefined)
-        .then(() => { if (!cancelled) paint(); });
+      const srcs = icons.preloadSrcs();
+      if (!CanvasSpriteIcon.areImagesReady(srcs)) {
+        CanvasSpriteIcon.ensureImagesLoaded(srcs)
+          .catch(() => undefined)
+          .then(() => {
+            if (cancelled) return;
+            cancelScheduledRepaint = enqueueThumbnailPaint(() => {
+              if (!cancelled) paint();
+            });
+          });
+      }
     };
 
+    let observer: IntersectionObserver | null = null;
     if (typeof IntersectionObserver === 'function') {
-      const observer = new IntersectionObserver((entries) => {
+      observer = new IntersectionObserver((entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting) {
-            observer.disconnect();
-            // 在下一帧绘制，避免阻塞抽屉展开的当帧布局与谱面播放 RAF
-            requestAnimationFrame(() => {
-              if (cancelled) return;
-              renderWithPreload();
+            observer?.disconnect();
+            // 放入按帧预算队列分摊绘制，避免阻塞抽屉展开当帧及次帧谱面播放 RAF
+            cancelScheduledPaint = enqueueThumbnailPaint(() => {
+              if (!cancelled) renderWithPreload();
             });
             break;
           }
@@ -88,15 +142,17 @@ export default memo(function PatternThumbnail({
       }, { rootMargin: '120px 0px' });
 
       observer.observe(canvas);
-      return () => {
-        cancelled = true;
-        observer.disconnect();
-      };
     } else {
       // jsdom 或不支持 IntersectionObserver 的环境直接同步绘制
       renderWithPreload();
-      return () => { cancelled = true; };
     }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      cancelScheduledPaint?.();
+      cancelScheduledRepaint?.();
+    };
   }, [pattern, icons]);
 
   // 缩略图是卡片的第三元素（形状速写），对读屏给一句话而不是一串无名像素

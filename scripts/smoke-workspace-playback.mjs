@@ -2,6 +2,7 @@
 //   - issue 258：工作台播放条倍速弹层（.pv-rate__panel）命中与切档不被画布遮挡
 //   - issue 259：播放中滚轮/弹窗/快捷键切换节拍吸附及拖动显示设置滑杆/开关均真实改值，且无音符闪空（zeroBlitFrames === 0、几何项走直绘兜底）
 //   - issue 260：播放中首次/重复点击「画布显示设置」与展开态切入「曲线」工具/形状模板页零 >50ms LongTask、零闪空且弹层命中正常
+//   - issue 261：播种多张片段卡，播放中首次与重复展开/收起「片段库抽屉」零 >50ms LongTask、零闪空、复用保活 DOM 且轨道零拉伸
 //
 // 用法：
 //   node scripts/smoke-workspace-playback.mjs [--url=http://localhost:5173/]
@@ -50,6 +51,42 @@ page.on('pageerror', (e) => {
 
 try {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
+  // issue 261：在工作台片段库首次读取前播种 12 张片段卡，并 reload 确保 usePatternLibrary 完整载入
+  await page.evaluate(async () => {
+    const patterns = Array.from({ length: 12 }, (_, idx) => ({
+      id: `smoke-pat-${idx + 1}`,
+      name: `冒烟片段 ${idx + 1}`,
+      createdAt: 1700000000000 + idx * 1000,
+      notes: [
+        { type: 'Single', beat: 0, lane: idx % 7 },
+        { type: 'Single', beat: 1, lane: (idx + 2) % 7 },
+        {
+          type: 'Slide',
+          connections: [
+            { beat: 1.5, lane: (idx + 1) % 7 },
+            { beat: 3.5, lane: (idx + 4) % 7 },
+          ],
+        },
+      ],
+      bpmContext: { startBpm: 160, events: idx % 3 === 0 ? [{ deltaBeat: 2, bpm: 180 }] : [] },
+    }));
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.open('aao.patterns', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('library')) db.createObjectStore('library');
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('library', 'readwrite');
+        tx.objectStore('library').put({ schemaVersion: 1, patterns }, 'library');
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1000);
 
   // 在线版首启说明弹窗（桌面版无）
@@ -79,33 +116,30 @@ try {
   await page.waitForSelector('.ws-chart-area canvas', { timeout: 15000 });
   await page.waitForTimeout(600);
 
-  // 2. 启动工作台播放，并开启基线对照 + 帧采样 + #260 LongTask / Click 事件耗时监测
+  // 2. 启动工作台播放，并开启基线对照 + 帧采样 + #260/#261 共用 LongTask / Click / 零闪空探针
   await page.evaluate(() => {
-    window.__probeBaselineActive = true;
-    window.__probeBaselineLongTasks = [];
-    window.__probe260Active = false;
-    window.__probe260LongTasks = [];
-    window.__probe260ClickDurations = [];
-    window.__probe260TileCount = 0;
-    window.__probe260ZeroBlit = 0;
+    const emptyBucket = () => ({ longTasks: [], clicks: [], tileCount: 0, zeroBlit: 0, dts: [], maxStretchPx: 0 });
+    window.__probePhase = 'baseline';
+    window.__probeBuckets = { baseline: emptyBucket(), 260: emptyBucket(), 261: emptyBucket() };
     window.__probeLongTaskObserver = new PerformanceObserver((list) => {
+      const bucket = window.__probeBuckets[window.__probePhase];
+      if (!bucket) return;
       for (const entry of list.getEntries()) {
-        const item = {
+        bucket.longTasks.push({
           name: entry.name,
           duration: Math.round(entry.duration * 10) / 10,
           startTime: Math.round(entry.startTime * 10) / 10,
-        };
-        if (window.__probeBaselineActive) window.__probeBaselineLongTasks.push(item);
-        if (window.__probe260Active) window.__probe260LongTasks.push(item);
+        });
       }
     });
     window.__probeLongTaskObserver.observe({ type: 'longtask', buffered: false });
     try {
       window.__probeEventObserver = new PerformanceObserver((list) => {
-        if (!window.__probe260Active) return;
+        const bucket = window.__probeBuckets[window.__probePhase];
+        if (!bucket) return;
         for (const entry of list.getEntries()) {
           if (entry.name === 'click') {
-            window.__probe260ClickDurations.push({
+            bucket.clicks.push({
               startTime: Math.round(entry.startTime * 10) / 10,
               duration: Math.round(entry.duration * 10) / 10,
               processingMs: Math.round((entry.processingEnd - entry.processingStart) * 10) / 10,
@@ -122,7 +156,7 @@ try {
   const playBtn = page.locator('.play-bar--workspace .play-bar__play-btn');
   await playBtn.click();
   await page.waitForTimeout(600);
-  await page.evaluate(() => { window.__probeBaselineActive = false; });
+  await page.evaluate(() => { window.__probePhase = null; });
 
   // 3. issue 258：点击播放条「倍速」按钮，校验 .pv-rate__panel 命中不被画布遮挡并可切换档位
   const rateBtn = page.locator('.play-bar--workspace button[title="倍速"]');
@@ -180,12 +214,14 @@ try {
       origRecord(ms);
       if (window.__probe259Active) {
         window.__probe259Frames.push({ ms, info: { ...p.snapshot().info } });
-      } else if (window.__probe260Active) {
+      } else {
+        const bucket = window.__probeBuckets?.[window.__probePhase];
+        if (!bucket) return;
         const snap = p.snapshot();
         if (snap.info.layerMode === 'tiles') {
-          window.__probe260TileCount += 1;
+          bucket.tileCount += 1;
           if ((snap.info.blitted ?? 0) === 0 && (snap.info.deferred ?? 0) === 0) {
-            window.__probe260ZeroBlit += 1;
+            bucket.zeroBlit += 1;
           }
         }
       }
@@ -227,11 +263,11 @@ try {
   await page.waitForTimeout(200);
 
   const dispBtn = page.locator('.wdp button').first();
-  await page.evaluate(() => { window.__probe260Active = true; });
+  await page.evaluate(() => { window.__probePhase = '260'; });
   await dispBtn.click();
   await page.locator('.wdp__panel').waitFor({ state: 'visible', timeout: 3000 });
   await page.waitForTimeout(120);
-  await page.evaluate(() => { window.__probe260Active = false; });
+  await page.evaluate(() => { window.__probePhase = null; });
 
   const dragRange = async (labelRegex, val) => {
     const inp = page.getByRole('slider', { name: labelRegex }).first();
@@ -288,7 +324,7 @@ try {
   const domIdentity = await page.evaluate(() => {
     window.__prewarmedWdp = document.querySelector('.wdp__panel');
     window.__prewarmedCoc = document.querySelector('.coc');
-    window.__probe260Active = true;
+    window.__probePhase = '260';
     return {
       hasWdp: Boolean(window.__prewarmedWdp),
       hasCoc: Boolean(window.__prewarmedCoc),
@@ -353,39 +389,132 @@ try {
   await page.locator('.coc').waitFor({ state: 'hidden', timeout: 3000 });
   await page.waitForTimeout(400);
 
-  const probe260 = await page.evaluate(() => {
-    window.__probe260Active = false;
-    window.__probeLongTaskObserver?.disconnect();
-    window.__probeEventObserver?.disconnect();
-    const sameWdpDom = document.querySelector('.wdp__panel') === window.__prewarmedWdp;
-    const sameCocDom = document.querySelector('.coc') === window.__prewarmedCoc;
-    const noScrim = document.querySelector('.wdp-scrim') === null;
-    const baselineLongTasks = (window.__probeBaselineLongTasks ?? []).filter((t) => t.duration > 50);
-    const baselineMaxMs = baselineLongTasks.reduce((m, t) => Math.max(m, t.duration), 0);
-    const longTasks = (window.__probe260LongTasks ?? []).filter((t) => t.duration > 50);
-    const clickEvents = window.__probe260ClickDurations ?? [];
+  const summarizeBucket = (phase) => page.evaluate((key) => {
+    const bucket = window.__probeBuckets[key];
+    const longTasks = bucket.longTasks.filter((t) => t.duration > 50);
+    const clickEvents = bucket.clicks;
     const maxClickProcessingMs = clickEvents.reduce((m, e) => Math.max(m, e.processingMs), 0);
     const clickLongTasks = longTasks.filter((lt) =>
       clickEvents.some((ev) => lt.startTime <= ev.startTime + ev.duration + 16 && lt.startTime + lt.duration >= ev.startTime - 16),
     );
     return {
-      tileFrames: window.__probe260TileCount ?? 0,
-      zeroBlitFrames: window.__probe260ZeroBlit ?? 0,
-      sameWdpDom,
-      sameCocDom,
-      noScrim,
-      baselineMaxMs,
+      tileFrames: bucket.tileCount,
+      zeroBlitFrames: bucket.zeroBlit,
       longTasks,
       clickLongTasks,
       maxClickProcessingMs,
+      maxDt: Math.round(bucket.dts.reduce((m, d) => Math.max(m, d), 0) * 10) / 10,
+      maxStretchPx: bucket.maxStretchPx,
+    };
+  }, phase);
+
+  const probe260Extra = await page.evaluate(() => {
+    window.__probePhase = null;
+    const baselineLongTasks = (window.__probeBuckets.baseline.longTasks ?? []).filter((t) => t.duration > 50);
+    return {
+      sameWdpDom: document.querySelector('.wdp__panel') === window.__prewarmedWdp,
+      sameCocDom: document.querySelector('.coc') === window.__prewarmedCoc,
+      noScrim: document.querySelector('.wdp-scrim') === null,
+      baselineMaxMs: baselineLongTasks.reduce((m, t) => Math.max(m, t.duration), 0),
     };
   });
+  const probe260 = { ...(await summarizeBucket('260')), ...probe260Extra };
   console.log('[260 playbackProbe]', JSON.stringify(probe260));
   assert(probe260.sameWdpDom && probe260.sameCocDom && probe260.noScrim, `260 保活 DOM 复用或零遮罩断言失败: ${JSON.stringify(probe260)}`);
   assert(probe260.tileFrames > 0, '260 采样窗口应记录到 tiles 帧');
   assert(probe260.zeroBlitFrames === 0, `260 采样窗口出现 ${probe260.zeroBlitFrames} 个零像素空白帧`);
   assert(probe260.maxClickProcessingMs <= 50, `260 点击主线程处理超过 50ms: ${JSON.stringify(probe260)}`);
   assert(probe260.clickLongTasks.length === 0, `260 交互点击窗口出现 >50ms LongTask: ${JSON.stringify(probe260.clickLongTasks)}`);
+
+  // 6. issue 261：播放中首次与重复展开/收起「片段库抽屉」，校验保活 DOM 复用、缩略图上屏、零闪空、零 LongTask 与逐帧轨道零拉伸
+  const pldPre = await page.evaluate(() => {
+    const pld = document.querySelector('.pld');
+    const area = document.querySelector('.ws-chart-area');
+    window.__prewarmedPld = pld;
+    window.__probePhase = '261';
+    const bucket = window.__probeBuckets['261'];
+    let lastTs = performance.now();
+    const rafStep = (now) => {
+      if (window.__probePhase !== '261') return;
+      bucket.dts.push(now - lastTs);
+      lastTs = now;
+      requestAnimationFrame(rafStep);
+    };
+    requestAnimationFrame(rafStep);
+    // 在 useSurfaceSize 之后注册 ResizeObserver：校验同一帧 paint 前 canvas CSS 宽已与容器同步，无外弹/回弹
+    if (area) {
+      const ro = new ResizeObserver(() => {
+        if (window.__probePhase !== '261') return;
+        const curCanvas = area.querySelector('canvas');
+        if (!curCanvas) return;
+        const stretch = Math.abs(curCanvas.getBoundingClientRect().width - area.getBoundingClientRect().width);
+        bucket.maxStretchPx = Math.max(bucket.maxStretchPx, Math.round(stretch * 10) / 10);
+      });
+      ro.observe(area);
+      window.__probe261Ro = ro;
+    }
+    return {
+      hasPld: Boolean(pld),
+      pldHidden: pld?.hasAttribute('hidden') ?? false,
+      noPldMenu: document.querySelector('.pld-menu') === null,
+      areaW: area ? Math.round(area.getBoundingClientRect().width) : 0,
+    };
+  });
+  assert(pldPre.hasPld && pldPre.pldHidden && pldPre.noPldMenu, `261 预热保活前置态异常: ${JSON.stringify(pldPre)}`);
+
+  const drawerToggleBtn = page.locator('.ws-topbar button[aria-label="片段库"]');
+  await drawerToggleBtn.click();
+  await page.locator('.pld').waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForTimeout(350);
+
+  const afterFirstOpen = await page.evaluate(() => {
+    const area = document.querySelector('.ws-chart-area');
+    const canvas = document.querySelector('.ws-chart-area canvas');
+    const thumbs = Array.from(document.querySelectorAll('.pld-card__thumb-canvas'));
+    const paintedThumbs = thumbs.filter((c) => c.width > 0 && c.height > 0).length;
+    return {
+      areaW: area ? Math.round(area.getBoundingClientRect().width) : 0,
+      canvasCssW: canvas ? Math.round(canvas.getBoundingClientRect().width) : 0,
+      cardCount: document.querySelectorAll('.pld-card').length,
+      paintedThumbs,
+    };
+  });
+  assert(afterFirstOpen.cardCount >= 12, `261 片段卡数量不足: ${JSON.stringify(afterFirstOpen)}`);
+  assert(afterFirstOpen.paintedThumbs > 0, `261 缩略图未绘制: ${JSON.stringify(afterFirstOpen)}`);
+  assert(afterFirstOpen.areaW < pldPre.areaW, `261 展开抽屉后画布容器应让出宽度: ${JSON.stringify({ before: pldPre.areaW, after: afterFirstOpen.areaW })}`);
+  assert(afterFirstOpen.canvasCssW <= afterFirstOpen.areaW + 1, `261 展开后画布超出容器发生拉伸: ${JSON.stringify(afterFirstOpen)}`);
+
+  // 收起再二次展开/收起
+  await drawerToggleBtn.click();
+  await page.locator('.pld').waitFor({ state: 'hidden', timeout: 3000 });
+  await page.waitForTimeout(250);
+  await drawerToggleBtn.click();
+  await page.locator('.pld').waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForTimeout(250);
+  await drawerToggleBtn.click();
+  await page.locator('.pld').waitFor({ state: 'hidden', timeout: 3000 });
+  await page.waitForTimeout(300);
+
+  const probe261Extra = await page.evaluate(() => {
+    window.__probePhase = null;
+    window.__probe261Ro?.disconnect();
+    window.__probeLongTaskObserver?.disconnect();
+    window.__probeEventObserver?.disconnect();
+    const area = document.querySelector('.ws-chart-area');
+    return {
+      samePldDom: document.querySelector('.pld') === window.__prewarmedPld,
+      areaWRestored: area ? Math.round(area.getBoundingClientRect().width) : 0,
+    };
+  });
+  const probe261 = { ...(await summarizeBucket('261')), ...probe261Extra };
+  console.log('[261 playbackProbe]', JSON.stringify({ pldPre, afterFirstOpen, probe261 }));
+  assert(probe261.samePldDom, `261 片段库抽屉未复用保活 DOM: ${JSON.stringify(probe261)}`);
+  assert(Math.abs(probe261.areaWRestored - pldPre.areaW) <= 1, `261 收起后画布列未恢复原宽: ${JSON.stringify({ before: pldPre.areaW, restored: probe261.areaWRestored })}`);
+  assert(probe261.maxStretchPx <= 1, `261 抽屉开合过渡帧出现画布拉伸回弹: maxStretchPx=${probe261.maxStretchPx}`);
+  assert(probe261.tileFrames > 0, '261 采样窗口应记录到 tiles 帧');
+  assert(probe261.zeroBlitFrames === 0, `261 采样窗口出现 ${probe261.zeroBlitFrames} 个零像素空白帧`);
+  assert(probe261.maxClickProcessingMs <= 50, `261 点击主线程处理超过 50ms: ${JSON.stringify(probe261)}`);
+  assert(probe261.clickLongTasks.length === 0, `261 展开/收起点击窗口出现 >50ms LongTask: ${JSON.stringify(probe261.clickLongTasks)}`);
 
   // 停止播放收尾
   await playBtn.click();

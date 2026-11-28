@@ -89,12 +89,13 @@ export function prewarmHiddenLayout(root: HTMLElement): void {
   }
 }
 
-/** 在预热挂载完成且首次需要预热时，触发一次离屏排版/字体回退缓存（可附带前置回调如定位计算） */
+/** 在预热挂载完成且首次需要预热时，触发一次离屏排版/字体回退缓存（可附带前置回调如定位计算；ready=false 时等待内容就绪后再预热） */
 export function useOncePrewarmLayout(
   prewarmMounted: boolean,
   targetRef: RefObject<HTMLElement | null>,
   skip: boolean,
   onBeforeWarm?: () => void,
+  ready = true,
 ): void {
   const warmedRef = useRef(false);
   const beforeRef = useRef(onBeforeWarm);
@@ -106,10 +107,11 @@ export function useOncePrewarmLayout(
       warmedRef.current = true;
       return;
     }
+    if (!ready) return;
     const target = targetRef.current;
     if (!target) return;
     warmedRef.current = true;
     beforeRef.current?.();
     prewarmHiddenLayout(target);
-  }, [prewarmMounted, skip, targetRef]);
+  }, [prewarmMounted, skip, targetRef, ready]);
 }
