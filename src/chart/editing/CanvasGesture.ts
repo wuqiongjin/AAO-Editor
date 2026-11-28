@@ -13,7 +13,7 @@
 // 让后续"整改画布操作"有回归网（issue 70）。改这里的任何一条 = 改 ADR-0008。
 import type { BpmNote, ChartNote, SelectionItem } from '../types';
 import type { HitTestDeps } from '../../rendering/hitTest/hitTest';
-import { findBpmLineAt, findItemAt } from '../../rendering/hitTest/hitTest';
+import { findBpmLineAt, resolveBpmGroupHit, findItemAt } from '../../rendering/hitTest/hitTest';
 import { draggableFromItems, itemTrueBeat } from './NoteDragging';
 import { isPastChartEnd } from './ChartEndBounds';
 import { hitCoveredByWholeNote, sameSelectionItem, selectionCoversHit, type MatrixTool } from './ToolActionMatrix';
@@ -343,8 +343,8 @@ export type ClickPlan =
     | { kind: 'ignoreMarker' }
     /** 指针态：选中该目标（Shift 加选 / Ctrl 整条滑条）/ 空白清空 */
     | { kind: 'selectItem'; additive: boolean; ctrl: boolean }
-    /** 交给语义矩阵：`hit` 已按"音符优先 → BPM 整线"的次序归一 */
-    | { kind: 'runMatrix'; hit: SelectionItem | null; pos: ChartPos | null };
+    /** 交给语义矩阵：`hit` 已按"音符优先 → BPM 整线"的次序归一；issue 264 带出同位 BPM 组成员 */
+    | { kind: 'runMatrix'; hit: SelectionItem | null; pos: ChartPos | null; bpmGroupIndexes?: number[] };
 
 export function resolveClickPlan(input: {
     cx: number;
@@ -392,7 +392,10 @@ export function resolveClickPlan(input: {
     const bpmLineHit = hit === null && needsBpmLine
         ? findBpmLineAt(input.cx, input.cy, input.deps)
         : null;
-    return { kind: 'runMatrix', hit: bpmLineHit ?? hit, pos: input.snap };
+    const finalHit = bpmLineHit ?? hit;
+    // issue 264：只给音符代码工具算同位 BPM 组成员；其它工具（删除/镜像/复制/剪切/BPM）语义与命中形状都不变
+    const bpmGroupIndexes = tool === 'noteCode' ? resolveBpmGroupHit(input.deps, finalHit).memberIndexes : [];
+    return { kind: 'runMatrix', hit: finalHit, pos: input.snap, ...(bpmGroupIndexes.length >= 2 ? { bpmGroupIndexes } : {}) };
 }
 
 // ─────────────────────────────── 画笔（issue 09 S2 / ADR-0009 §3） ───────────────────────────────

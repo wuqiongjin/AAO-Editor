@@ -2,7 +2,7 @@
 import { describe, test, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { buildNoteCode, applyNoteCode, noteCodeTargetForHit, noteViewCodeToJSON, coerceNoteViewCode, validateNoteViewCodeText, type NoteCodeTarget } from '@/src/chart/editing/NoteCodeOps';
+import { buildNoteCode, applyNoteCode, noteCodeTargetForHit, noteViewCodeToJSON, coerceNoteViewCode, validateNoteViewCodeText, buildBpmGroupCode, applyBpmGroupCode, bpmGroupCodeToJSON, bpmGroupSnapshotText, coerceBpmGroupCode, validateBpmGroupCodeText, type NoteCodeTarget, type BpmGroupTarget } from '@/src/chart/editing/NoteCodeOps';
 import { convertNotesToChartCode, type ChartCodeNote } from '@/src/chart/editing/ChartConverter';
 import { createChartEditingState, commitNotes } from '@/src/chart/editing/ChartEditingState';
 import { currentHistory } from '@/src/chart/editing/History';
@@ -496,7 +496,7 @@ describe('issue 93 · 弹窗结构断言（四档面包屑，防把子段层拆�
 
     test('面包屑含「子段代码」档，由 trail.span 决定显示；单段滑条不产生 span → 自然不出现', () => {
         expect(modalSrc).toContain('子段代码');
-        expect(modalSrc).toContain('trail?.span !== undefined');
+        expect(modalSrc).toContain('trailNote?.span !== undefined');
         expect(modalSrc).toContain('isSegmentView');
     });
 });
@@ -672,5 +672,108 @@ describe('issue 221 · 对象视图回写自定义属性与跨类型属性（端
         expect(r.ok).toBe(true);
         if (!r.ok) return;
         expect((r.notes[1] as any).subBeat).toBe(0.25);
+    });
+});
+
+// ══════════════════ issue 264 · 同位BPM组视图 ══════════════════
+describe('issue 264 · 同位BPM组代码投影与回写', () => {
+    const groupNotes: ChartNote[] = [
+        bpm(0, 120),
+        { ...bpm(3, -178), source: { custom: 'x' } } as ChartNote,
+        bpm(5, 178),
+        single(9, 1),
+    ];
+    const groupTarget: BpmGroupTarget = { memberIndexes: [1, 2] };
+
+    test('投影 = 指定成员按数组序、紧凑 JSON，保留 source 自定义属性', () => {
+        const code = buildBpmGroupCode(groupNotes, groupTarget);
+        expect(code).toEqual([
+            { custom: 'x', beat: 3, type: 'BPM', bpm: -178 },
+            { beat: 5, type: 'BPM', bpm: 178 },
+        ]);
+        const text = bpmGroupCodeToJSON(code ?? []);
+        expect(text.startsWith('[\n')).toBe(true);
+        expect(text).not.toContain('    {');
+        expect(JSON.parse(text)).toHaveLength(2);
+    });
+
+    test('成员下标越界 / 指向非 BPM → null', () => {
+        expect(buildBpmGroupCode(groupNotes, { memberIndexes: [1, 99] })).toBeNull();
+        expect(buildBpmGroupCode(groupNotes, { memberIndexes: [1, 3] })).toBeNull();
+    });
+
+    test('回写 = 原位替换成员、非成员不动；source 自定义属性保留', () => {
+        const code: ChartCodeNote[] = [
+            { beat: 3, type: 'BPM', bpm: 150, custom: 'x' },
+            { beat: 5, type: 'BPM', bpm: 190 },
+        ];
+        const r = applyBpmGroupCode(groupNotes, groupTarget, code);
+        expect(r.ok).toBe(true);
+        if (!r.ok) return;
+        expect(r.notes[0]).toEqual(groupNotes[0]);
+        expect(r.notes[3]).toEqual(groupNotes[3]);
+        expect(r.notes[1]).toMatchObject({ type: 'BPM', beat: 3, bpm: 150, source: { custom: 'x' } });
+        expect(r.notes[2]).toMatchObject({ type: 'BPM', beat: 5, bpm: 190 });
+    });
+
+    test('拒绝：条数不符 / 混入非 BPM / 非法 BPM（错误下标抬升为真实 noteIndex）', () => {
+        const good: ChartCodeNote = { beat: 3, type: 'BPM', bpm: 150 };
+        expect(applyBpmGroupCode(groupNotes, groupTarget, [good]).ok).toBe(false);
+        expect(applyBpmGroupCode(groupNotes, groupTarget, [good, { beat: 5, lane: 1, type: 'Single' }]).ok).toBe(false);
+        const bad = applyBpmGroupCode(groupNotes, groupTarget, [good, { beat: 5, type: 'BPM', bpm: 0 }]);
+        expect(bad.ok).toBe(false);
+        if (!bad.ok) expect(bad.errors[0].noteIndex).toBe(2);
+    });
+
+    test('过期指纹只随组成员变化，不随非成员变化', () => {
+        const snap = bpmGroupSnapshotText(groupNotes, groupTarget);
+        expect(snap).not.toBeNull();
+        expect(bpmGroupSnapshotText(groupNotes.map((n, i) => i === 3 ? single(9, 2) : n), groupTarget)).toBe(snap);
+        expect(bpmGroupSnapshotText(groupNotes.map((n, i) => i === 2 ? bpm(5, 190) : n), groupTarget)).not.toBe(snap);
+    });
+
+    test('容错：裸对象拒绝（组视图必须是数组）；合法数组片段零错误', () => {
+        expect(coerceBpmGroupCode('{"beat":3,"type":"BPM","bpm":150}').ok).toBe(false);
+        expect(validateBpmGroupCodeText('[{"beat":3,"type":"BPM","bpm":150}]').errors).toEqual([]);
+    });
+
+    test('实时校验也拦条数不符 / 混入非 BPM（不必等到点应用）', () => {
+        expect(validateBpmGroupCodeText('[{"beat":3,"type":"BPM","bpm":150}]', 2).errors).toHaveLength(1);
+        expect(validateBpmGroupCodeText('[{"beat":3,"lane":1,"type":"Single"}]', 1).errors).toHaveLength(1);
+    });
+
+    test('组投影严格按 memberIndexes 数组序，不随 beat 重排', () => {
+        const notes = [
+            { type: 'BPM', beat: 5, bpm: 100 },
+            { type: 'BPM', beat: 3, bpm: 200 },
+        ] as ChartNote[];
+        const code = buildBpmGroupCode(notes, { memberIndexes: [0, 1] });
+        expect(code?.map(c => c.beat)).toEqual([5, 3]);
+        expect(code?.map(c => 'bpm' in c ? c.bpm : null)).toEqual([100, 200]);
+    });
+
+    test('重复 / 乱序 memberIndexes 直接拒绝（回写映射必须唯一且升序）', () => {
+        const notes = [
+            { type: 'BPM', beat: 0, bpm: 120 },
+            { type: 'BPM', beat: 3, bpm: 150 },
+        ] as ChartNote[];
+        expect(buildBpmGroupCode(notes, { memberIndexes: [1, 1] })).toBeNull();
+        expect(buildBpmGroupCode(notes, { memberIndexes: [1, 0] })).toBeNull();
+        expect(applyBpmGroupCode(notes, { memberIndexes: [1, 1] }, [
+            { beat: 0, type: 'BPM', bpm: 120 }, { beat: 3, type: 'BPM', bpm: 150 },
+        ]).ok).toBe(false);
+    });
+
+    test('弹窗接线：组视图档、组序列化、成员指纹、成员选择器都在位', () => {
+        const modalSrc = readFileSync(join(repoRoot, 'src/chart/components/code-editor/ChartCodeEditorModal.tsx'), 'utf-8');
+        expect(modalSrc).toContain('isBpmGroupView');
+        expect(modalSrc).toContain("target.kind === 'bpmGroup'");
+        expect(modalSrc).toContain('bpmGroupCodeToJSON');
+        expect(modalSrc).toContain('bpmGroupSnapshotText');
+        expect(modalSrc).toContain('bpmGroupSnapshotText(notes, target) !== appliedGroupSnapshot');
+        expect(modalSrc).toContain('!(trailGroup && !isBpmGroupView)');
+        expect(modalSrc).not.toContain('chart-code-modal__member-select');
+        expect(modalSrc).not.toContain('trailGroup && !isBpmGroupView && !isChartView');
+        expect(modalSrc).toContain("t('chartCode.bpmGroup')");
     });
 });

@@ -5,7 +5,7 @@
 // 05：整份的「发哪份文本」交给 ChartConverter.chartCodeExportText（保真 pristine → 源文本原文，
 //     否则画布投影）；本模块只剩「另存为」这个动作与对象视图那一层。
 import { chartCodeExportText, EMPTY_CHART_CODE_FIDELITY, type ChartCodeFidelity } from '../chart/editing/ChartConverter';
-import { buildNoteCode, noteViewCodeToJSON, type NoteCodeTarget } from '../chart/editing/NoteCodeOps';
+import { buildNoteCode, noteViewCodeToJSON, buildBpmGroupCode, bpmGroupCodeToJSON, type NoteCodeTarget, type BpmGroupTarget } from '../chart/editing/NoteCodeOps';
 import type { ChartNote } from '../chart/types';
 import { trail } from '../diagnostics/trail';
 import { getElectronAPI, type ChartCodeExportBridge } from '../app/electronBridge';
@@ -27,6 +27,17 @@ export type { ChartCodeExportBridge } from '../app/electronBridge';
 export function noteCodeExportText(notes: readonly ChartNote[], target: NoteCodeTarget): string | null {
   const code = buildNoteCode(notes, target);
   return code ? noteViewCodeToJSON(code) : null;
+}
+
+/** issue 264：组视图另存为的推荐名（带首位成员下标，连续存多条不会互相覆盖） */
+export function bpmGroupExportFilename(target: BpmGroupTarget): string {
+  return `bpm-group-${target.memberIndexes[0] ?? 0}.json`;
+}
+
+/** issue 264：只导出这一组 BPM 的代码，与弹窗组视图同形态（每条一行） */
+export function bpmGroupExportText(notes: readonly ChartNote[], target: BpmGroupTarget): string | null {
+  const code = buildBpmGroupCode(notes, target);
+  return code ? bpmGroupCodeToJSON(code) : null;
 }
 
 function getExportBridge(): ChartCodeExportBridge | null {
@@ -52,12 +63,16 @@ function downloadJson(filename: string, text: string): void {
  */
 export async function exportChartCodeSaveAs(
   notes: ChartNote[],
-  target?: NoteCodeTarget,
+  target?: NoteCodeTarget | BpmGroupTarget,
   fidelity: ChartCodeFidelity | null = EMPTY_CHART_CODE_FIDELITY,
 ): Promise<void> {
-  const json = target ? noteCodeExportText(notes, target) : chartCodeExportText(notes, fidelity);
+  const json = !target ? chartCodeExportText(notes, fidelity)
+    : 'memberIndexes' in target ? bpmGroupExportText(notes, target)
+    : noteCodeExportText(notes, target);
   if (json === null) return; // 目标已被画布改动抹掉
-  const suggestedName = target ? noteCodeExportFilename(target) : CHART_CODE_EXPORT_FILENAME;
+  const suggestedName = !target ? CHART_CODE_EXPORT_FILENAME
+    : 'memberIndexes' in target ? bpmGroupExportFilename(target)
+    : noteCodeExportFilename(target);
   const started = Date.now();
   trail.record({ module: 'chart', action: 'export-start', meta: { kind: 'code' } });
   try {

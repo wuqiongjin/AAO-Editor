@@ -20,6 +20,7 @@ import { slideSpans, regionIdentity } from './SlideSegments';
 import { countVisibleNodes, pruneSpanParam } from './SpanCurve';
 import {
     convertNotesToChartCode, convertChartCodeToNotes, validateChartCode, hasAnyBpmNote, parseCodeRaw,
+    chartCodeToCompactJSON,
     type ChartCodeNote, type ChartCodeSingle, type ValidationError,
 } from './ChartConverter';
 
@@ -34,6 +35,11 @@ export interface NoteCodeTarget {
      * connIndex 与 span 并存 = 结点入口的 trail 形态（默认仍显示结点视图，面包屑多一档"子段代码"可点）。
      */
     span?: { start: number; end: number };
+}
+
+/** 同位BPM 视图的目标（issue 264）：一组**线 y 相同**的 BPM 音符在谱面里的真实下标 */
+export interface BpmGroupTarget {
+    memberIndexes: number[];
 }
 
 /**
@@ -287,6 +293,135 @@ function applySegmentCode(
     const wholeCheck = validateChartCode(convertNotesToChartCode([newNote]), { fragment: true });
     if (wholeCheck.errors.length > 0) return { ok: false, errors: liftErrors(wholeCheck.errors, target.noteIndex) };
     return { ok: true, notes: notes.map((n, i) => (i === target.noteIndex ? newNote : n)) };
+}
+
+/** 组成员下标必须唯一、升序、有效且都指向 BPM —— 否则原位回写映射不唯一 */
+function validBpmGroupIndexes(notes: readonly ChartNote[], indexes: number[]): boolean {
+    return Array.isArray(indexes) && indexes.length > 0 && indexes.every((i, at) =>
+        Number.isInteger(i) && i >= 0 && i < notes.length
+        && notes[i]!.type === 'BPM'
+        && (at === 0 || i > indexes[at - 1]!));
+}
+
+/**
+ * 同位BPM组初值（issue 264）：按 `memberIndexes` 取出的 BPM 代码，顺序 = 谱面数组顺序。
+ * **逐成员**走权威序列化以保留 `source`（issue 221）；不能直接把整组交给
+ * `convertNotesToChartCode`——它会按 beat 全局重排，导致展示顺序与回写下标错位。
+ */
+export function buildBpmGroupCode(notes: readonly ChartNote[], target: BpmGroupTarget): ChartCodeNote[] | null {
+    const { memberIndexes } = target;
+    if (!validBpmGroupIndexes(notes, memberIndexes)) return null;
+    const code: ChartCodeNote[] = [];
+    for (const i of memberIndexes) {
+        const one = convertNotesToChartCode([notes[i]!])[0];
+        if (!one) return null;
+        code.push(one);
+    }
+    return code;
+}
+
+/** 组视图展示文本：与完整视图同款**每条一行**紧凑 JSON（05 收口：序列化只在模块层做） */
+export function bpmGroupCodeToJSON(code: ChartCodeNote[]): string {
+    return chartCodeToCompactJSON(code);
+}
+
+/** 组同步指纹：只随组成员的代码变化；非成员改动不改变它（过期检测的尺子） */
+export function bpmGroupSnapshotText(notes: readonly ChartNote[], target: BpmGroupTarget): string | null {
+    const code = buildBpmGroupCode(notes, target);
+    return code ? bpmGroupCodeToJSON(code) : null;
+}
+
+/** 校验错误从组内局部下标抬升为谱面真实下标（代码级 -1 保持） */
+const liftBpmGroupErrors = (errors: ValidationError[], memberIndexes: number[]): ValidationError[] =>
+    errors.map(e => ({ ...e, noteIndex: e.noteIndex >= 0 ? (memberIndexes[e.noteIndex] ?? -1) : -1 }));
+
+/**
+ * 组视图回写（issue 264）：恰好 N 条且全为 BPM → 按 `memberIndexes` 原位替换；
+ * 条数不符 / 混入非 BPM / 校验不过 → 整单拒绝。错误下标逐行抬升（不是全指首位）。
+ */
+export function applyBpmGroupCode(
+    notes: readonly ChartNote[],
+    target: BpmGroupTarget,
+    code: ChartCodeNote[],
+): NoteCodeApplyResult {
+    const indexes = target.memberIndexes;
+    if (!validBpmGroupIndexes(notes, indexes)) {
+        return fail({ noteIndex: indexes[0] ?? -1, reason: t('noteCode.targetGone') });
+    }
+    if (code.length !== indexes.length) {
+        return fail({
+            noteIndex: -1,
+            reason: t('noteCode.bpmGroupCount', { expected: indexes.length, count: code.length }),
+            expected: t('noteCode.bpmGroupCountExpected', { count: indexes.length }),
+        });
+    }
+    const { errors } = validateChartCode(code, { fragment: true });
+    if (errors.length > 0) return { ok: false, errors: liftBpmGroupErrors(errors, indexes) };
+    const badAt = code.findIndex(c => c.type !== 'BPM');
+    if (badAt >= 0) {
+        return fail({
+            noteIndex: indexes[badAt]!, field: 'type',
+            reason: t('noteCode.bpmGroupType', { type: String(code[badAt]!.type) }),
+            expected: 'BPM',
+        });
+    }
+    const converted = convertChartCodeToNotes(code);
+    if (converted.length !== indexes.length) {
+        return fail({ noteIndex: -1, reason: t('noteCode.convertFail') });
+    }
+    const newNotes = notes.slice();
+    indexes.forEach((idx, i) => {
+        const next = converted[i]!;
+        const orig = notes[idx]!;
+        if ('subBeat' in orig && orig.subBeat && 'beat' in next && next.beat === (orig as { beat: number }).beat) {
+            (next as { subBeat?: number }).subBeat = (orig as { subBeat?: number }).subBeat;
+        }
+        newNotes[idx] = next;
+    });
+    if (hasAnyBpmNote(notes) && !hasAnyBpmNote(newNotes)) {
+        return fail({ noteIndex: -1, field: 'type', reason: t('noteCode.lostBpm'), expected: t('noteCode.lostBpmExpected') });
+    }
+    return { ok: true, notes: newNotes };
+}
+
+/** 组视图输入容错：只收数组（裸对象是单条对象视图的旧习惯，组视图不接受） */
+export function coerceBpmGroupCode(
+    text: string,
+): { ok: true; code: ChartCodeNote[] } | { ok: false; errors: ValidationError[] } {
+    const { value, errors } = parseCodeRaw(text);
+    if (errors.length > 0) return { ok: false, errors };
+    if (Array.isArray(value)) return { ok: true, code: value as ChartCodeNote[] };
+    return {
+        ok: false,
+        errors: [{ noteIndex: -1, reason: t('noteCode.objectViewNeedOne'), expected: t('noteCode.bpmGroupExpected') }],
+    };
+}
+
+/** 组视图文本校验：片段口径（组内中途负 BPM 不得被当成末条）+ 条数/类型即时提示 */
+export function validateBpmGroupCodeText(
+    text: string,
+    expectedCount?: number,
+): { errors: ValidationError[]; warnings: ValidationError[] } {
+    const coerced = coerceBpmGroupCode(text);
+    if (!coerced.ok) return { errors: coerced.errors, warnings: [] };
+    const result = validateChartCode(coerced.code, { fragment: true });
+    const errors = [...result.errors];
+    if (expectedCount !== undefined && coerced.code.length !== expectedCount) {
+        errors.push({
+            noteIndex: -1,
+            reason: t('noteCode.bpmGroupCount', { expected: expectedCount, count: coerced.code.length }),
+            expected: t('noteCode.bpmGroupCountExpected', { count: expectedCount }),
+        });
+    }
+    const badAt = coerced.code.findIndex(c => c.type !== 'BPM');
+    if (badAt >= 0) {
+        errors.push({
+            noteIndex: badAt, field: 'type',
+            reason: t('noteCode.bpmGroupType', { type: String(coerced.code[badAt]!.type) }),
+            expected: 'BPM',
+        });
+    }
+    return { errors, warnings: result.warnings };
 }
 
 /**

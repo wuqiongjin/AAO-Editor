@@ -41,7 +41,8 @@ export type MatrixOp =
   | { t: 'setSlideBuffer'; point: SlidePoint | null }
   | { t: 'setCurveBuffer'; draft: CurveDraft | null } // issue 09 S2：曲线草稿（组件侧 state，不入历史）
   | { t: 'openBpmEditor'; beat: number; value: string } // §5 就地编辑
-  | { t: 'openNoteCode'; target: NoteCodeTarget };      // issue 59 §3：打开该音符/结点的代码弹窗
+  | { t: 'openNoteCode'; target: NoteCodeTarget }        // issue 59 §3：打开该音符/结点的代码弹窗
+  | { t: 'openBpmGroupCode'; memberIndexes: number[] };  // issue 264：打开同位BPM 视图
 
 const isKeyTool = (tool: MatrixTool): tool is 'single' | 'flick' | 'skill' | 'ldirectional' | 'rdirectional' =>
   tool === 'single' || tool === 'flick' || tool === 'skill' || tool === 'ldirectional' || tool === 'rdirectional';
@@ -226,6 +227,8 @@ export interface ClickInput {
   beatDisplay: number;
   /** 当前选区（issue 88 / 254）：命中 ∈ 选区或被子件所属的整条 `{kind:'note'}` 覆盖 → 整片；否则只作用被点那一个 */
   selectedItems: SelectionItem[];
+  /** issue 264：noteCode 命中 BPM 时由命中层算出的同位 BPM 组成员下标（≥2 才进组视图） */
+  bpmGroupIndexes?: number[];
   /** issue 09 S2：曲线草稿与当前配置（curve 行专用；slideBuffer 与 curveDraft 互不干扰） */
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;
@@ -315,6 +318,11 @@ export function clickOps(input: ClickInput): MatrixOp[] {
     // 尤其"选中 A → 切音符代码 → 点 B"时，A 的选中框还挂在那儿）。
     // 点空白 / 轨道外（无命中）同样清选区（原则 6：与动作是否生效无关）。
     if (!hit) return [clearSel];
+    // issue 264：同位 BPM 组 ≥2 条 → 打开中间层组视图（成员由命中层按虚拟 Y 键算出）；单条 / 未带组字段维持旧口径
+    const bpmGroup = input.bpmGroupIndexes;
+    if (bpmGroup && bpmGroup.length >= 2 && bpmGroup.includes(hit.noteIndex) && hitIsBpm(notes, hit)) {
+        return [{ t: 'openBpmGroupCode', memberIndexes: bpmGroup }, clearSel];
+    }
     // §4（issue 93）：多段滑条的「段」/中间结点 = 子段视图（target 带 span）——点段默认子段视图、
     // 点中间结点默认结点视图（面包屑多一档"子段代码"可点）。单段滑条（A—B / A—H—B）维持旧口径：
     // region 回退整条、结点走结点视图（单段的"段视图"与整条层内容相同，隐藏子段层）。端点 = 结点视图。

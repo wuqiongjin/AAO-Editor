@@ -16,7 +16,7 @@ import {
 import { useEditing, useUI, usePlayback, usePlaybackState, useConfig } from '../../../app/ProviderTree';
 import { useChartCodeEditor } from '../code-editor/ChartCodeEditorProvider';
 import {
-  createRenderTarget, resolveCanvasDpr, normalizeBackgroundOpacity, findItemAt, findBpmLineAt,
+  createRenderTarget, resolveCanvasDpr, normalizeBackgroundOpacity, findItemAt, findBpmLineAt, resolveBpmGroupHit,
   displayOptionsFromSettings, warmupBandStripStyles,
   RefreshRateEstimator, DEFAULT_FRAME_INTERVAL_MS,
   type FrameView, type RenderTarget, type ViewportState,
@@ -253,7 +253,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
     const isPlayingRef = useRef(isPlaying);
     isPlayingRef.current = isPlaying;
     // issue 59 §2/§3：「音符代码」工具点击 → 打开该音符的代码弹窗（与「谱面代码」按钮共用同一弹窗）
-    const { openNoteCode } = useChartCodeEditor();
+    const { openNoteCode, openBpmGroupCode } = useChartCodeEditor();
     // issue 39 功能设置·画布显示：纵向比例进 geometry（重建），其余渲染参数经 RenderCtx 注入渲染器
     const { settings } = useConfig();
     const display = settings.display;
@@ -492,6 +492,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             }
             else if (op.t === 'setBpmExpansion') setExpandedBpmGroupKey(op.key);
             else if (op.t === 'openNoteCode') openNoteCode(op.target);
+            else if (op.t === 'openBpmGroupCode') openBpmGroupCode({ memberIndexes: op.memberIndexes });
             else if (op.t === 'closeBpmEditor') setBpmEdit(null);
         }
     };
@@ -964,9 +965,12 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         // 故粒度（findItemAt 数组序首个）、hidden 不可达、slideRegion 回退整条、BPM 例外全部一致。
         execNoteCode: () => {
             // 与工具单击同口径：hoverItem（音符/滑条）优先，未命中再按整条 BPM 线判（issue 59）
-            const hit = resolveExecNoteCodeHit({ hoverItem, hoverPos, deps: hitDeps() });
+            const deps = hitDeps();
+            const hit = resolveExecNoteCodeHit({ hoverItem, hoverPos, deps });
+            // issue 264：Ctrl+B 与工具单击共用同一个命中→组成员解析
+            const { memberIndexes: bpmGroupIndexes } = resolveBpmGroupHit(deps, hit);
             applyOps(clickOps({
-                tool: 'noteCode', notes, hit,
+                tool: 'noteCode', notes, hit, bpmGroupIndexes,
                 pos: null, slideBuffer: null, lastBpm: lastBpmRef.current, clipboard,
                 chartEndBeat, beatDisplay, selectedItems,
             }));

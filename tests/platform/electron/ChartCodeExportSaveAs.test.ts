@@ -6,7 +6,7 @@
 //   ② 弹窗接线、Electron dialog、浏览器 a[download]
 //   ③ 不记住导出目录（设置对象 / 主进程都不养路径）
 import { describe, it, expect } from 'vitest';
-import { noteCodeExportText, noteCodeExportFilename } from '@/src/project/exportChartCode';
+import { noteCodeExportText, noteCodeExportFilename, bpmGroupExportText, bpmGroupExportFilename } from '@/src/project/exportChartCode';
 import type { ChartNote } from '@/src/chart/types';
 import { stripComments, readSource, readSources } from '@/tests/support/source';
 
@@ -41,6 +41,24 @@ describe('issue 118 · 导出文本来自画布 notes', () => {
   it('推荐文件名带音符下标（连续存多条不会互相覆盖）', () => {
     expect(noteCodeExportFilename({ noteIndex: 7 })).toBe('note-7.json');
     expect(noteCodeExportFilename({ noteIndex: 7, connIndex: 2 })).toBe('note-7-2.json');
+  });
+
+  it('issue 264：同位BPM组视图只导出该组成员，文件名带首位成员下标', () => {
+    const notes: ChartNote[] = [
+      { type: 'BPM', beat: 0, bpm: 120 },
+      { type: 'BPM', beat: 3, bpm: -178 },
+      { type: 'Single', beat: 4, lane: 2 },
+      { type: 'BPM', beat: 5, bpm: 178 },
+    ];
+    const text = bpmGroupExportText(notes, { memberIndexes: [1, 3] });
+    expect(text).not.toBeNull();
+    expect(JSON.parse(text!)).toEqual([
+      { beat: 3, type: 'BPM', bpm: -178 },
+      { beat: 5, type: 'BPM', bpm: 178 },
+    ]);
+    expect(text).not.toContain('"beat": 0');
+    expect(bpmGroupExportFilename({ memberIndexes: [1, 3] })).toBe('bpm-group-1.json');
+    expect(bpmGroupExportText(notes, { memberIndexes: [1, 99] })).toBeNull();
   });
 });
 

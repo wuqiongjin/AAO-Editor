@@ -1192,6 +1192,7 @@
   "chartCode.slideParent": "所属滑条",
   "chartCode.note": "音符代码",
   "chartCode.segment": "子段代码",
+  "chartCode.bpmGroup": "同位BPM",
   "chartCode.close": "关闭",
   "chartCode.selectionHint": "已选 {{count}} 个音符，代码视图展示完整谱面；复制选中片段请用『复制为谱面代码』",
   "chartCode.stale": "代码已过期（画布已更新 {{count}} 个音符），应用将覆盖画布改动。",
@@ -1280,6 +1281,10 @@
   "noteCode.segmentConvertFail": "该代码无法转换为滑条段",
   "noteCode.objectViewNeedOne": "对象视图需要 1 个音符对象",
   "noteCode.objectViewExpected": "{\"type\":\"Single\", …} 或 [ … ]",
+  "noteCode.bpmGroupCount": "同位BPM视图只接受恰好 {{expected}} 条音符（当前 {{count}} 条）",
+  "noteCode.bpmGroupCountExpected": "{{count}} 条 BPM 对象",
+  "noteCode.bpmGroupType": "同位BPM视图只接受 type:\"BPM\"（当前 \"{{type}}\"）",
+  "noteCode.bpmGroupExpected": "[{\"type\":\"BPM\", …}, …]",
 
   "electron.changeDataRoot": "选择新的保存位置（空文件夹将直接作为保存目录；否则保存到其下的当前文件夹名）",
   "electron.claimDataRoot": "使用已有数据目录",

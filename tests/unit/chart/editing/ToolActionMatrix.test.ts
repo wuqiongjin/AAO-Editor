@@ -632,6 +632,14 @@ describe('§2 音符代码工具单击（noteCode，issue 59）', () => {
     expect(clickOps(input({ tool: 'noteCode', notes, hit: noteSel(0)[0], pos: sp(0, 0) })))
       .toEqual([{ t: 'openNoteCode', target: { noteIndex: 0 } }, clearSel]);
   });
+  it('issue 264：同位 BPM 带组成员 → 打开组视图 op；未带组字段仍走单条（旧调用方不回归）', () => {
+    const groupNotes: ChartNote[] = [bpm(0, 120), bpm(3, -178), bpm(5, 178)];
+    const hit = noteSel(1)[0];
+    expect(clickOps(input({ tool: 'noteCode', notes: groupNotes, hit, pos: sp(0, 0), bpmGroupIndexes: [1, 2] })))
+      .toEqual([{ t: 'openBpmGroupCode', memberIndexes: [1, 2] }, clearSel]);
+    expect(clickOps(input({ tool: 'noteCode', notes: groupNotes, hit, pos: sp(0, 0) })))
+      .toEqual([{ t: 'openNoteCode', target: { noteIndex: 1 } }, clearSel]);
+  });
   it('issue 83：点空白 / 轨道外（无命中，含落点非法）→ 无效果但**清选区**', () => {
     // 旧行为（§2 原则 6 例外）：noteCode 点空白不清选区 → 上一个工具留下的选中态一直挂着
     expect(clickOps(input({ tool: 'noteCode', notes, hit: null, pos: sp(8, 3) }))).toEqual([clearSel]);

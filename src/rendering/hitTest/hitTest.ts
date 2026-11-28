@@ -5,6 +5,7 @@ import type { ChartGeometry, GeometryViewport } from '../../chart/geometry/Chart
 import { LANE_WIDTH, directionalLanes } from '../../chart/geometry/ChartGeometry';
 import { projectedSlideSpans } from '../../chart/editing/SlideSegments';
 import { bandPolygonAt } from '../slideBandGeometry';
+import { bpmCoincidentKey } from '../gutterLabels';
 import { makeCoords } from '../coords';
 import type { SelectionBox } from '../types';
 import { trueBeat } from '../../chart/editing/ChartEndBounds';
@@ -231,6 +232,31 @@ export function findBpmLineAt(cx: number, cy: number, deps: HitTestDeps): Select
     if (Math.abs(cy - y) <= tol) return { kind: 'note', noteIndex: i };
   }
   return null;
+}
+
+/**
+ * issue 264：给定一条命中的 BPM，取回**线 y 相同**的全部 BPM 下标（BPM 同位组，非同 beat）。
+ * 与沟槽摘要共用 `bpmCoincidentKey` + `getNoteVirtualY` 口径；±6px 只是命中容差，不作组判据。
+ */
+export function findBpmCoincidentIndexes(deps: HitTestDeps, noteIndex: number): number[] {
+  const note = deps.notes[noteIndex];
+  if (!note || note.type !== 'BPM') return [];
+  const c = makeCoords(deps.geometry, deps.viewport, deps.beatDisplay, deps.notes);
+  const key = bpmCoincidentKey(c.getNoteVirtualY(note.beat));
+  const members: number[] = [];
+  deps.notes.forEach((n, i) => {
+    if (n.type === 'BPM' && bpmCoincidentKey(c.getNoteVirtualY(n.beat)) === key) members.push(i);
+  });
+  return members;
+}
+
+/** issue 264：命中项 + 同位BPM组成员，一次算出；工具单击与 Ctrl+B 共用，避免两处各写一遍判据 */
+export function resolveBpmGroupHit(
+  deps: HitTestDeps,
+  hit: SelectionItem | null,
+): { hit: SelectionItem | null; memberIndexes: number[] } {
+  if (!hit || deps.notes[hit.noteIndex]?.type !== 'BPM') return { hit, memberIndexes: [] };
+  return { hit, memberIndexes: findBpmCoincidentIndexes(deps, hit.noteIndex) };
 }
 
 /** BPM 线是否被框"整条覆盖"（X 横跨轨道左缘→右缘 ∧ Y 含该线）—— 判据唯一实现（画布坐标） */

@@ -725,6 +725,7 @@ export class GestureSession {
         notes: w.notes,
         hit: plan.hit,
         pos: plan.pos,
+        bpmGroupIndexes: plan.bpmGroupIndexes,
         slideBuffer: w.slideBuffer,
         lastBpm: w.lastBpm,
         clipboard: w.clipboard,

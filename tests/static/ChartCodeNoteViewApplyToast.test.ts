@@ -26,8 +26,8 @@ function noteViewBranch(src: string): string {
 describe('issue 227 · 音符代码弹窗对象视图应用成功 toast', () => {
   const src = readStripped(MODAL);
 
-  it('两条成功出口各弹一次同款 success toast（缺一处即某条出口漏反馈）', () => {
-    expect(src.split(APPLY_OK_TOAST)).toHaveLength(3);
+  it('三条成功出口各弹一次同款 success toast（完整 / 单条对象 / 同位BPM组）', () => {
+    expect(src.split(APPLY_OK_TOAST)).toHaveLength(4);
   });
 
   it('对象视图成功分支：回写画布后、关闭弹窗前弹 toast', () => {
@@ -51,5 +51,27 @@ describe('issue 227 · 音符代码弹窗对象视图应用成功 toast', () => 
 
   it('成功文案键 chartCode.applyOk 存在（两条出口文案同源）', () => {
     expect(readSource(ZH)).toContain('"chartCode.applyOk"');
+  });
+
+  it('issue 264：组视图成功出口同样先 toast 再 close，失败走 danger', () => {
+    const from = src.indexOf("if (target.kind === 'bpmGroup') {");
+    const to = src.indexOf("if (target.kind === 'note')", from);
+    expect(from).toBeGreaterThan(-1);
+    expect(to).toBeGreaterThan(from);
+    const branch = src.slice(from, to);
+    expect(branch).toContain('commitBpmGroupApply(r.notes, chartCode)');
+    expect(branch).toContain('rejectNoteApply(');
+    expect(branch).toContain('if (isStale)');
+    expect(branch.indexOf('setAskOverwrite')).toBeLessThan(branch.indexOf('commitBpmGroupApply'));
+    const helper = src.slice(src.indexOf('const commitBpmGroupApply'), src.indexOf('// 应用谱面代码：'));
+    expect(helper).toContain('handleNotesChange(newNotes)');
+    expect(helper).toContain(APPLY_OK_TOAST);
+    expect(helper.indexOf(APPLY_OK_TOAST)).toBeLessThan(helper.indexOf('close()'));
+  });
+
+  it('issue 264：Ctrl+B 与工具单击同源，且新 op 在画布 applyOps 有分支', () => {
+    const canvas = readSource('src/chart/components/canvas/FinalVirtualCanvas.tsx');
+    expect(canvas).toContain('resolveBpmGroupHit(deps, hit)');
+    expect(canvas).toContain("op.t === 'openBpmGroupCode'");
   });
 });

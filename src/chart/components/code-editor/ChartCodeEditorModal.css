@@ -86,6 +86,7 @@
 .chart-code-modal__banner--accent { background-color: var(--accent-soft); color: var(--accent-text); }
 .chart-code-modal__banner--warn { background-color: var(--warning-soft); color: var(--warning-text); }
 
+
 .chart-code-modal__errors {
   padding: var(--space-3);
   border-radius: var(--radius-sm);

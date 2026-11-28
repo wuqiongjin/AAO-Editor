@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { ChartGeometry } from '@/src/chart/geometry/ChartGeometry';
 import { makeCoords } from '@/src/rendering/coords';
-import { findItemAt, findBpmLineAt, computeItemsInBox, computeBpmLinesInBox, pointInQuad, type HitTestDeps } from '@/src/rendering/hitTest/hitTest';
+import { findItemAt, findBpmLineAt, findBpmCoincidentIndexes, resolveBpmGroupHit, computeItemsInBox, computeBpmLinesInBox, pointInQuad, type HitTestDeps } from '@/src/rendering/hitTest/hitTest';
 import type { ChartNote } from '@/src/chart/types';
 
 const bpm120 = [{ beat: 0, bpm: 120 }];
@@ -572,5 +572,28 @@ describe('hover 命中盒 = 墨迹矩形 + 2px 余量（issue 82）', () => {
       { kind: 'slideNode', noteIndex: 3, connIndex: 2 },
       { kind: 'slideRegion', noteIndex: 3, connIndex: 1 },
     ]);
+  });
+});
+
+// issue 264：同位 BPM = 线 y 相同（倒流多层），不是同 beat；命中一条要能取回整组成员
+describe('findBpmCoincidentIndexes（issue 264）', () => {
+  it('取回同一条 y 上的全部 BPM，单条仍是自身，非 BPM 返回空', () => {
+    const bpmEvents = [
+      { beat: 0, bpm: 120 }, { beat: 3, bpm: -178 },
+      { beat: 4, bpm: 178 }, { beat: 5, bpm: 178 },
+    ];
+    const notes: ChartNote[] = [
+      { type: 'BPM', beat: 0, bpm: 120 },
+      { type: 'BPM', beat: 3, bpm: -178 },
+      { type: 'BPM', beat: 4, bpm: 178 },
+      { type: 'BPM', beat: 5, bpm: 178 },
+      { type: 'Single', beat: 10, lane: 1 },
+    ];
+    const { deps } = makeDeps(notes, 100, bpmEvents);
+    // beat 3 与 beat 5 经 -178/178 折返后布局 y 相同，beat 4 是另一条线
+    expect(findBpmCoincidentIndexes(deps, 1)).toEqual([1, 3]);
+    expect(resolveBpmGroupHit(deps, { kind: 'note', noteIndex: 1 }).memberIndexes).toEqual([1, 3]);
+    expect(findBpmCoincidentIndexes(deps, 0)).toEqual([0]);
+    expect(findBpmCoincidentIndexes(deps, 4)).toEqual([]);
   });
 });
