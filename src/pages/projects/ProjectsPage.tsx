@@ -13,6 +13,7 @@ import {
   addChartToProject, applyChartInfoPatch, createBlankProject, deleteChartFromProject, duplicateProject, updateProjectInfo,
 } from '../../project/projectCatalog';
 import { mostRecentlyOpenedId, sortProjects } from '../../project/projectSort';
+import { forgetRememberedChart } from '../../project/projectChartMemory';
 import { ChartInfoDialog } from '../../project/ui/ChartInfoDialog';
 import { displayProjectName, untitledProjectLabel } from '../../project/ui/projectUi';
 import { formatValidationError } from '../../chart/editing/ChartConverter';
@@ -22,9 +23,7 @@ import ConfirmDialog from '../../ui/ConfirmDialog';
 import { showToast } from '../../ui/Toast';
 import { deleteProjectNotice } from './projectFormat';
 import { moveGridSelection } from './projectGridSelection';
-import {
-  EditInfoDialog, NewProjectDialog, type NewSource, type OfficialImportReply,
-} from './components/ProjectDialogs';
+import { EditInfoDialog, NewProjectDialog, type NewSource, type OfficialImportReply } from './components/ProjectDialogs';
 import { PublishDialog } from './components/PublishDialog';
 import { usePublishEntry } from './usePublishEntry';
 import type { OfficialSongSelection } from './components/OfficialSongPanel';
@@ -159,6 +158,7 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
     }
     const wasCurrent = projectId === p.id;
     await store.delete(p.id);
+    forgetRememberedChart(p.id);
     if (wasCurrent) reset();
     notifyCatalogChanged();
     await reload();

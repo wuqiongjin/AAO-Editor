@@ -63,6 +63,7 @@
 - 41 谱面状态徽标就地状态菜单（grilling，**定案 2026-10-18 用户拍板；实现 open**）：**定了**——详情页撤独立「标为完成」文字按钮，`StatusBadge` 点开**垂直小菜单**（复用 `Menu`+`ProjectMenuItem`，当前态 ✓）就地切「未完成/已完成」；已上传徽标 inert；hub hero / 切换器下拉行 / 预览页行内徽标一律只读（组件加 `interactive` 默认 false）；**工作台菜单项删除、全局唯一入口收敛到详情页**（显式覆盖票 06「两处都能标/撤」，用户频率论证）；切换不加确认；新增 `projects.statusEdit`、清理四组 markComplete i18n key。
 - [44 多工程启动慢与工程启动台滚动掉帧](./issues/44-多工程启动慢与工程启动台滚动掉帧.md)（chore，resolved 2026-11-22）：`<数据根>/cache/projects/{index.json, thumbs/<id>.png}` 单索引摘要缓存 + JSON 文本跨桥 + `aao-asset://project-cover/` 384×384 缩略图与 `<img loading="lazy">` + `.pb-card-wrap` 预留 8px 溢出边距启用 `content-visibility: auto` + 隐藏页门控与冷启动空闲预热；真机对照待现场核验。
 - [45 切换非当前工程进入工作台过慢](./issues/45-切换非当前工程进入工作台过慢.md)（chore，resolved 2026-11-22）：不加解码音频 LRU（守单曲内存），新增 `project:touchLastOpened` + `project:get` 文本跨桥、合并 `open`+`notifyCatalog` 提交、`saveNow` 脏检查短路、非激活不 `list()`、拆 `ChartCodeEditorProvider key` 显式重置瞬态状态、跨工程点击即切进工作台展示 `ws-preparing` 直到 BGM 解码落地（保住 issue 26/238）；真机对照待现场核验。
+- [46 每个工程记住上次打开的谱面](./issues/46-每工程记住上次打开的谱面.md)（grilling，resolved 2026-11-28）：每个工程各自记住上次打开的谱面（`A → B → A` 不丢），本机独立 `projectId → chartId` 映射（不进工程记录、不随数据根/配置迁移）；进入工程时显式 chartId > 该工程记忆 > 首张；删除工程清该条，切数据根不清。
 
 路线（2026-09-26 规划）：
 

@@ -15,6 +15,11 @@ import {
   makeMemoryProjectBackend, renderWithProviders, type MemoryProjectBackend,
 } from '@/tests/support/providers';
 import { seedZhSettings } from '@/tests/support/storage';
+import {
+  PROJECT_CHART_MEMORY_KEY,
+  loadRememberedChartId,
+  rememberChartId,
+} from '@/src/project/projectChartMemory';
 
 const AT = 1_700_000_000_000;
 
@@ -64,6 +69,7 @@ const PROJECTS = [
 let backend: MemoryProjectBackend;
 
 beforeEach(() => {
+  localStorage.removeItem(PROJECT_CHART_MEMORY_KEY);
   seedZhSettings();
   backend = makeMemoryProjectBackend(PROJECTS.map((p) => ({ ...p, charts: [...p.charts] })));
   vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -116,6 +122,21 @@ describe('issue 13 · 工程删除走自绘确认弹窗', () => {
     await waitFor(() => expect(backend.disk.has('p1')).toBe(false));
     expect(backend.disk.has('p2')).toBe(true);
     expect(window.confirm).not.toHaveBeenCalled();
+  });
+
+  it('删除工程会清掉该工程的上次谱面记忆，其他工程不受影响（issue 46）', async () => {
+    rememberChartId('p1', 'c-1b');
+    rememberChartId('p2', 'c-2a');
+    renderPage();
+    await openMenuOfFirstCard();
+
+    fireEvent.click(screen.getByRole('button', { name: '删除工程' }));
+    await screen.findByRole('alertdialog', { name: '删除工程「甲工程」？' });
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+
+    await waitFor(() => expect(backend.disk.has('p1')).toBe(false));
+    expect(loadRememberedChartId('p1')).toBeNull();
+    expect(loadRememberedChartId('p2')).toBe('c-2a');
   });
 
   it('点取消 → 弹窗关闭，工程还在', async () => {

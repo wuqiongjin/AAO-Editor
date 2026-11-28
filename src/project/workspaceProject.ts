@@ -100,6 +100,29 @@ export function pickCurrentChart<T extends { id: string }>(
   return first;
 }
 
+/**
+ * 进入工程时该打开哪张谱面（chart-projects 46）：
+ * 显式 chartId（仍属于该工程）> 该工程记忆的谱面（仍属于该工程）> 首张。
+ *
+ * 不能写成 `chartId ?? 记忆`：显式 id 失效（谱面被删 / 来自旧数据）时要继续尝试记忆，
+ * 而不是直接落首张。
+ */
+export function resolveCurrentChart<T extends { id: string }>(
+  project: { id: string; charts: readonly T[] },
+  explicitChartId?: string | null,
+  rememberedChartId?: string | null,
+): T {
+  const explicit = explicitChartId
+    ? project.charts.find((c) => c.id === explicitChartId)
+    : undefined;
+  if (explicit) return explicit;
+  const remembered = rememberedChartId
+    ? project.charts.find((c) => c.id === rememberedChartId)
+    : undefined;
+  if (remembered) return remembered;
+  return pickCurrentChart(project);
+}
+
 export function applyProjectSwitch(input: {
   notes: ChartNote[];
   clipboard: ChartNote[];

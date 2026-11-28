@@ -2,6 +2,8 @@
 // React 层只订阅 projectId / chartId；真正读写走 ChartProjectStore。
 // issue 20：当前工程跨刷新存活 —— 构造时从本机指针恢复 `{ projectId, chartId }`，
 // 每次 open / ensure / 新建后写回，reset（删当前工程）清掉。
+// issue 46：每个工程各自记住上次打开的谱面（本机映射）；open / ensure 解析时走
+// resolveCurrentChart：显式 chartId > 该工程记忆 > 首张。
 import {
   ChartProjectStore,
   newChartId,
@@ -17,10 +19,12 @@ import {
   saveCurrentProjectPointer,
   type PointerStorage,
 } from './currentProjectPointer';
+import { loadRememberedChartId, rememberChartId } from './projectChartMemory';
 import {
   createUnnamedProject,
   decideWorkspaceProject,
   pickCurrentChart,
+  resolveCurrentChart,
 } from './workspaceProject';
 import { trail } from '../diagnostics/trail';
 
@@ -65,9 +69,12 @@ export class CurrentProjectSession {
     }
   }
 
-  private persistPointer(): void {
+  /** 写回当前工程指针与每工程谱面记忆（issue 20 / 46）。 */
+  private persistCurrent(): void {
     if (!this._projectId) return;
     saveCurrentProjectPointer({ projectId: this._projectId, chartId: this._chartId }, this.pointerStorage);
+    // 记忆跟着当前谱面走：open / ensure 对齐后写一次；同值由 rememberChartId 短路
+    if (this._chartId) rememberChartId(this._projectId, this._chartId, this.pointerStorage);
   }
 
   get projectId(): string | null {
@@ -93,9 +100,14 @@ export class CurrentProjectSession {
     if (this._projectId) {
       const existing = await this.store.get(this._projectId);
       if (existing) {
-        const chart = pickCurrentChart(existing, this._chartId);
+        // 指针里的 chartId 失效时继续尝试该工程的记忆（issue 46）
+        const chart = resolveCurrentChart(
+          existing,
+          this._chartId,
+          loadRememberedChartId(existing.id, this.pointerStorage),
+        );
         this._chartId = chart.id;
-        this.persistPointer();
+        this.persistCurrent();
         return { project: existing, chart, created: false };
       }
       // 恢复的工程已不存在（被删 / 换了机器）→ 清指针，回落既有规则
@@ -122,7 +134,7 @@ export class CurrentProjectSession {
     const chart = pickCurrentChart(project);
     this._projectId = project.id;
     this._chartId = chart.id;
-    this.persistPointer();
+    this.persistCurrent();
     return { project, chart, created: true };
   }
 
@@ -138,10 +150,15 @@ export class CurrentProjectSession {
       if (!touched) throw new Error(`谱面工程不存在: ${JSON.stringify(projectId)}`);
       const summary = await this.store.getSummary(projectId);
       if (!summary) throw new Error(`谱面工程不存在: ${JSON.stringify(projectId)}`);
-      const chart = pickCurrentChart(summary, chartId);
+      // 显式谱面 > 该工程上次打开的谱面 > 首张（issue 46）
+      const chart = resolveCurrentChart(
+        summary,
+        chartId,
+        loadRememberedChartId(summary.id, this.pointerStorage),
+      );
       this._projectId = summary.id;
       this._chartId = chart.id;
-      this.persistPointer();
+      this.persistCurrent();
       trail.record({ module: 'project', action: 'open', result: 'ok', meta: { projectId: summary.id } });
       return { project: summary, chart };
     } catch (err) {

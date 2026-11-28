@@ -10,21 +10,24 @@ import {
 } from '@/src/project/ChartProject';
 import { CurrentProjectSession, shouldResetSessionAfterDataRootSwitch } from '@/src/project/CurrentProjectSession';
 import {
-  CURRENT_PROJECT_POINTER_KEY,
   loadCurrentProjectPointer,
   saveCurrentProjectPointer,
   type PointerStorage,
 } from '@/src/project/currentProjectPointer';
+import {
+  loadRememberedChartId,
+  rememberChartId,
+} from '@/src/project/projectChartMemory';
 import { createUnnamedProject } from '@/src/project/workspaceProject';
 import type { ChartNote } from '@/src/chart/types';
 
-/** 内存版指针存储。 */
-function memPointer(): PointerStorage {
-  let data: string | null = null;
+/** 内存版存储：指针与每工程记忆两个键都认。 */
+function memStorage(): PointerStorage {
+  const data = new Map<string, string>();
   return {
-    getItem: (k) => (k === CURRENT_PROJECT_POINTER_KEY ? data : null),
-    setItem: (k, v) => { if (k === CURRENT_PROJECT_POINTER_KEY) data = v; },
-    removeItem: (k) => { if (k === CURRENT_PROJECT_POINTER_KEY) data = null; },
+    getItem: (k) => data.get(k) ?? null,
+    setItem: (k, v) => { data.set(k, v); },
+    removeItem: (k) => { data.delete(k); },
   };
 }
 
@@ -67,6 +70,17 @@ const bpm: ChartNote = { type: 'BPM', beat: 0, bpm: 120 };
 
 function saved(overrides: Partial<ChartProject> & Pick<ChartProject, 'id' | 'lastOpened'>): ChartProject {
   return createUnnamedProject({ id: overrides.id, chartId: `c-${overrides.id}`, now: overrides.lastOpened });
+}
+
+/** 指定工程的谱面 id 顺序（首张 = chartIds[0]），内容沿用未命名工程模板。 */
+function savedWithCharts(
+  id: string,
+  chartIds: readonly string[],
+  lastOpened: number,
+): ChartProject {
+  const project = saved({ id, lastOpened });
+  project.charts = chartIds.map((chartId) => ({ ...project.charts[0], id: chartId }));
+  return project;
 }
 
 describe('CurrentProjectSession · ensure', () => {
@@ -161,7 +175,7 @@ describe('CurrentProjectSession · 当前工程跨刷新（issue 20）', () => {
     await backend.save(done);
     await backend.save(saved({ id: 'pOpen', lastOpened: 999 })); // 更近的未完成工程不该被选
 
-    const pointer = memPointer();
+    const pointer = memStorage();
     saveCurrentProjectPointer({ projectId: 'pDone', chartId: 'c-pDone' }, pointer);
     const session = sessionOf(backend, 100, pointer);
 
@@ -176,7 +190,7 @@ describe('CurrentProjectSession · 当前工程跨刷新（issue 20）', () => {
   it('指针指向已删工程 → 清指针并回落既有规则', async () => {
     const backend = new MemoryBackend();
     await backend.save(saved({ id: 'pAlive', lastOpened: 10 }));
-    const pointer = memPointer();
+    const pointer = memStorage();
     saveCurrentProjectPointer({ projectId: 'pGone', chartId: null }, pointer);
 
     const session = sessionOf(backend, 100, pointer);
@@ -190,7 +204,7 @@ describe('CurrentProjectSession · 当前工程跨刷新（issue 20）', () => {
   it('恢复的 chartId 不在工程里 → 回退到该工程的第一张谱面并把指针改写', async () => {
     const backend = new MemoryBackend();
     await backend.save(saved({ id: 'pA', lastOpened: 10 }));
-    const pointer = memPointer();
+    const pointer = memStorage();
     saveCurrentProjectPointer({ projectId: 'pA', chartId: 'cGhost' }, pointer);
 
     const result = await sessionOf(backend, 100, pointer).ensure();
@@ -201,7 +215,7 @@ describe('CurrentProjectSession · 当前工程跨刷新（issue 20）', () => {
   it('open / 新建都会写指针；reset 清指针', async () => {
     const backend = new MemoryBackend();
     await backend.save(saved({ id: 'pA', lastOpened: 1 }));
-    const pointer = memPointer();
+    const pointer = memStorage();
     const session = sessionOf(backend, 50, pointer);
 
     await session.open('pA');
@@ -212,6 +226,87 @@ describe('CurrentProjectSession · 当前工程跨刷新（issue 20）', () => {
 
     const created = await sessionOf(new MemoryBackend(), 60, pointer).ensure();
     expect(loadCurrentProjectPointer(pointer)).toEqual({ projectId: created.project.id, chartId: created.chart.id });
+  });
+});
+
+describe('CurrentProjectSession · 每工程记住上次打开的谱面（issue 46）', () => {
+  it('open 不给 chartId → 回到该工程记忆的谱面，而不是首张', async () => {
+    const backend = new MemoryBackend();
+    await backend.save(savedWithCharts('pA', ['cFirst', 'cEX'], 1));
+    const pointer = memStorage();
+    rememberChartId('pA', 'cEX', pointer);
+
+    const result = await sessionOf(backend, 50, pointer).open('pA');
+    expect(result.chart.id).toBe('cEX');
+  });
+
+  it('显式 chartId 优先于记忆，并改写记忆', async () => {
+    const backend = new MemoryBackend();
+    await backend.save(savedWithCharts('pA', ['cFirst', 'cEX'], 1));
+    const pointer = memStorage();
+    rememberChartId('pA', 'cFirst', pointer);
+
+    const result = await sessionOf(backend, 50, pointer).open('pA', 'cEX');
+    expect(result.chart.id).toBe('cEX');
+    expect(loadRememberedChartId('pA', pointer)).toBe('cEX');
+  });
+
+  it('显式 chartId 已失效 → 记忆兜底（不是 ?? 直接落首张）', async () => {
+    const backend = new MemoryBackend();
+    await backend.save(savedWithCharts('pA', ['cFirst', 'cEX'], 1));
+    const pointer = memStorage();
+    rememberChartId('pA', 'cEX', pointer);
+
+    const result = await sessionOf(backend, 50, pointer).open('pA', 'cGhost');
+    expect(result.chart.id).toBe('cEX');
+  });
+
+  it('记忆的谱面已被删 → 首张，并把记忆改写为首张', async () => {
+    const backend = new MemoryBackend();
+    await backend.save(savedWithCharts('pA', ['cFirst', 'cEX'], 1));
+    const pointer = memStorage();
+    rememberChartId('pA', 'cGone', pointer);
+
+    const result = await sessionOf(backend, 50, pointer).open('pA');
+    expect(result.chart.id).toBe('cFirst');
+    expect(loadRememberedChartId('pA', pointer)).toBe('cFirst');
+  });
+
+  it('A → B → A：各记各的，回到 A 时仍是 A 上次的谱面', async () => {
+    const backend = new MemoryBackend();
+    await backend.save(savedWithCharts('pA', ['cA1', 'cA2'], 1));
+    await backend.save(savedWithCharts('pB', ['cB1', 'cB2'], 2));
+    const pointer = memStorage();
+    const session = sessionOf(backend, 50, pointer);
+
+    await session.open('pA', 'cA2');
+    await session.open('pB', 'cB2');
+    const back = await session.open('pA');
+    expect(back.chart.id).toBe('cA2');
+    expect(loadRememberedChartId('pB', pointer)).toBe('cB2');
+  });
+
+  it('ensure 恢复时指针 chartId 失效 → 记忆兜底，并把指针改写过去', async () => {
+    const backend = new MemoryBackend();
+    await backend.save(savedWithCharts('pA', ['cFirst', 'cEX'], 10));
+    const pointer = memStorage();
+    saveCurrentProjectPointer({ projectId: 'pA', chartId: 'cGhost' }, pointer);
+    rememberChartId('pA', 'cEX', pointer);
+
+    const result = await sessionOf(backend, 100, pointer).ensure();
+    expect(result.chart.id).toBe('cEX');
+    expect(loadCurrentProjectPointer(pointer)).toEqual({ projectId: 'pA', chartId: 'cEX' });
+    expect(loadRememberedChartId('pA', pointer)).toBe('cEX');
+  });
+
+  it('自动新建工程 → 记忆写入它唯一的那张谱面', async () => {
+    const backend = new MemoryBackend();
+    const pointer = memStorage();
+    const session = sessionOf(backend, 60, pointer);
+
+    const created = await session.ensure();
+    expect(created.created).toBe(true);
+    expect(loadRememberedChartId(created.project.id, pointer)).toBe(created.chart.id);
   });
 });
 
