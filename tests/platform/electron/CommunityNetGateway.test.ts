@@ -12,6 +12,7 @@ import {
   ASSET_MIN_REQUEST_INTERVAL_MS,
   CACHE_FRESH_MS,
   FALLBACK_FRESH_MS,
+  IMAGE_FAILURE_TTL_MS,
   MAX_UPLOAD_FILE_BYTES,
   MIN_REQUEST_INTERVAL_MS,
   createCommunityGateway,
@@ -1076,6 +1077,155 @@ describe('票 56 · 下载媒体验真（坏图不落缓存、空音频拒收、
         gateway.request({ url: emptyAudioUrl, responseType: 'binary', mediaKind: 'audio' }),
       ).resolves.toMatchObject({ ok: false, error: { kind: 'invalid-response' } });
       expect(await assetCache.lookup({ url: emptyAudioUrl, kind: 'binary' })).toBeNull();
+    });
+  });
+});
+
+describe('票 66 · 坏图负缓存（网关进程内存短 TTL，坏字节不落盘）', () => {
+  const BAD_URL = 'https://bestdori.com/api/upload/file/bad-img-66';
+  const IMAGE_REQUEST = { url: BAD_URL, responseType: 'binary' as const, mediaKind: 'image' as const };
+  const isPng = (bytes: Uint8Array) => bytes[0] === 0x89 && bytes[1] === 0x50;
+
+  it('同一坏图连发两次：第二次不打网络、回同样的 invalid-response（带负缓存标记），坏字节仍不落盘', async () => {
+    await withTmpCache(async (dir) => {
+      const clock = fakeClock();
+      const assetCache = createAssetCache({ dir, now: clock.now });
+      const fetch = fakeFetch(() => response({ bytes: [1, 2, 3, 4], contentType: 'application/octet-stream' }));
+      const gateway = createCommunityGateway({
+        fetchImpl: fetch.impl,
+        assetCache,
+        isValidImage: isPng,
+        now: clock.now,
+        sleep: clock.sleep,
+      });
+
+      const first = await gateway.request(IMAGE_REQUEST);
+      expect(first).toMatchObject({
+        ok: false,
+        error: { kind: 'invalid-response', message: '图片响应不是合法图片' },
+      });
+      expect(first).not.toMatchObject({ error: { fromNegativeCache: true } });
+
+      const second = await gateway.request(IMAGE_REQUEST);
+      expect(second).toMatchObject({
+        ok: false,
+        error: {
+          kind: 'invalid-response',
+          message: '图片响应不是合法图片',
+          fromNegativeCache: true,
+        },
+      });
+      expect(fetch.calls).toHaveLength(1);
+      // 坏字节绝不落盘（票 56 / ADR-0020）
+      expect(await assetCache.lookup({ url: BAD_URL, kind: 'binary' })).toBeNull();
+    });
+  });
+
+  it('TTL 过期后重新打网络（平台恢复时坏图能重新取到）', async () => {
+    await withTmpCache(async (dir) => {
+      const clock = fakeClock();
+      const assetCache = createAssetCache({ dir, now: clock.now });
+      const fetch = fakeFetch(() => response({ bytes: [1, 2, 3, 4], contentType: 'application/octet-stream' }));
+      const gateway = createCommunityGateway({
+        fetchImpl: fetch.impl,
+        assetCache,
+        isValidImage: isPng,
+        now: clock.now,
+        sleep: clock.sleep,
+      });
+
+      await gateway.request(IMAGE_REQUEST);
+      await gateway.request(IMAGE_REQUEST);
+      expect(fetch.calls).toHaveLength(1);
+
+      clock.advance(IMAGE_FAILURE_TTL_MS + 1);
+      const afterTtl = await gateway.request(IMAGE_REQUEST);
+      expect(afterTtl).toMatchObject({ ok: false, error: { kind: 'invalid-response' } });
+      expect('fromNegativeCache' in (afterTtl as { error: object }).error).toBe(false);
+      expect(fetch.calls).toHaveLength(2);
+    });
+  });
+
+  it('mediaKind=audio 不进负缓存（空音频每次都要真打，别盖住票 56 的阻断判定）', async () => {
+    await withTmpCache(async (dir) => {
+      const clock = fakeClock();
+      const assetCache = createAssetCache({ dir, now: clock.now });
+      const audioUrl = 'https://bestdori.com/api/upload/file/empty-audio-66';
+      const fetch = fakeFetch(() => response({ bytes: [], contentType: 'application/octet-stream' }));
+      const gateway = createCommunityGateway({
+        fetchImpl: fetch.impl,
+        assetCache,
+        isValidImage: isPng,
+        now: clock.now,
+        sleep: clock.sleep,
+      });
+      const req = { url: audioUrl, responseType: 'binary' as const, mediaKind: 'audio' as const };
+
+      await expect(gateway.request(req)).resolves.toMatchObject({
+        ok: false,
+        error: { kind: 'invalid-response', message: '音频响应为空' },
+      });
+      await expect(gateway.request(req)).resolves.toMatchObject({
+        ok: false,
+        error: { kind: 'invalid-response', message: '音频响应为空' },
+      });
+      expect(fetch.calls).toHaveLength(2);
+    });
+  });
+
+  it('cacheOnly 不读负缓存（本地无缓存时仍回 cache-miss，不发网络）', async () => {
+    await withTmpCache(async (dir) => {
+      const clock = fakeClock();
+      const assetCache = createAssetCache({ dir, now: clock.now });
+      const fetch = fakeFetch(() => response({ bytes: [1, 2, 3, 4], contentType: 'application/octet-stream' }));
+      const gateway = createCommunityGateway({
+        fetchImpl: fetch.impl,
+        assetCache,
+        isValidImage: isPng,
+        now: clock.now,
+        sleep: clock.sleep,
+      });
+
+      await gateway.request(IMAGE_REQUEST);
+      await expect(gateway.request({ ...IMAGE_REQUEST, cacheOnly: true })).resolves.toMatchObject({
+        ok: false,
+        error: { kind: 'cache-miss' },
+      });
+      expect(fetch.calls).toHaveLength(1);
+    });
+  });
+
+  it('bypassNegativeCache（用户主动导入）绕过已知坏图：真打网络，成功后后续命中磁盘缓存', async () => {
+    await withTmpCache(async (dir) => {
+      const clock = fakeClock();
+      const assetCache = createAssetCache({ dir, now: clock.now });
+      let healthy = false;
+      const fetch = fakeFetch(() => (healthy
+        ? response({ bytes: [0x89, 0x50, 0x4e, 0x47], contentType: 'image/png' })
+        : response({ bytes: [1, 2, 3, 4], contentType: 'application/octet-stream' })));
+      const gateway = createCommunityGateway({
+        fetchImpl: fetch.impl,
+        assetCache,
+        isValidImage: isPng,
+        now: clock.now,
+        sleep: clock.sleep,
+      });
+
+      await gateway.request(IMAGE_REQUEST);
+      await gateway.request(IMAGE_REQUEST);
+      expect(fetch.calls).toHaveLength(1);
+
+      healthy = true;
+      await expect(gateway.request({ ...IMAGE_REQUEST, bypassNegativeCache: true })).resolves.toMatchObject({
+        ok: true,
+        contentType: 'image/png',
+      });
+      expect(fetch.calls).toHaveLength(2);
+
+      // 成功取到即清掉负缓存；再走背景取图命中磁盘缓存，不打网络
+      await expect(gateway.request(IMAGE_REQUEST)).resolves.toMatchObject({ ok: true, contentType: 'image/png' });
+      expect(fetch.calls).toHaveLength(2);
+      expect(await assetCache.lookup({ url: BAD_URL, kind: 'binary' })).not.toBeNull();
     });
   });
 });

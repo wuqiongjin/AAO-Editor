@@ -1,7 +1,7 @@
 // 票 08：官方曲库能力（能力 1–5）与官方曲的中立映射。
 // 惯例照 tests/unit/upload/bestdori/sanitizeChart.test.ts：内联 fixture + 手写假出口，全仓无 msw / vi.mock。
 import { afterEach, describe, expect, it } from 'vitest';
-import { isCommunityError } from '@/src/community/transport';
+import { CommunityError, isCommunityError } from '@/src/community/transport';
 import {
   audioFileName,
   audioLocalUrl,
@@ -570,5 +570,31 @@ describe('票 57 · 曲库取消与磁盘缓存探查', () => {
     await fetchOfficialAudio(mediaTransport, candidate(1), { bgmId: 'bgm001', lengthSeconds: 120 });
     expect(mediaTransport.requests[0].mediaKind).toBe('image');
     expect(mediaTransport.requests[1].mediaKind).toBe('audio');
+  });
+
+  it('票 66 · 背景取图不带 bypass：坏图负缓存命中时不再重拉（导入才显式绕过）', async () => {
+    let networkAttempts = 0;
+    let failed = false;
+    const transport = fakeTransport({});
+    transport.requestBinary = async (req) => {
+      // 模拟网关坏图负缓存（CommunityNetGateway.test.ts 锁）：背景请求命中后不再打网络
+      if (failed && req.bypassNegativeCache !== true) {
+        throw new CommunityError('图片响应不是合法图片', {
+          kind: 'invalid-response',
+          message: '图片响应不是合法图片',
+          fromNegativeCache: true,
+        });
+      }
+      networkAttempts += 1;
+      failed = true;
+      throw new CommunityError('图片响应不是合法图片', {
+        kind: 'invalid-response',
+        message: '图片响应不是合法图片',
+      });
+    };
+
+    await expect(ensureOfficialCoverCached(transport, candidate(1))).rejects.toMatchObject({ kind: 'invalid-response' });
+    await expect(ensureOfficialCoverCached(transport, candidate(1))).rejects.toMatchObject({ kind: 'invalid-response' });
+    expect(networkAttempts).toBe(1);
   });
 });

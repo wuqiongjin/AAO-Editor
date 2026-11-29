@@ -97,6 +97,9 @@ const DEFAULT_ACCEPT = { json: 'application/json', text: 'text/plain', binary: '
  *   - binary：当不可变内容长期复用（音频 / 封面下了就不再变）；
  *   - 例外：**回退页**（平台对不存在的素材回 200 + `text/html`）只当 1 小时负缓存 ——
  *     既免得反复打平台，也不把一张网页钉死 30 天（平台后来补上的素材还能取到）；
+ *   - 例外：**坏图**（`mediaKind=image` 且 200 非图片字节，票 66）只当 5 分钟负缓存 ——
+ *     **进程内存**里的表（URL → 过期时刻 + 错误形态），坏字节绝不落盘（票 56 / ADR-0020）；
+ *     命中不再打网络、不再新增 ERROR；导入路径带 `bypassNegativeCache` 显式绕过；
  *   - 例外：**会话身份**（`GET /api/user/me`，票 40）不进缓存 —— 键是 URL、不含 Cookie，
  *     换账号会把上一份资料当成新鲜副本；曲库 / 帖子列表仍按 URL 缓存；
  *   - 例外：**上传状态轮询**（`GET /api/upload/status/`，票 55）不进缓存 —— 动态轮询接口，
@@ -106,6 +109,8 @@ const DEFAULT_ACCEPT = { json: 'application/json', text: 'text/plain', binary: '
  */
 const CACHE_FRESH_MS = 24 * 60 * 60 * 1000;
 const FALLBACK_FRESH_MS = 60 * 60 * 1000;
+/** 坏图负缓存 TTL（票 66）：短到平台恢复后能重新取到，长到滚动 / 重进列表不再反复打同一张 */
+const IMAGE_FAILURE_TTL_MS = 5 * 60 * 1000;
 
 /** 会话身份不能按 URL 缓存（票 40）：同一条 me 在不同 Cookie 下是不同人 */
 function isSessionIdentityUrl(rawUrl) {
@@ -231,6 +236,8 @@ function normalizeRequest(payload, allowedHosts, uploadRoots) {
         : null;
     // 媒体分类标记（票 56）：区分图片/音频以便落盘前验真
     const mediaKind = payload.mediaKind === 'image' || payload.mediaKind === 'audio' ? payload.mediaKind : null;
+    // 绕过坏图负缓存（票 66）：只有用户主动导入封面时带；背景取图（缩略图 / 面板 ensure）不带
+    const bypassNegativeCache = payload.bypassNegativeCache === true;
 
     return {
         url: rawUrl,
@@ -246,6 +253,7 @@ function normalizeRequest(payload, allowedHosts, uploadRoots) {
         cacheOnly,
         requestId,
         mediaKind,
+        bypassNegativeCache,
         multipart,
         // 缓存键：POST 把 body 一并算进去（同 URL 不同查询体是两份数据）。GET 就是 URL 本身。
         cacheKey: cacheable && method === 'POST' ? `${rawUrl}#${hashCacheKey(body || '')}` : rawUrl,
@@ -354,6 +362,8 @@ function readSetCookie(response) {
  *   assetConcurrency?: number,
  *   assetMinIntervalMs?: number,
  *   uploadRoots?: () => string[],
+ *   isValidImage?: (bytes: Buffer, contentType: string | null) => boolean,
+ *   imageFailureTtlMs?: number,
  *   now?: () => number,
  *   sleep?: (ms: number) => Promise<void>,
  *   timers?: { setTimeout: Function, clearTimeout: Function },
@@ -374,6 +384,55 @@ function createCommunityGateway(options) {
     const timers = options.timers || { setTimeout, clearTimeout };
     /** multipart 上传文件许可落在其中的目录（票 11；主进程注入工程目录。不注入 = 一个都不许传） */
     const uploadRoots = typeof options.uploadRoots === 'function' ? options.uploadRoots : () => [];
+
+    /**
+     * 坏图负缓存（票 66）：`mediaKind=image` 的 `invalid-response` 在**进程内存**里记一个短 TTL
+     * （URL → 过期时刻 + 错误形态）。命中不再打网络、不再新增 ERROR；坏字节不落盘（票 56 / ADR-0020）。
+     * 导入路径带 `bypassNegativeCache` 显式绕过 —— 用户主动导入不该被背景取图的失败记录挡住。
+     */
+    const imageFailures = new Map();
+    const imageFailureTtlMs = options.imageFailureTtlMs ?? IMAGE_FAILURE_TTL_MS;
+
+    /** 负缓存只认「图片二进制」的背景请求：cacheOnly（票 57）/ revalidate / 显式 bypass 都不读它 */
+    function imageFailureApplies(req) {
+        return isImageBinaryRequest(req)
+            && req.bypassNegativeCache !== true
+            && req.cacheOnly !== true
+            && req.revalidate !== true;
+    }
+
+    function isImageBinaryRequest(req) {
+        return req.responseType === 'binary' && req.mediaKind === 'image';
+    }
+
+    /** 命中未过期的坏图记录：回同一形态的 invalid-response，并标记「来自负缓存」（renderer 据此不重复记 ERROR） */
+    function readImageFailure(req) {
+        if (!imageFailureApplies(req)) return null;
+        const entry = imageFailures.get(req.cacheKey);
+        if (entry == null) return null;
+        if (now() >= entry.expiresAt) {
+            imageFailures.delete(req.cacheKey);
+            return null;
+        }
+        return { ok: false, error: { ...entry.error, fromNegativeCache: true } };
+    }
+
+    function rememberImageFailure(req, error) {
+        if (!isImageBinaryRequest(req)) return;
+        // 顺手清过期项：表只留最近失败的图（数量级 = 本次会话的坏图数）
+        for (const [key, entry] of imageFailures) {
+            if (now() >= entry.expiresAt) imageFailures.delete(key);
+        }
+        imageFailures.set(req.cacheKey, {
+            expiresAt: now() + imageFailureTtlMs,
+            error: { ...error },
+        });
+    }
+
+    function forgetImageFailure(req) {
+        if (!isImageBinaryRequest(req)) return;
+        imageFailures.delete(req.cacheKey);
+    }
 
     /**
      * 一条队列：`concurrency` 条独立串行链，链上两次「开始」至少隔 `minIntervalMs`。
@@ -728,7 +787,10 @@ function createCommunityGateway(options) {
         }
         if (!fallbackHtml && req.mediaKind === 'image') {
             if (bytes.length === 0 || (isValidImage && !isValidImage(bytes, contentType || null))) {
-                return fail('invalid-response', '图片响应不是合法图片', { httpStatus: status });
+                const failure = fail('invalid-response', '图片响应不是合法图片', { httpStatus: status });
+                // 坏图不写素材缓存，但把「这次失败」记进内存负缓存（票 66）：同一张坏图不再反复请求 / 反复报错
+                rememberImageFailure(req, failure.error);
+                return failure;
             }
         }
         try {
@@ -740,6 +802,9 @@ function createCommunityGateway(options) {
                 status,
                 suggestedName: req.suggestedName,
             });
+            // 平台恢复后取到好图：清掉坏图记录，后续背景取图走正常磁盘缓存（票 66）
+            // 回退页不算「取到好图」：它本来就按 1h 负缓存服务，不清坏图记录
+            if (!fallbackHtml) forgetImageFailure(req);
             return {
                 ok: true,
                 responseType: 'binary',
@@ -802,7 +867,12 @@ function createCommunityGateway(options) {
                 } catch {
                     hit = null; // 缓存读不了（目录权限之类）当未命中，主线照走
                 }
-                if (hit == null) return await schedule(req, () => send(req, entry), entry);
+                if (hit == null) {
+                    // 票 66：已知坏图（未过 TTL）不再打网络、不再新增 ERROR；磁盘上真有好图时上面已经回掉了
+                    const known = readImageFailure(req);
+                    if (known != null) return known;
+                    return await schedule(req, () => send(req, entry), entry);
+                }
                 if (hit.stale) {
                     // 过期先用旧的：后台补一枪（失败静默 —— 旧副本继续服务，票 14）
                     void schedule(req, () => send(req, null), null).catch(() => undefined);
@@ -845,6 +915,7 @@ module.exports = {
     BINARY_TIMEOUT_MS,
     CACHE_FRESH_MS,
     FALLBACK_FRESH_MS,
+    IMAGE_FAILURE_TTL_MS,
     MAX_UPLOAD_FILE_BYTES,
     createCommunityGateway,
     registerCommunityNetIpc,

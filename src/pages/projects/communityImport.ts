@@ -99,11 +99,12 @@ export function createCommunityImportSource(
 
     async cover(input) {
       const resolved = bandoriSong(input);
+      // 票 66：导入的封面请求显式绕过坏图负缓存（背景取图的失败记录不该误伤用户主动导入）
       if (resolved) {
-        const staged = await fetchOfficialCover(transport, resolved.song);
+        const staged = await fetchOfficialCover(transport, resolved.song, { bypassNegativeCache: true });
         return staged ? { path: staged.path, name: coverFileName(resolved.song) } : null;
       }
-      const staged = await fetchCustomCover(transport, input.post);
+      const staged = await fetchCustomCover(transport, input.post, { bypassNegativeCache: true });
       return staged ? { path: staged.path, name: customCoverName(input.post) } : null;
     },
 

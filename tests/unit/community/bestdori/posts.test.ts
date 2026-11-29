@@ -640,6 +640,32 @@ describe('票 09 · 帖内素材（custom 分支）', () => {
     await expect(fetchCustomCover(transport, customPost())).resolves.toBe(STAGED_OCTET);
     await expect(fetchCustomAudio(transport, customPost())).resolves.toBe(STAGED_OCTET);
   });
+
+  it('票 66 · 背景取图不带 bypass：坏图负缓存命中时不再重拉（导入才显式绕过）', async () => {
+    let networkAttempts = 0;
+    let failed = false;
+    const transport = makeFakeCommunityTransport({});
+    transport.requestBinary = async (req) => {
+      // 模拟网关坏图负缓存（CommunityNetGateway.test.ts 锁）：背景请求命中后不再打网络
+      if (failed && req.bypassNegativeCache !== true) {
+        throw new CommunityError('图片响应不是合法图片', {
+          kind: 'invalid-response',
+          message: '图片响应不是合法图片',
+          fromNegativeCache: true,
+        });
+      }
+      networkAttempts += 1;
+      failed = true;
+      throw new CommunityError('图片响应不是合法图片', {
+        kind: 'invalid-response',
+        message: '图片响应不是合法图片',
+      });
+    };
+
+    await expect(ensureCustomCoverCached(transport, customPost())).rejects.toMatchObject({ kind: 'invalid-response' });
+    await expect(ensureCustomCoverCached(transport, customPost())).rejects.toMatchObject({ kind: 'invalid-response' });
+    expect(networkAttempts).toBe(1);
+  });
 });
 
 // 平台的 `search` 是服务端搜索（实测同时匹配标题与歌手、典型结果很小），而筛选条件拼不进

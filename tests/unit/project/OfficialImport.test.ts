@@ -158,6 +158,37 @@ describe('票 08 · 默认产出（不勾「带官方谱面」）', () => {
     expect(t.disk.get('pNew1')).toBeDefined();
     expect(t.stages).toEqual(['audio', 'cover', 'save']);
   });
+
+  it('票 66 · 坏图后第二次导入仍真发一次封面请求（导入显式绕过网关坏图负缓存）', async () => {
+    const t = deps();
+    const failedCovers = new Set<string>();
+    const attempts: string[] = [];
+    t.transport.requestBinary = async (req) => {
+      attempts.push(req.url);
+      if (req.url === AUDIO_URL) return STAGED_AUDIO;
+      // 模拟网关（CommunityNetGateway.test.ts 锁）：背景请求 TTL 内命中坏图负缓存，导入 bypass 照常真打
+      if (failedCovers.has(req.url) && req.bypassNegativeCache !== true) {
+        throw new CommunityError('图片响应不是合法图片', {
+          kind: 'invalid-response',
+          message: '图片响应不是合法图片',
+          fromNegativeCache: true,
+        });
+      }
+      failedCovers.add(req.url);
+      throw new CommunityError('图片响应不是合法图片', {
+        kind: 'invalid-response',
+        message: '图片响应不是合法图片',
+      });
+    };
+
+    const first = await t.run(false);
+    expect(first).toEqual(expect.objectContaining({ ok: true, coverStatus: 'failed' }));
+    const second = await t.run(false);
+    expect(second).toEqual(expect.objectContaining({ ok: true, coverStatus: 'failed' }));
+    // 两次导入各真打一次封面（负缓存没有把第二次挡回）；音频与负缓存无关
+    expect(attempts.filter((url) => url === JACKET_URL)).toHaveLength(2);
+    expect(attempts.filter((url) => url === AUDIO_URL)).toHaveLength(2);
+  });
 });
 
 describe('票 08 · 勾了「带官方谱面内容」', () => {

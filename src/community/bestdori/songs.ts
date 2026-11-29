@@ -112,6 +112,7 @@ async function fetchStaged(
   suggestedName: string,
   mediaKind: 'audio' | 'image',
   timeoutMs: number = BESTDORI_BINARY_TIMEOUT_MS,
+  bypassNegativeCache = false,
 ): Promise<StagedBinary> {
   return withRetry(
     () => transport.requestBinary({
@@ -121,6 +122,7 @@ async function fetchStaged(
       timeoutMs,
       suggestedName,
       mediaKind,
+      bypassNegativeCache,
     }),
     { policy: BESTDORI_RETRY_POLICY },
   );
@@ -306,15 +308,23 @@ export async function fetchOfficialAudio(
 /**
  * 官方封面 → 素材缓存；平台没有这张图时回 **null**（= 这次导入不带封面）。
  * 不抛错：封面缺失不该挡住「工程 + 音频」这条主线（合作曲在非首发服就是这种情况）。
- * `timeoutMs` 只有「列表背景取图」那条路会改小（票 17），导入走默认的 120s。
+ * `options.timeoutMs` 只有「列表背景取图」那条路会改小（票 17），导入用默认的 120s。
+ * `options.bypassNegativeCache` 只有**用户主动导入**会带（票 66）：背景取图命中的坏图负缓存不该挡住导入。
  */
 export async function fetchOfficialCover(
   transport: CommunityTransport,
   song: SongCandidate,
-  timeoutMs: number = BESTDORI_BINARY_TIMEOUT_MS,
+  options: { timeoutMs?: number; bypassNegativeCache?: boolean } = {},
 ): Promise<StagedBinary | null> {
   if (song.jacketImage === '') return null;
-  const staged = await fetchStaged(transport, jacketPreviewUrl(song), coverFileName(song), 'image', timeoutMs);
+  const staged = await fetchStaged(
+    transport,
+    jacketPreviewUrl(song),
+    coverFileName(song),
+    'image',
+    options.timeoutMs ?? BESTDORI_BINARY_TIMEOUT_MS,
+    options.bypassNegativeCache === true,
+  );
   if (isPlatformFallbackPage(staged.contentType)) return null;
   if (!looksLikeMedia(staged.contentType, 'image')) {
     throw invalidResponse(`官方封面不是预期图片类型：song ${song.id} · ${staged.contentType}`);
@@ -375,7 +385,7 @@ export function ensureOfficialCoverCached(
 ): Promise<StagedBinary | null> {
   if (song.jacketImage === '') return Promise.resolve(null);
   return dedupInflight(coverInflight, jacketPreviewUrl(song), () =>
-    fetchOfficialCover(transport, song, BESTDORI_COVER_TIMEOUT_MS));
+    fetchOfficialCover(transport, song, { timeoutMs: BESTDORI_COVER_TIMEOUT_MS }));
 }
 
 /** 试听直链（`<audio src>` 的降级落点；Chromium 会按 Range 边下边播，不必先导入） */

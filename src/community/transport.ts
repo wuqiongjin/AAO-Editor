@@ -77,6 +77,11 @@ export interface CommunityWireError {
   httpStatus?: number;
   /** 平台业务码（`{"result":false,"code":"…"}`），排查用 */
   platformCode?: string;
+  /**
+   * 这次失败来自网关的坏图负缓存（票 66）：同一张坏图在 TTL 内不再打网络，
+   * 也不再重复记 ERROR —— 首次失败照记，保留可诊断性。
+   */
+  fromNegativeCache?: boolean;
 }
 
 /** 二进制响应：只有素材缓存里的路径与元数据，没有字节（票 14 起落点是 cache/community/） */
@@ -122,6 +127,12 @@ export interface CommunityRequest {
   suggestedName?: string;
   /** binary：媒体类型验真（image 拒绝坏图进缓存，audio 拒绝空字节，票 56） */
   mediaKind?: 'image' | 'audio';
+  /**
+   * 绕过网关的坏图负缓存（票 66）。**只给用户主动导入封面用**：
+   * 背景取图（缩略图 / 面板 ensure）不传，命中负缓存就不再重拉同一张坏图；
+   * 导入要保证「平台已恢复时用户能拿到封面」，所以显式跳过那条失败记录。
+   */
+  bypassNegativeCache?: boolean;
   /**
    * 让网关缓存这次响应（**读型 POST** 才需要；GET 的 json / text 本来就缓存）。
    * 07/14 的默认口径是「POST 不缓存」（发帖 / 登录都是写），所以这里必须**显式**声明；
@@ -187,6 +198,8 @@ export class CommunityError extends Error {
   readonly httpStatus?: number;
   readonly platformCode?: string;
   readonly retryable: boolean;
+  /** 网关坏图负缓存命中（票 66）：同一失败已记过 ERROR，这次不再重复落盘 */
+  readonly fromNegativeCache: boolean;
 
   constructor(message: string, wire: CommunityWireError) {
     super(message);
@@ -194,6 +207,7 @@ export class CommunityError extends Error {
     this.kind = wire.kind;
     this.httpStatus = wire.httpStatus;
     this.platformCode = wire.platformCode;
+    this.fromNegativeCache = wire.fromNegativeCache === true;
     this.retryable = isRetryableKind(wire.kind, wire.httpStatus);
   }
 }

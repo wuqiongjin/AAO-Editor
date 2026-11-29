@@ -480,6 +480,7 @@ async function fetchCustomBinary(
   suggestedName: string,
   mediaKind: 'audio' | 'image',
   timeoutMs: number = BESTDORI_BINARY_TIMEOUT_MS,
+  bypassNegativeCache = false,
 ): Promise<StagedBinary> {
   return withRetry(
     () => transport.requestBinary({
@@ -489,6 +490,7 @@ async function fetchCustomBinary(
       timeoutMs,
       suggestedName,
       mediaKind,
+      bypassNegativeCache,
     }),
     { policy: BESTDORI_RETRY_POLICY },
   );
@@ -509,15 +511,23 @@ export async function fetchCustomAudio(transport: CommunityTransport, post: Post
 /**
  * 帖内封面 → 素材缓存；帖子没给封面 / SPA 回退页回 **null**（= 未提供封面）。
  * 网关返回的 invalid-response（坏图）与网络/HTTP 错误原样抛出，交给导入层做 coverFailed 降级提示（票 56）。
- * `timeoutMs` 只有「列表背景取图」那条路会改小（票 17/64），导入走默认的 120s。
+ * `options.timeoutMs` 只有「列表背景取图」那条路会改小（票 17/64），导入走默认的 120s。
+ * `options.bypassNegativeCache` 只有**用户主动导入**会带（票 66）：背景取图命中的坏图负缓存不该挡住导入。
  */
 export async function fetchCustomCover(
   transport: CommunityTransport,
   post: PostCandidate,
-  timeoutMs: number = BESTDORI_BINARY_TIMEOUT_MS,
+  options: { timeoutMs?: number; bypassNegativeCache?: boolean } = {},
 ): Promise<StagedBinary | null> {
   if (post.song.kind !== 'custom' || post.song.coverUrl == null) return null;
-  const staged = await fetchCustomBinary(transport, post.song.coverUrl, customCoverName(post), 'image', timeoutMs);
+  const staged = await fetchCustomBinary(
+    transport,
+    post.song.coverUrl,
+    customCoverName(post),
+    'image',
+    options.timeoutMs ?? BESTDORI_BINARY_TIMEOUT_MS,
+    options.bypassNegativeCache === true,
+  );
   if (isPlatformFallbackPage(staged.contentType)) return null;
   if (!looksLikeMedia(staged.contentType, 'image')) {
     throw invalidResponse(`帖内封面不是预期图片类型：post ${post.postId} · ${staged.contentType}`);
@@ -582,7 +592,7 @@ export function ensureCustomCoverCached(
 ): Promise<StagedBinary | null> {
   if (post.song.kind !== 'custom' || post.song.coverUrl == null) return Promise.resolve(null);
   return dedupInflight(coverInflight, post.postId, async () => {
-    const staged = await fetchCustomCover(transport, post, BESTDORI_COVER_TIMEOUT_MS);
+    const staged = await fetchCustomCover(transport, post, { timeoutMs: BESTDORI_COVER_TIMEOUT_MS });
     // 上面已经拦掉「没给封面」，这里的 null 只剩「平台回了回退页」→ 对显示而言是失败
     if (staged == null) {
       throw invalidResponse(`帖内封面取不到（平台回了回退页）：post ${post.postId}`);
