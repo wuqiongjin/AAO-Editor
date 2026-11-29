@@ -554,9 +554,27 @@ describe('票 09 · 帖内素材（custom 分支）', () => {
     expect(customAudioName(slashed)).toBe('community-248468-A_B_C_D_.mp3');
   });
 
-  it('ensureCustomCoverCached：失败回 null（背景取图不惊动界面）', async () => {
+  it('ensureCustomCoverCached：只有「帖子没给封面」回 null；取图失败原样抛出（不冒充无封面）', async () => {
+    // 没给封面 → null（缩略图这才该画音符图标），且不发请求
+    const noCoverPost = toPostCandidate({ ...LIST_PAGE.posts[0], song: { type: 'custom', audio: AUDIO_URL } })!;
+    const idle = makeFakeCommunityTransport({ binary: {} });
+    await expect(ensureCustomCoverCached(idle, noCoverPost)).resolves.toBeNull();
+    expect(idle.requests).toHaveLength(0);
+
+    // 回退页（平台 200 非图片字节）→ 抛：缩略图保留 <img> 走直链，直链失败才落断图档（票 64）
     const fallback = makeFakeCommunityTransport({ binary: { [COVER_URL]: FALLBACK } });
-    await expect(ensureCustomCoverCached(fallback, customPost())).resolves.toBeNull();
+    await expect(ensureCustomCoverCached(fallback, customPost())).rejects.toMatchObject({ kind: 'invalid-response' });
+
+    // 请求被拒 / 网络失败同样抛，不落成「无封面」
+    const rejected = makeFakeCommunityTransport({});
+    rejected.requestBinary = async () => {
+      throw new CommunityError('取图被拒', { kind: 'request-rejected', message: '取图被拒' });
+    };
+    await expect(ensureCustomCoverCached(rejected, customPost())).rejects.toMatchObject({ kind: 'request-rejected' });
+
+    // 成功 → 回 staged（下一次挂载吃本机缩略图）
+    const ok = makeFakeCommunityTransport({ binary: { [COVER_URL]: STAGED_COVER } });
+    await expect(ensureCustomCoverCached(ok, customPost())).resolves.toBe(STAGED_COVER);
   });
 
   // 实测：站点对自己的上传文件一律回 application/octet-stream（封面是 JPEG、音频是 mp3）——

@@ -79,7 +79,10 @@ export default function OfficialSongThumb({
     };
   }, [visible, hasJacket, transport, song]);
 
-  const showIcon = !hasJacket || noMaterial;
+  // 票 64 不变量：noMaterial 只决定「还没出图时」的占位，**不得压掉已经 onLoad 成功的 <img>**。
+  // 回退页负缓存有 1h，期间平台可能已恢复、直链能出图，但 ensure 仍回 null ——
+  // 没有 `!fadedIn` 这层护栏，就会把一张已经显示的图换成音符图标。
+  const showIcon = (!hasJacket || noMaterial) && !fadedIn;
   const showBroken = !showIcon && broken;
   const src = useDirect ? jacketPreviewUrl(song) : jacketThumbUrl(song);
   // 票 24 验收回修：微光只表示「真的慢」—— 缓存秒开（协议往返 < 150ms）不再闪；

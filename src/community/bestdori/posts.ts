@@ -493,13 +493,15 @@ export async function fetchCustomAudio(transport: CommunityTransport, post: Post
 /**
  * 帖内封面 → 素材缓存；帖子没给封面 / SPA 回退页回 **null**（= 未提供封面）。
  * 网关返回的 invalid-response（坏图）与网络/HTTP 错误原样抛出，交给导入层做 coverFailed 降级提示（票 56）。
+ * `timeoutMs` 只有「列表背景取图」那条路会改小（票 17/64），导入走默认的 120s。
  */
 export async function fetchCustomCover(
   transport: CommunityTransport,
   post: PostCandidate,
+  timeoutMs: number = BESTDORI_BINARY_TIMEOUT_MS,
 ): Promise<StagedBinary | null> {
   if (post.song.kind !== 'custom' || post.song.coverUrl == null) return null;
-  const staged = await fetchCustomBinary(transport, post.song.coverUrl, customCoverName(post), 'image');
+  const staged = await fetchCustomBinary(transport, post.song.coverUrl, customCoverName(post), 'image', timeoutMs);
   if (isPlatformFallbackPage(staged.contentType)) return null;
   if (!looksLikeMedia(staged.contentType, 'image')) {
     throw invalidResponse(`帖内封面不是预期图片类型：post ${post.postId} · ${staged.contentType}`);
@@ -550,17 +552,27 @@ export function customAudioLocalUrl(post: PostCandidate): string {
 /** 同一帖子的「收封面进缓存」并发只发一次（同 songs.ts 的 coverInflight 口径） */
 const coverInflight = new Map<number, Promise<StagedBinary | null>>();
 
-/** 把帖内封面收进素材缓存（票 15/16 同款）：超时用封面那一档（30s，背景取图），失败回 null 不抛 */
+/**
+ * 把帖内封面收进素材缓存（票 15/16 同款）：超时用封面那一档（30s，背景取图）。
+ *
+ * **只有「帖子确实没给封面」回 null**；取图失败（超时 / 限流 / 坏图 / 回退页）原样抛出 ——
+ * 行内缩略图据此把失败留在 `<img>` 的本机 → 直链降级链上，而不是钉成「无封面」图标（票 64）。
+ * `fetchCustomCover` 那条是导入主线（回退页按「未提供封面」降级，ADR-0020 §2 的矩阵不变）；
+ * 这里只是**显示用的背景取图**：平台明明给了 URL 却取不到 = 失败，两档不能混。
+ */
 export function ensureCustomCoverCached(
   transport: CommunityTransport,
   post: PostCandidate,
 ): Promise<StagedBinary | null> {
   if (post.song.kind !== 'custom' || post.song.coverUrl == null) return Promise.resolve(null);
-  const coverUrl = post.song.coverUrl;
-  return dedupInflight(coverInflight, post.postId, () =>
-    fetchCustomBinary(transport, coverUrl, customCoverName(post), 'image', BESTDORI_COVER_TIMEOUT_MS)
-      .then((staged) => (looksLikeMedia(staged.contentType, 'image') ? staged : null))
-      .catch(() => null));
+  return dedupInflight(coverInflight, post.postId, async () => {
+    const staged = await fetchCustomCover(transport, post, BESTDORI_COVER_TIMEOUT_MS);
+    // 上面已经拦掉「没给封面」，这里的 null 只剩「平台回了回退页」→ 对显示而言是失败
+    if (staged == null) {
+      throw invalidResponse(`帖内封面取不到（平台回了回退页）：post ${post.postId}`);
+    }
+    return staged;
+  });
 }
 
 /* ---------------- 客户端过滤（§2.2：等级 / 难度没有服务端字段） ----------------
