@@ -287,6 +287,8 @@ export default function PreviewPage({ active = true }: { active?: boolean }) {
       cover: project?.coverBlob ?? null,
       coverHue: projectCoverHue(project?.id ?? chart.id),
       items: settings.export.opening.items,
+      // 票 93：人潮音效开关随设置一起进导出（段总开关关掉时 `openingInput` 已经是 null）
+      sfx: settings.export.opening.sfx,
       // 票 79：曲目署名接真实工程 / 谱面数据（工程级 3 项 + 谱面级谱师署名）；导出阶段不现取账号名。
       credits: {
         lyricist: project?.lyricist ?? null, composer: project?.composer ?? null,
@@ -305,6 +307,8 @@ export default function PreviewPage({ active = true }: { active?: boolean }) {
     const noteCount = countChartNotes(chart.notes);
     return {
       stamp: settings.export.ending.stamp,
+      // 票 93：结尾音效开关随设置一起进导出（一个开关同管人声 + 伴奏两层）
+      sfx: settings.export.ending.sfx,
       title: chartEffectiveTitle(project?.name ?? null, chart.title, untitledProjectLabel()),
       difficultyName: DIFF_NAMES[chart.diff].toUpperCase(),
       difficultyColor: DIFF_COLORS[chart.diff],

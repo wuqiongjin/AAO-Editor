@@ -300,7 +300,8 @@ export interface ExportFieldSettings {
    */
   charter: boolean;
   /**
-   * **视频开场**（chart-preview 30 / 79）：动态预览导出物最前面那段的总开关 + 7 项信息项开关。
+   * **视频开场**（chart-preview 30 / 79 / 93）：动态预览导出物最前面那段的总开关 + 7 项信息项开关
+   * + 入场人潮音效开关（`sfx`）。
    * 与上面 8 个「信息区字段」**互不跟随**（那是长图头带的谱面信息，这是歌曲信息）。
    */
   opening: OpeningSettings;
@@ -312,21 +313,34 @@ export interface ExportFieldSettings {
 }
 
 /**
- * 视频开场设置（chart-preview 30 / 79）：`enabled` 关掉 = 回到"第 0 帧即前导负秒、总长 = 前导 + 谱面时长 + 末击尾段"；
- * 7 项信息项 = 难度 / 歌曲标题 / 乐队 / 作词 / 作曲 / 编曲 / 谱师，每枚开关 gate 自己那一行。
+ * 视频开场设置（chart-preview 30 / 79 / 93）：`enabled` 关掉 = 回到"第 0 帧即前导负秒、总长 = 前导 + 谱面时长 + 末击尾段"；
+ * 7 项信息项 = 难度 / 歌曲标题 / 乐队 / 作词 / 作曲 / 编曲 / 谱师，每枚开关 gate 自己那一行；
+ * `sfx` = 入场人潮音效（票 93，默认开），与那 7 项**互不跟随**。
  */
 export interface OpeningSettings {
   enabled: boolean;
   items: Record<OpeningItemId, boolean>;
+  /**
+   * **入场人潮音效**（票 93，默认开）：开 = 开场段第 0 秒起播 `SE_RHYTHM_GAYA`（现状）；
+   * 关 = 该段只演画面、不播人潮。段总开关关掉时置灰不可改、值保留。
+   * 注意它是 `items` 的**兄弟字段** —— 那 7 项是绘制信息项，不是声音开关。
+   */
+  sfx: boolean;
 }
 
 /**
- * 结尾画面设置（chart-preview 52）：`enabled` 关掉 = 回到"末击尾段播完切末帧、总长 = 开场 + 前导 + 谱面 + 尾段"；
- * `stamp` = 中央章形态三档（Auto 永远 PERFECT，故默认 ALL PERFECT；不是按漏判算的）。
+ * 结尾画面设置（chart-preview 52 / 93）：`enabled` 关掉 = 回到"末击尾段播完切末帧、总长 = 开场 + 前导 + 谱面 + 尾段"；
+ * `stamp` = 中央章形态三档（Auto 永远 PERFECT，故默认 ALL PERFECT；不是按漏判算的）；
+ * `sfx` = 结尾音效（票 93，默认开），一个总开关同管人声 + 伴奏两层。
  */
 export interface EndingSettings {
   enabled: boolean;
   stamp: EndingStamp;
+  /**
+   * **结尾音效**（票 93，默认开）：一个总开关同管两层 —— 固定人声 + 按 `stamp` 选的伴奏；
+   * 关 = 该段只演画面。段总开关关掉时置灰不可改、值保留。
+   */
+  sfx: boolean;
 }
 
 /** 中央章形态（`clear` = 普通 Clear，无章） */
@@ -335,8 +349,8 @@ export type EndingStamp = 'ap' | 'fc' | 'clear';
 /** 中央章候选全列（归一化与「结算形态」下拉共用同一份） */
 export const ENDING_STAMP_IDS: readonly EndingStamp[] = ['ap', 'fc', 'clear'];
 
-/** 结尾画面默认档（用户 2026-10-26 拍板）：**开**、ALL PERFECT */
-export const DEFAULT_ENDING: EndingSettings = { enabled: true, stamp: 'ap' };
+/** 结尾画面默认档（用户 2026-10-26 拍板）：**开**、ALL PERFECT；结尾音效默认开（票 93） */
+export const DEFAULT_ENDING: EndingSettings = { enabled: true, stamp: 'ap', sfx: true };
 
 /** 开场信息项的候选全列（声明式：未来加项 = 加一个 id + 默认值 + 文案 + 一处绘制） */
 export const OPENING_ITEM_IDS = [
@@ -382,9 +396,9 @@ export const DEFAULT_EXPORT_FIELDS: ExportFieldSettings = {
   bpm: true,
   exportedAt: false,
   charter: false,
-  // 视频开场默认全开；**缺字段回落 true**（老用户不得被静默关掉，定案 5）
-  opening: { enabled: true, items: { ...DEFAULT_OPENING_ITEMS } },
-  // 结尾画面默认开 + ALL PERFECT（票 52 Q8）
+  // 视频开场默认全开（票 93 起含人潮音效）；**缺字段回落 true**（老用户不得被静默关掉，定案 5）
+  opening: { enabled: true, items: { ...DEFAULT_OPENING_ITEMS }, sfx: true },
+  // 结尾画面默认开 + ALL PERFECT（票 52 Q8）；票 93 起含结尾音效
   ending: { ...DEFAULT_ENDING },
 };
 
@@ -803,8 +817,9 @@ export function normalizeExportFields(
 }
 
 /**
- * 结尾画面归一化（票 52）：`enabled` 缺 = **开**（老数据升级后不得被默默关掉）；
- * `stamp` 只认三档白名单，脏值 / 缺字段回落 `ap`。
+ * 结尾画面归一化（票 52 / 93）：`enabled` 缺 = **开**（老数据升级后不得被默默关掉）；
+ * `stamp` 只认三档白名单，脏值 / 缺字段回落 `ap`；
+ * `sfx` 缺 = **开**（老数据不得被静默关声）。
  */
 export function normalizeEnding(
   raw: unknown,
@@ -816,12 +831,13 @@ export function normalizeEnding(
     stamp: (ENDING_STAMP_IDS as readonly unknown[]).includes(src.stamp)
       ? (src.stamp as EndingStamp)
       : fallback.stamp,
+    sfx: typeof src.sfx === 'boolean' ? src.sfx : fallback.sfx !== false,
   };
 }
 
 /**
- * 视频开场归一化：缺 `enabled` / 缺任一项都**回落 true**，未知键忽略。
- * `enabled` 缺 = 开（老数据升级后不得被默默关掉，定案 5）。
+ * 视频开场归一化：缺 `enabled` / 缺任一项 / 缺 `sfx` 都**回落 true**，未知键忽略。
+ * `enabled` 缺 = 开（老数据升级后不得被默默关掉，定案 5）；`sfx` 缺 = 开（票 93 同口径）。
  */
 export function normalizeOpening(
   raw: unknown,
@@ -838,7 +854,7 @@ export function normalizeOpening(
   for (const id of OPENING_ITEM_IDS) {
     items[id] = typeof rawItems[id] === 'boolean' ? (rawItems[id] as boolean) : DEFAULT_OPENING_ITEMS[id];
   }
-  return { enabled, items };
+  return { enabled, items, sfx: typeof src.sfx === 'boolean' ? src.sfx : fallback.sfx !== false };
 }
 
 export function loadSettings(
@@ -1055,7 +1071,9 @@ function mergeExportSection(
     ? normalizeEnding({ ...prev.ending, ...patch.ending }, prev.ending)
     : prev.ending;
   const ending =
-    rawEnding.enabled === prev.ending.enabled && rawEnding.stamp === prev.ending.stamp
+    rawEnding.enabled === prev.ending.enabled &&
+    rawEnding.stamp === prev.ending.stamp &&
+    rawEnding.sfx === prev.ending.sfx
       ? prev.ending
       : rawEnding;
   const next = mergeFlatSection(prev, {
@@ -1176,7 +1194,10 @@ export function replaceSettings(
   return next;
 }
 
-/** 开场设置的**两层**合并：`enabled` 取新值，`items` 逐项合并（未提的项保持原值） */
+/**
+ * 开场设置的**三层**合并：`enabled` / `sfx` 取新值，`items` 逐项合并（未提的项保持原值）。
+ * `sfx` 必须显式带上 —— 否则 UI 关掉人潮后任何一次改 `enabled` / `items` 都会把它丢回默认。
+ */
 export function mergeOpening(
   prev: OpeningSettings | undefined,
   patch: Partial<OpeningSettings> | undefined,
@@ -1184,11 +1205,12 @@ export function mergeOpening(
   const base = normalizeOpening(prev);
   if (!patch) return base;
   const enabled = typeof patch.enabled === 'boolean' ? patch.enabled : base.enabled;
+  const sfx = typeof patch.sfx === 'boolean' ? patch.sfx : base.sfx;
   const items: Record<OpeningItemId, boolean> = { ...base.items };
   if (patch.items) {
     for (const id of OPENING_ITEM_IDS) {
       if (typeof patch.items[id] === 'boolean') items[id] = patch.items[id] as boolean;
     }
   }
-  return { enabled, items };
+  return { enabled, items, sfx };
 }

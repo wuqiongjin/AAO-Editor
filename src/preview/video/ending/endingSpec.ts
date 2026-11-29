@@ -2,7 +2,7 @@
 //
 // 版式已定稿（票 52「最终版式 · 原型 v9」，2026-10-26 用户：「最终定稿」）——
 // `ENDING_SPEC` 就是用户交回的那份参数 JSON，**键名照抄**；运行时没有参数面板，
-// 只有 `settings.export.ending.{enabled, stamp}` 两个开关。
+// 只有 `settings.export.ending.{enabled, stamp, sfx}` 三个开关。
 //
 // 两条硬口径：
 //   - **几何按帧的百分比定义**：`%H` = 帧高、`%W` = 帧宽（1920×1080 下 1%H = 10.8px）。

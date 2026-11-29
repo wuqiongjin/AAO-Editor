@@ -28,16 +28,17 @@ describe('chart-preview 14 · 导出头带默认档', () => {
       exportedAt: false,
       // 79：静态谱师 chip 默认关（不改动老用户既有的出图版式）
       charter: false,
-      // 30 起 / 79 扩：视频开场 7 项信息项默认全开；与上面 8 个信息区字段**互不跟随**
+      // 30 起 / 79 扩：视频开场 7 项信息项默认全开；票 93 起人潮音效默认开；与上面 8 个信息区字段**互不跟随**
       opening: {
         enabled: true,
         items: {
           difficulty: true, title: true, artist: true,
           lyricist: true, composer: true, arranger: true, charter: true,
         },
+        sfx: true,
       },
-      // 52 起：结尾画面默认开 + ALL PERFECT（Auto 永远 PERFECT）
-      ending: { enabled: true, stamp: 'ap' },
+      // 52 起：结尾画面默认开 + ALL PERFECT（Auto 永远 PERFECT）；票 93 起结尾音效默认开
+      ending: { enabled: true, stamp: 'ap', sfx: true },
     });
     expect(defaultSettings().export).toEqual(DEFAULT_EXPORT_FIELDS);
   });
@@ -116,6 +117,7 @@ describe('chart-preview 14 · mergeSettings 归一化', () => {
         opening: {
           enabled: true,
           items: { ...loaded.export.opening.items, charter: false },
+          sfx: true,
         },
       },
     }).export.charter).toBe(false);

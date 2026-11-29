@@ -516,6 +516,11 @@ describe('74 · 开头前导补偿（lead-in）', () => {
     expect(exportVideo).toMatch(/endingSfxCues\(timeline\.endingAt, req\.ending\.stamp\)/);
   });
 
+  it('票 93 · 两端游戏音效由 sfx 开关 gate（缺省 / 非 false 视为开）', () => {
+    expect(exportVideo).toMatch(/req\.opening && req\.opening\.sfx !== false/);
+    expect(exportVideo).toMatch(/req\.ending && req\.ending\.sfx !== false/);
+  });
+
   it('开场四段仍不进 drawSimFrameAt（干净场地口径不变）', () => {
     expect(frameDriver).toMatch(/openingSegmentAt\(t\)/);
     expect(frameDriver).toMatch(/drawOpeningFieldBackground\(/);

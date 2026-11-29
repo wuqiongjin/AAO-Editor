@@ -191,6 +191,8 @@ function outcomeNote(
 export interface VideoExportOpeningView {
   enabled: boolean;
   items: Record<OpeningItemId, boolean>;
+  /** 入场人潮音效（票 93，默认开）：关段时置灰、值保留 */
+  sfx: boolean;
 }
 
 /**
@@ -204,6 +206,8 @@ export interface VideoExportEndingView {
   enabled: boolean;
   /** 结算形态：`ap` = ALL PERFECT、`fc` = FULL COMBO、`clear` = 普通 Clear */
   stamp: EndingStamp;
+  /** 结尾音效（票 93，默认开）：一个开关同管人声 + 伴奏两层；关段时置灰、值保留 */
+  sfx: boolean;
 }
 
 /** 弹窗里「结算形态」三档全暴露（与 `ENDING_STAMP_IDS` 归一化白名单同序） */
@@ -224,7 +228,7 @@ export interface VideoExportControlProps {
    * 由调用处做两段合并（`mergeOpening`）—— `updateSettings({export})` 是浅合并，
    * 这里直接传嵌套对象会把没提的项抹掉。
    */
-  onOpeningChange?: (patch: { enabled?: boolean; items?: Record<OpeningItemId, boolean> }) => void;
+  onOpeningChange?: (patch: { enabled?: boolean; items?: Record<OpeningItemId, boolean>; sfx?: boolean }) => void;
   onSpecChange: (patch: Partial<VideoExportSpec>) => void;
   onStart: () => void;
   onCancel: () => void;
@@ -481,6 +485,15 @@ export default function VideoExportControl({
                     </Row>
                   );
                 })}
+                {/* 票 93：人潮音效是 `items` 的兄弟开关（管"有没有声"，不管画哪些字） */}
+                <Row label={t('preview.video.export.opening.sfx')} disabled={!opening.enabled}>
+                  <Toggle
+                    label={t('preview.video.export.opening.sfx')}
+                    checked={opening.sfx}
+                    disabled={!opening.enabled}
+                    onChange={(v) => onOpeningChange({ sfx: v })}
+                  />
+                </Row>
               </section>
             )}
 
@@ -509,6 +522,15 @@ export default function VideoExportControl({
                       label: t(`preview.video.export.ending.stamp.${id}` as MessageKey),
                     }))}
                     onChange={(stamp) => onEndingChange({ stamp })}
+                  />
+                </Row>
+                {/* 票 93：一个总开关同管人声 + 伴奏两层 */}
+                <Row label={t('preview.video.export.ending.sfx')} disabled={!ending.enabled}>
+                  <Toggle
+                    label={t('preview.video.export.ending.sfx')}
+                    checked={ending.sfx}
+                    disabled={!ending.enabled}
+                    onChange={(v) => onEndingChange({ sfx: v })}
                   />
                 </Row>
               </section>

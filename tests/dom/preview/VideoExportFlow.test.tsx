@@ -572,7 +572,7 @@ describe('失败态 · 明确文案，不静默', () => {
     render(
       <VideoExportControl
         spec={spec}
-        opening={{ enabled: true, items: { difficulty: true, title: true, artist: true } }}
+        opening={{ enabled: true, items: { difficulty: true, title: true, artist: true }, sfx: true }}
         onOpeningChange={() => undefined}
         onSpecChange={() => undefined}
         onStart={() => undefined}
@@ -609,7 +609,7 @@ describe('失败态 · 明确文案，不静默', () => {
     const view = (over: Partial<{ enabled: boolean; stamp: 'ap' | 'fc' | 'clear' }> = {}) => (
       <VideoExportControl
         spec={spec}
-        ending={{ enabled: true, stamp: 'ap', ...over }}
+        ending={{ enabled: true, stamp: 'ap', sfx: true, ...over }}
         onEndingChange={onEndingChange}
         onSpecChange={() => undefined}
         onStart={() => undefined}
@@ -658,5 +658,49 @@ describe('失败态 · 明确文案，不静默', () => {
       target: { value: 'clear' },
     });
     expect(onEndingChange).toHaveBeenCalledWith({ stamp: 'clear' });
+  });
+
+  // 93：两组各多一枚音效开关（默认开；段总开关关掉时置灰、值保留）
+  it('93 · 开场人潮音效 / 结尾音效开关：默认开、写回 sfx、关段置灰', () => {
+    const onOpeningChange = vi.fn();
+    const onEndingChange = vi.fn();
+    const view = (over: { openingEnabled?: boolean; endingEnabled?: boolean } = {}) => (
+      <VideoExportControl
+        spec={spec}
+        opening={{
+          enabled: over.openingEnabled ?? true,
+          items: {
+            difficulty: true, title: true, artist: true,
+            lyricist: true, composer: true, arranger: true, charter: true,
+          },
+          sfx: true,
+        }}
+        onOpeningChange={onOpeningChange}
+        ending={{ enabled: over.endingEnabled ?? true, stamp: 'ap', sfx: true }}
+        onEndingChange={onEndingChange}
+        onSpecChange={() => undefined}
+        onStart={() => undefined}
+        onCancel={() => undefined}
+        progress={null}
+        notice={null}
+      />
+    );
+    const { rerender } = render(view());
+    fireEvent.click(screen.getByRole('button', { name: t('preview.video.export.open') }));
+
+    const openingSfx = screen.getByRole('switch', { name: t('preview.video.export.opening.sfx') });
+    expect(openingSfx).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(openingSfx);
+    expect(onOpeningChange).toHaveBeenCalledWith({ sfx: false });
+
+    const endingSfx = screen.getByRole('switch', { name: t('preview.video.export.ending.sfx') });
+    expect(endingSfx).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(endingSfx);
+    expect(onEndingChange).toHaveBeenCalledWith({ sfx: false });
+
+    // 段总开关关掉 ⇒ 两枚音效开关置灰（值保留在视图里，重新开段沿用）
+    rerender(view({ openingEnabled: false, endingEnabled: false }));
+    expect(screen.getByRole('switch', { name: t('preview.video.export.opening.sfx') })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: t('preview.video.export.ending.sfx') })).toBeDisabled();
   });
 });

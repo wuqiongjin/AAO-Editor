@@ -92,6 +92,21 @@ describe('52 · 两端的声（开场人潮 / 结尾章双声）', () => {
     const encodeSide = endingFiles.map((f) => file(f)).join('\n') + frameDriver + exportVideo + renderAudio;
     expect(encodeSide).not.toMatch(/SE_RHYTHM/);
   });
+
+  it('票 93 · 每端一枚 sfx 开关：导出按 `!== false` gate，关声只掐声音', () => {
+    expect(settings).toMatch(/sfx: typeof src\.sfx === 'boolean' \? src\.sfx : fallback\.sfx !== false/);
+    expect(exportVideo).toMatch(/req\.opening && req\.opening\.sfx !== false/);
+    expect(exportVideo).toMatch(/req\.ending && req\.ending\.sfx !== false/);
+    // 页面把设置带进数据面；弹窗两组各有一枚开关
+    expect(page).toMatch(/sfx: settings\.export\.opening\.sfx/);
+    expect(page).toMatch(/sfx: settings\.export\.ending\.sfx/);
+    expect(control).toMatch(/onOpeningChange\(\{ sfx: v \}\)/);
+    expect(control).toMatch(/onEndingChange\(\{ sfx: v \}\)/);
+    expect(zh).toMatch(/"preview\.video\.export\.opening\.sfx": "入场人潮音效"/);
+    expect(zh).toMatch(/"preview\.video\.export\.ending\.sfx": "结尾音效"/);
+    expect(en).toMatch(/"preview\.video\.export\.opening\.sfx": "Crowd ambience"/);
+    expect(en).toMatch(/"preview\.video\.export\.ending\.sfx": "Ending sound"/);
+  });
 });
 
 describe('52 · 章的背景 = 仿真场末帧（不照搬原型的 bgskin 裁切）', () => {
@@ -197,7 +212,7 @@ describe('52 · 缺游戏素材 = 留空 / 纯字（不画假徽章）', () => {
 
 describe('52 · 只在导出里演 + 设置 / 弹窗接线', () => {
   it('设置是 additive 段：默认开 + ap，缺字段回落开（老数据不得被静默关掉）', () => {
-    expect(settings).toMatch(/DEFAULT_ENDING: EndingSettings = \{ enabled: true, stamp: 'ap' \}/);
+    expect(settings).toMatch(/DEFAULT_ENDING: EndingSettings = \{ enabled: true, stamp: 'ap', sfx: true \}/);
     expect(settings).toMatch(/ending: \{ \.\.\.DEFAULT_ENDING \}/);
     expect(settings).toMatch(/export function normalizeEnding\(/);
     expect(settings).toMatch(/enabled: typeof src\.enabled === 'boolean' \? src\.enabled : fallback\.enabled !== false/);

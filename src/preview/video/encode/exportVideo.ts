@@ -129,6 +129,11 @@ export interface VideoExportRequest {
 export interface EndingInput {
   /** 中央章形态（AP / FC / 普通 Clear 无章） */
   stamp: EndingStamp;
+  /**
+   * **结尾音效开关**（票 93）：`false` = 该段只演画面，不播人声 + 伴奏两层；
+   * 缺省 / 非 `false` 视为开（与设置归一化「缺字段回落开」同口径）。
+   */
+  sfx: boolean;
   title: string;
   /** 难度名（全大写英文，如 `EXPERT`） */
   difficultyName: string;
@@ -164,6 +169,11 @@ export interface OpeningInput {
   coverHue: number;
   /** `settings.export.opening.items`（全量写进来，域内按"开着的项"过滤） */
   items: Record<OpeningItemId, boolean>;
+  /**
+   * **入场人潮音效开关**（票 93）：`false` = 该段只演画面，不播人潮；
+   * 缺省 / 非 `false` 视为开（与设置归一化「缺字段回落开」同口径）。
+   */
+  sfx: boolean;
   /** 可选的附加字段（作词/作曲/编曲/谱师） */
   credits?: OpeningCredits | null;
 }
@@ -376,10 +386,11 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
     }
   }
   // 两端的游戏音效（52）：开场人潮从整条轨的 0s 起、收在**开场段末尾**（票 74 起之后是静音前导），
-  // 结尾章两层同起在**结尾段 t=0**（= `timeline.endingAt`，章入场那一拍）
+  // 结尾章两层同起在**结尾段 t=0**（= `timeline.endingAt`，章入场那一拍）。
+  // 票 93：每端另有 `sfx` 开关（缺省 / 非 false 视为开）—— 关掉只掐声音，画面段与时长都不动。
   const sfx: SfxCue[] = [
-    ...(req.opening ? openingSfxCues(openingSeconds) : []),
-    ...(req.ending ? endingSfxCues(timeline.endingAt, req.ending.stamp) : []),
+    ...(req.opening && req.opening.sfx !== false ? openingSfxCues(openingSeconds) : []),
+    ...(req.ending && req.ending.sfx !== false ? endingSfxCues(timeline.endingAt, req.ending.stamp) : []),
   ];
   // 票 67：进音轨合成前先认一次取消，合成结果也按取消哨兵判定
   if (cancelled()) return done({ ok: true, cancelled: true });
