@@ -12,7 +12,7 @@
 import type {
   ChartNote, SingleNote, LDirectionalNote, SlideNote, BpmNote, SystemNote, ConnectionNote, OpaqueNote, ChartSourceObject,
 } from '../types';
-import { KNOWN_BPM, KNOWN_CONN, KNOWN_DIR, KNOWN_SINGLE, KNOWN_SLIDE, KNOWN_SYS } from './ChartConverter';
+import { KNOWN_BPM, KNOWN_CONN, KNOWN_DIR, KNOWN_SINGLE, KNOWN_SLIDE, KNOWN_SYS, getNoteSortBeat } from './ChartConverter';
 
 function jsonValueEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -152,4 +152,20 @@ export function notesEqual(a: readonly ChartNote[], b: readonly ChartNote[]): bo
   if (a === b) return true;
   if (a.length !== b.length) return false;
   return a.every((n, i) => noteEqual(n, b[i]));
+}
+
+/**
+ * 「仅顶层顺序不同」的快照判等（issue 267）：两边按**与 `convertNotesToChartCode` 相同的 beat 键**
+ * 稳定排序后逐条 `noteEqual`。
+ *
+ * 排序只消除**跨 beat** 的位置差：同 beat 的相对顺序原样保留（BPM 生效值 / 同 pos 绘制序是语义），
+ * 滑条 `connections` 不排序（滑条内走序是作者点序，ADR-0009）。顺序真变了 → 仍判不等。
+ * 先走一次有序 `notesEqual`：顺序本来就一样（或两边是同一引用）时省掉两次排序，
+ * 也保住「有序相等必然不压栈」这条既有语义。
+ */
+export function notesEqualAfterSortByBeat(a: readonly ChartNote[], b: readonly ChartNote[]): boolean {
+  if (notesEqual(a, b)) return true;
+  if (a.length !== b.length) return false;
+  const byBeat = (x: ChartNote, y: ChartNote) => getNoteSortBeat(x) - getNoteSortBeat(y);
+  return notesEqual([...a].sort(byBeat), [...b].sort(byBeat));
 }

@@ -12,10 +12,10 @@
 // 纯函数、不依赖 React：保真语义直接单测（tests/unit/chart/editing/ChartEditingState.test.ts）。
 import type { ChartNote } from '../types';
 import {
-  createHistory, pushHistoryIfChanged, undoHistory, redoHistory,
+  createHistory, currentHistory, pushHistory, pushHistoryIfChanged, undoHistory, redoHistory,
   NOTES_HISTORY_CAP, type HistoryState,
 } from './History';
-import { notesEqual } from './NotesEqual';
+import { notesEqual, notesEqualAfterSortByBeat } from './NotesEqual';
 import { EMPTY_CHART_CODE_FIDELITY, type ChartCodeFidelity } from './ChartConverter';
 
 /** 编辑态：notes 的历史栈 + 谱面代码保真（同一次 setState 里改，原子） */
@@ -51,14 +51,19 @@ export function redoNotes(state: ChartEditingState): ChartEditingState {
  * Apply 成功（弹窗把代码写回画布）：回写画布与置保真**同一次转移** —— 一次 setState 里既进历史栈
  * 又把 pristine 置回，**唯一的置位点**。分成两步写的话，中间任何一次早退（只读闸门等）都会留下
  * 「画布没变、保真却是真」的状态。
+ *
+ * issue 267：整份代码视图按 beat 排序展示，原样应用回来只是**跨 beat 顺序不同**（同 beat 顺序与
+ * 滑条 `connections` 走序仍是语义）。这种情况**保留原数组引用**：不压历史、选区下标含义不变、
+ * redo 分支不截断；真实改动才采用新数组（代码顺序）。
  */
 export function applyChartCode(
   state: ChartEditingState,
   notes: ChartNote[],
   text: string,
 ): ChartEditingState {
+  const unchanged = notesEqualAfterSortByBeat(currentHistory(state.history), notes);
   return {
-    history: pushHistoryIfChanged(state.history, notes, notesEqual, NOTES_HISTORY_CAP),
+    history: unchanged ? state.history : pushHistory(state.history, notes, NOTES_HISTORY_CAP),
     fidelity: { text, pristine: true },
   };
 }

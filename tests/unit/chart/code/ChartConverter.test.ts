@@ -4,6 +4,7 @@ import {
     convertChartCodeToNotes,
     chartCodeToCompactJSON,
     chartCodeExportText,
+    chartCodeProjectionText,
     normalizeChartCodeText,
     parseCodeText,
     validateChartCode,
@@ -270,6 +271,26 @@ describe('Chart Converter', () => {
             { beat: 4, type: "BPM", bpm: 60 },
             { beat: 4, lane: 0, type: "Single" },
         ]);
+    });
+
+    // issue 267：Apply 的「仅顺序不同」判等依赖这里不变——显示始终按 beat 稳定排序，
+    // 导出在 pristine 时仍原文返回（未知字段与原始排版不动）。
+    test('chartCodeProjectionText 按 beat 稳定排序；chartCodeExportText pristine 原文返回', () => {
+        const notes: ChartNote[] = [
+            { beat: 4, lane: 1, type: 'Single' },
+            { beat: 0, type: 'BPM', bpm: 120 },
+            { beat: 2, lane: 3, type: 'Single' },
+        ];
+        const projection = chartCodeProjectionText(notes);
+        expect(JSON.parse(projection)).toEqual([
+            { beat: 0, type: 'BPM', bpm: 120 },
+            { beat: 2, lane: 3, type: 'Single' },
+            { beat: 4, lane: 1, type: 'Single' },
+        ]);
+        // 未保真 → 导出回退投影；pristine 源文本原文返回
+        expect(chartCodeExportText(notes)).toBe(projection);
+        const source = '[\n  {"beat": 0, "type": "BPM", "bpm": 120, "unknown": 1}\n]';
+        expect(chartCodeExportText(notes, { text: source, pristine: true })).toBe(source);
     });
 
     test('hasBeat0Bpm 判定第 0 拍 BPM 保底', () => {

@@ -8,8 +8,11 @@ import {
   createChartEditingState, commitNotes, undoNotes, redoNotes,
   applyChartCode, resetChartEditingState, type ChartEditingState,
 } from '@/src/chart/editing/ChartEditingState';
-import { EMPTY_CHART_CODE_FIDELITY } from '@/src/chart/editing/ChartConverter';
-import { createHistory, currentHistory } from '@/src/chart/editing/History';
+import {
+  EMPTY_CHART_CODE_FIDELITY, chartCodeProjectionText, convertChartCodeToNotes,
+  convertNotesToChartCode, parseCodeText,
+} from '@/src/chart/editing/ChartConverter';
+import { createHistory, currentHistory, canRedo } from '@/src/chart/editing/History';
 import type { ChartNote } from '@/src/chart/types';
 
 /** Apply 留下的源文本：带未知字段与原始排版（保真的意义就在这两样上） */
@@ -19,6 +22,21 @@ const WITH_SINGLE: ChartNote[] = [...BPM0, { beat: 1, lane: 2, type: 'Single' }]
 
 /** 已 Apply 的编辑态（画布仍是 BPM0，保真 = 源文本 + pristine） */
 const appliedState = (): ChartEditingState => applyChartCode(createChartEditingState(BPM0), BPM0, SOURCE);
+
+/** 画布快照 → 弹窗显示的那份代码 → 解析回音符（整份 Apply 的真实路径：顺序 = 代码顺序） */
+const codeRoundTrip = (notes: ChartNote[]): ChartNote[] => {
+  const parsed = parseCodeText(chartCodeProjectionText(notes));
+  if (!parsed.ok) throw new Error(`投影文本应通过校验：${JSON.stringify(parsed.errors)}`);
+  return convertChartCodeToNotes(parsed.code);
+};
+
+/** 插入顺序 ≠ beat 顺序的混合快照（含滑条；整份代码视图会把它按 beat 重排展示） */
+const UNSORTED: ChartNote[] = [
+  { beat: 4, lane: 1, type: 'Single' },
+  { beat: 0, type: 'BPM', bpm: 120 },
+  { beat: 1, lane: 2, type: 'Single' },
+  { type: 'Slide', connections: [{ beat: 2, lane: 0 }, { beat: 2.5, lane: 1 }] },
+];
 
 describe('05 · 保真 = 编辑态的一个字段（与 notes 同一次写）', () => {
   it('新谱面：无源文本、pristine 为假', () => {
@@ -79,5 +97,100 @@ describe('05 · 保真 = 编辑态的一个字段（与 notes 同一次写）', 
     expect(resetChartEditingState(createHistory(BPM0)).fidelity).toEqual(EMPTY_CHART_CODE_FIDELITY);
     expect(resetChartEditingState(createHistory(BPM0), null).fidelity).toEqual(EMPTY_CHART_CODE_FIDELITY);
     expect(resetChartEditingState(createHistory(BPM0), { text: null, pristine: false }).fidelity.pristine).toBe(false);
+  });
+});
+
+// issue 267：整份代码视图按 beat 排序展示；一字不改点「应用」只是**跨 beat 顺序不同**，
+// 不得重排画布数组 / 占撤销栈位 / 截断 redo。同 beat 顶层顺序与滑条 connections 走序仍是语义。
+describe('issue 267 · 整份代码原样应用 = 仅跨 beat 顺序不同', () => {
+  it('原样应用 → 不压历史、当前快照保持原数组引用', () => {
+    const state = createChartEditingState(UNSORTED);
+    const text = chartCodeProjectionText(UNSORTED);
+    const applied = applyChartCode(state, codeRoundTrip(UNSORTED), text);
+
+    expect(applied.history).toBe(state.history);
+    expect(currentHistory(applied.history)).toBe(UNSORTED);
+    expect(applied.fidelity).toEqual({ text, pristine: true });
+  });
+
+  it('跨 beat 重排 + 内容不变（手写乱序）→ 不压栈，保留旧顺序', () => {
+    const state = createChartEditingState(UNSORTED);
+    const applied = applyChartCode(state, [...UNSORTED].reverse(), 'x');
+
+    expect(applied.history).toBe(state.history);
+    expect(currentHistory(applied.history)).toBe(UNSORTED);
+  });
+
+  it('真实新增音符 → 正常压栈并采用代码顺序', () => {
+    const state = createChartEditingState(UNSORTED);
+    const next = codeRoundTrip([...UNSORTED, { beat: 3, lane: 5, type: 'Single' }]);
+    const applied = applyChartCode(state, next, 'x');
+
+    expect(applied.history).not.toBe(state.history);
+    expect(currentHistory(applied.history)).toBe(next);
+  });
+
+  it('同 beat 两条不同 BPM 互换 → 判真实改动（同拍顺序决定生效值）', () => {
+    const before: ChartNote[] = [
+      { beat: 4, type: 'BPM', bpm: 120 },
+      { beat: 4, type: 'BPM', bpm: 240 },
+    ];
+    const after: ChartNote[] = [
+      { beat: 4, type: 'BPM', bpm: 240 },
+      { beat: 4, type: 'BPM', bpm: 120 },
+    ];
+    const state = createChartEditingState(before);
+    const applied = applyChartCode(state, after, 'x');
+
+    expect(applied.history).not.toBe(state.history);
+    expect(currentHistory(applied.history)).toBe(after);
+  });
+
+  it('滑条同拍结点顺序变化 → 判真实改动（connection 走序是作者点序）', () => {
+    const before: ChartNote[] = [{
+      type: 'Slide',
+      connections: [{ beat: 1, lane: 1 }, { beat: 1, lane: 2 }, { beat: 2, lane: 3 }],
+    }];
+    const after: ChartNote[] = [{
+      type: 'Slide',
+      connections: [{ beat: 1, lane: 2 }, { beat: 1, lane: 1 }, { beat: 2, lane: 3 }],
+    }];
+    const state = createChartEditingState(before);
+    const applied = applyChartCode(state, after, 'x');
+
+    expect(applied.history).not.toBe(state.history);
+    expect(currentHistory(applied.history)).toBe(after);
+  });
+
+  it('完全相同的重复音符 + 跨 beat 重排 → 判无变化', () => {
+    const a: ChartNote = { beat: 1, lane: 2, type: 'Single' };
+    const b: ChartNote = { beat: 2, lane: 2, type: 'Single' };
+    const state = createChartEditingState([a, a, b, b]);
+    const applied = applyChartCode(state, [b, a, b, a], 'x');
+
+    expect(applied.history).toBe(state.history);
+    expect(currentHistory(applied.history)).toEqual([a, a, b, b]);
+  });
+
+  it('先撤销再原样应用 → 不截断 redo 分支', () => {
+    const undone = undoNotes(commitNotes(createChartEditingState(BPM0), WITH_SINGLE));
+    expect(canRedo(undone.history)).toBe(true);
+
+    const applied = applyChartCode(undone, codeRoundTrip(currentHistory(undone.history)), 'x');
+    expect(applied.history).toBe(undone.history);
+    expect(canRedo(applied.history)).toBe(true);
+  });
+
+  it('Opaque 的 source 带 connections → 排序键取首连接点（与代码视图同口径）', () => {
+    const opaque: ChartNote = {
+      type: 'Opaque', sourceType: 'X', beat: 10,
+      source: { type: 'X', beat: 10, connections: [{ beat: 2, lane: 0 }] },
+    };
+    const single: ChartNote = { beat: 10, lane: 0, type: 'Single' };
+    const state = createChartEditingState([single, opaque]); // 插入序与代码序（opaque 在前）相反
+    // Opaque（未知 type）过不了整份代码校验，这里直接走序列化口径验证排序键
+    const applied = applyChartCode(state, convertChartCodeToNotes(convertNotesToChartCode([single, opaque])), 'x');
+
+    expect(applied.history).toBe(state.history);
   });
 });

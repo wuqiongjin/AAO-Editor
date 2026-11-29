@@ -11,9 +11,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   convertNotesToChartCode,
+  convertChartCodeToNotes,
   chartCodeToCompactJSON,
+  getNoteSortBeat,
   parseCodeText,
 } from '@/src/chart/editing/ChartConverter';
+import { applyChartCode, createChartEditingState } from '@/src/chart/editing/ChartEditingState';
+import { currentHistory } from '@/src/chart/editing/History';
 import type { ChartNote } from '@/src/chart/types';
 import { minCpuMs } from '@/tests/support/perfTiming';
 
@@ -52,6 +56,19 @@ const bigJson = chartCodeToCompactJSON(bigCode);
 /** 弹窗里真正显示的那份文本（每条音符一行） */
 const bigEditorText = bigJson;
 
+/** 文本解析回画布音符（整份 Apply 的真实输入，顺序 = 代码顺序） */
+function parseRoundTrip(text: string): ChartNote[] {
+  const parsed = parseCodeText(text);
+  if (!parsed.ok) throw new Error(`投影文本应通过校验：${JSON.stringify(parsed.errors)}`);
+  return convertChartCodeToNotes(parsed.code);
+}
+const bigRoundTrip = parseRoundTrip(bigEditorText);
+
+/** 只倒**跨 beat** 的组序，同 beat 组内保持原序（同 beat 顺序是语义，不能动） */
+function descendingByBeat(notes: ChartNote[]): ChartNote[] {
+  return [...notes].sort((a, b) => getNoteSortBeat(b) - getNoteSortBeat(a));
+}
+
 describe('谱面代码 · 大谱面预算（5000 音符）', () => {
   it('文本规模落在「大文本」量级（保证下面的限时是在真 workload 上跑的）', () => {
     // 每条一行后 5000 音符 ≈ 364KB（历史 4 空格形态是 982KB）
@@ -87,5 +104,25 @@ describe('谱面代码 · 大谱面预算（5000 音符）', () => {
     const bigMs = minCpuMs(() => parseCodeText(bigJson));
     // 线性 = 10x；平方 = 100x。留到 25x 足够宽松又足以抓住平方退化。
     expect(bigMs).toBeLessThan(Math.max(20, smallMs * 25));
+  });
+
+  // issue 267：整份代码原样应用要先判「仅跨 beat 顺序不同」（两边按 beat 稳定排序后 notesEqual），
+  // 判等必须是 O(n log n)、与 convert 同量级——不许对每条音符再扫一遍全谱。
+  // 快照故意倒跨 beat 组序：确保走到「排序后判等」而不是有序 early-return。
+  it('5000 音符「仅顺序不同」的 Apply 判等（排序 + notesEqual）在 20ms 内', () => {
+    const unsorted = descendingByBeat(big);
+    const state = createChartEditingState(unsorted);
+    expect(currentHistory(applyChartCode(state, bigRoundTrip, bigEditorText).history)).toBe(unsorted);
+    expect(minCpuMs(() => applyChartCode(state, bigRoundTrip, bigEditorText))).toBeLessThan(CONVERT_BUDGET_MS);
+  });
+
+  it('Apply 判等规模 10 倍 → 耗时同量级增长（抓 O(n²) 退化）', () => {
+    const small = makeChart(SMALL);
+    const smallRoundTrip = parseRoundTrip(chartCodeToCompactJSON(convertNotesToChartCode(small)));
+    const smallState = createChartEditingState(descendingByBeat(small));
+    const bigState = createChartEditingState(descendingByBeat(big));
+    const smallMs = minCpuMs(() => applyChartCode(smallState, smallRoundTrip, ''));
+    const bigMs = minCpuMs(() => applyChartCode(bigState, bigRoundTrip, ''));
+    expect(bigMs).toBeLessThan(Math.max(5, smallMs * 25));
   });
 });

@@ -209,7 +209,7 @@ export function convertNotesToChartCode(notes: ChartNote[]): ChartCodeNote[] {
 /**
  * 获取音符的节拍位置
  */
-function getBeatFromNote(note: ChartCodeNote): number {
+export function getBeatFromNote(note: ChartCodeNote): number {
     if (note && typeof note === 'object' && 'connections' in note) {
         const conns = (note as ChartCodeSlide).connections;
         if (Array.isArray(conns) && typeof conns[0]?.beat === 'number') return conns[0].beat;
@@ -217,6 +217,26 @@ function getBeatFromNote(note: ChartCodeNote): number {
     }
     const b = (note as { beat?: unknown }).beat;
     return typeof b === 'number' && Number.isFinite(b) ? b : 0;
+}
+
+/**
+ * 画布音符的**代码排序键**（issue 267）：先还原该类型序列化后的形状，再走同一个 `getBeatFromNote`。
+ * 两边的键必须同口径，否则「整份代码原样应用」会把仅跨 beat 的顺序变化误判成内容改动。
+ * - 滑条 / 长条看首连接点；
+ * - Opaque 的代码形态就是 `source`（source 带 `connections` 的怪例同样命中首连接点）；
+ * - 其余类型代码形态 = `overlaySource(source, { beat })`：未知 / 跨类型字段会保留，
+ *   source 里的 `connections` 也照旧会命中 `getBeatFromNote` 的第一个分支。
+ */
+export function getNoteSortBeat(note: ChartNote): number {
+    switch (note.type) {
+        case 'Slide':
+        case 'Long':
+            return getBeatFromNote({ connections: note.connections } as ChartCodeNote);
+        case 'Opaque':
+            return getBeatFromNote(note.source as ChartCodeNote);
+        default:
+            return getBeatFromNote({ ...note.source, beat: note.beat } as ChartCodeNote);
+    }
 }
 
 
