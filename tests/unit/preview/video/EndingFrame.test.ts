@@ -129,17 +129,22 @@ describe('chart-preview 52 · 定稿参数表（用户 2026-10-26 · 原型 v9�
       barR: 0.8,
       starSize: 4,
       starDX: 3.3,
-      diffX: 6.5,
+      // 2026-11-29：素材四周的透明发光外圈，间隙要从可见边算
+      starInk: 0.06,
+      // 2026-11-29：原 `diffX`（徽章左沿）撤掉，改共用间隙；徽章左沿由星徽可见右沿推导
+      barGap: 1.8,
+      // 曲名一侧的附加空隙（细笔画贴着实心块显挤），叠在 barGap 上
+      titleGapAdd: 0.2,
       diffH: 3.2,
       diffFont: 2.08,
       diffPadX: 1.45,
-      titleX: 18.85,
       titleFont: 3.1,
       titleWeight: 400,
       lvRight: 2.35,
       lvNumFont: 2.35,
       lvLabelFont: 2.35,
-      cardRight: 12,
+      // 2026-11-29：卡右沿对齐 SCORE RANK 徽章中心线（150 + 156/2 = 228px @1920）
+      cardRight: 21.11,
       cardW: 66.7,
       cardTop: 32,
       cardR: 1,
@@ -169,7 +174,8 @@ describe('chart-preview 52 · 定稿参数表（用户 2026-10-26 · 原型 v9�
       apDX: 0.1,
       coverSize: 45,
       coverX: 21.2,
-      coverY: 50,
+      // 2026-11-29：封面下沿对齐白卡下沿（73.4%H）⇒ 中心 = 73.4 − 45/2
+      coverY: 50.9,
       coverFrame: 0.3,
       coverShadow: 0.45,
       // 2026-11-23 第四轮：整块半屏氛围色判为"污染" ⇒ 改卡后柔光；用户原型对比后定档 25 / 1.15
@@ -401,6 +407,60 @@ describe('chart-preview 52 · 一帧绘制', () => {
     expect(t.join('')).not.toContain('AUTO PLAY');
   });
 
+  /**
+   * 2026-11-29 用户验收：「星↔难度」与「难度↔曲名」两处间隙要一致（曲名一侧允许 +`titleGapAdd`
+   * 的附加空隙），且换任何难度都成立。两处都以**可见边**为基准：星徽素材的透明发光外圈要扣掉
+   * （`starInk`），曲名的字形左边距也要扣掉 —— 否则间隙归零时星那一侧还剩一条缝、
+   * 曲名那一侧已经贴住（用户报的现场）。假 context 的 `measureText` 按字数给宽度，
+   * 才量得出难度名变长带来的差异。
+   */
+  it('顶栏两处间隙同宽（都从可见边算），换难度名也不变', () => {
+    const measureByLength = (t: unknown) => ({ width: String(t).length * 12 });
+    const u = endingUnits(1920, 1080);
+    const starVisibleRight =
+      u.wp('barX') + u.hp('starDX') + u.hp('starSize') * (0.5 - u.spec.starInk);
+    const gapOf = (difficultyName: string, gapPct: number, titleAddPct = ENDING_SPEC.titleGapAdd) => {
+      const { proxy, calls } = makeRecordingCtx({ measureText: measureByLength });
+      drawEndingFrameAt(
+        proxy, 1920, 1080, frameInput({ difficultyName }), ENDING_SECONDS - 0.1,
+        { barGap: gapPct, titleGapAdd: titleAddPct },
+      );
+      const xOf = (s: string) => {
+        const hit = calls.find(([k, a]) => k === 'fillText' && String((a as unknown[])[0]) === s);
+        expect(hit, `顶栏缺「${s}」`).toBeTruthy();
+        return Number((hit![1] as unknown[])[1]);
+      };
+      // 难度字是居中绘制的 ⇒ 徽章左沿 = 字心 − 宽度/2
+      const pillW = difficultyName.length * 12 + u.hp('diffPadX') * 2;
+      const pillLeft = xOf(difficultyName) - pillW / 2;
+      // 曲名按**墨迹左沿**对齐（假 context 无 actualBoundingBoxLeft ⇒ 偏移 0）
+      return {
+        star: pillLeft - starVisibleRight,
+        title: xOf('ヒカリへ') - (pillLeft + pillW),
+        pillLeft,
+        pillW,
+      };
+    };
+
+    const gap = u.hp('barGap');
+    // 曲名一侧多出 `titleGapAdd` 的附加空隙（细笔画贴实心块显挤）
+    const titleGap = gap + u.hp('titleGapAdd');
+    const expert = gapOf('EXPERT', ENDING_SPEC.barGap);
+    const special = gapOf('SPECIAL', ENDING_SPEC.barGap);
+    expect(expert.star).toBeCloseTo(gap, 6);
+    expect(expert.title).toBeCloseTo(titleGap, 6);
+    // SPECIAL 比 EXPERT 多一个字 ⇒ 徽章左沿不动、右沿被撑宽，两侧间隙一分不变
+    expect(special.star).toBeCloseTo(gap, 6);
+    expect(special.title).toBeCloseTo(titleGap, 6);
+    expect(special.pillLeft).toBeCloseTo(expert.pillLeft, 6);
+    expect(special.pillW).toBeGreaterThan(expert.pillW);
+
+    // 间隙归零：两侧都贴到**可见边**（星那边不再剩缝，曲名那边也不重叠）
+    const zero = gapOf('EXPERT', 0, 0);
+    expect(zero.star).toBeCloseTo(0, 6);
+    expect(zero.title).toBeCloseTo(0, 6);
+  });
+
   it('票 73 · Score 行在卡片入场那一段就淡入（不是五行判完才出现）', () => {
     const early = makeRecordingCtx({ measureText: measureTextOk });
     drawEndingFrameAt(early.proxy, 1920, 1080, frameInput(), ENDING_STAMP_SECONDS + 0.5);
@@ -448,8 +508,9 @@ describe('chart-preview 52 · 一帧绘制', () => {
       expect(linear).toHaveLength(0);
       // createRadialGradient(x0, y0, r0, x1, y1, r1)：内外圈同心
       const [cx, cy, r0, cx1, cy1, r1] = radial[0]!;
-      expect(cx!).toBeCloseTo(0.212 * 1920, 6);
-      expect(cy!).toBeCloseTo(0.5 * 1080, 6);
+      expect(cx!).toBeCloseTo((ENDING_SPEC.coverX / 100) * 1920, 6);
+      // 2026-11-29：封面下沿对齐白卡下沿 ⇒ 中心高度随 `coverY`（不再钉在 0.5）
+      expect(cy!).toBeCloseTo((ENDING_SPEC.coverY / 100) * 1080, 6);
       expect(cx1).toBe(cx);
       expect(cy1).toBe(cy);
       // 内圈 = 卡边长的 0.45（卡体自己盖住最亮那圈）、外圈 = ×`bgGlowSize`（生产缺省 1.15）

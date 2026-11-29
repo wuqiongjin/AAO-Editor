@@ -43,18 +43,40 @@ export const ENDING_SPEC = {
   barR: 0.8,
   starSize: 4,
   starDX: 3.3,
-  diffX: 6.5,
+  /**
+   * 星徽**可见边**相对素材框的内缩（× `starSize`）。三张 `badge-*.png` 四周都有约 3.5/57
+   * 的透明发光外圈：按外框定位会把「星↔难度」的间隙算大 2~3px（用户 2026-11-29 报：间隙拉到 0
+   * 时星那边还剩一条缝、曲名那边已经贴住）。徽章左沿因此按可见右沿推导。
+   */
+  starInk: 0.06,
+  /**
+   * 顶栏**共用间隙**（%H）：星徽可见右沿 → 难度徽章左沿，难度徽章右沿 → 曲名墨迹左沿。
+   * 2026-11-29 用户验收：原来的 `diffX`（徽章左沿）/ `titleX`（曲名左沿）是两个绝对值，
+   * 而难度徽章宽度随难度名变（EXPERT 106px / SPECIAL 119px @1080p）⇒ 曲名那侧的间隙会在
+   * 14~27px 之间漂。改成一条间隙 + 按实测徽章宽度推导后，任何难度都同宽。
+   * 取 1.8（≈19.4px @1080p）：用户 2026-11-29 在原型里定档。
+   */
+  barGap: 1.8,
+  /**
+   * 曲名那侧的**附加空隙**（%H，叠在 `barGap` 上）：曲名是细笔画、难度徽章是实心块，
+   * 同样的几何间距下细笔画一侧会显得更挤，补一点点才等宽（用户 2026-11-29 要求
+   * 「给难度徽章和曲名之间再加一点点」）。取 0.2（≈2.2px @1080p）；0 = 与星那一侧完全等宽。
+   */
+  titleGapAdd: 0.2,
   diffH: 3.2,
   diffFont: 2.08,
   diffPadX: 1.45,
-  titleX: 18.85,
   titleFont: 3.1,
   titleWeight: 400,
   lvRight: 2.35,
   lvNumFont: 2.35,
   lvLabelFont: 2.35,
   // 白卡（票 73：首行让给 Score 行，五行判定整体下移）
-  cardRight: 12,
+  /**
+   * 白卡右沿距帧右缘（%H）。2026-11-29 用户对齐要求：**卡右沿 = 右上 SCORE RANK 徽章的中心线**
+   * （`rankRight + rankSize/2 = 150 + 78 = 228px` @1920）⇒ 距右 228px = 21.11%H。
+   */
+  cardRight: 21.11,
   cardW: 66.7,
   cardTop: 32,
   cardR: 1,
@@ -87,7 +109,12 @@ export const ENDING_SPEC = {
   // 封面
   coverSize: 45,
   coverX: 21.2,
-  coverY: 50,
+  /**
+   * 封面卡中心高度（%H）。2026-11-29 用户对齐要求：**封面下沿 = 白卡下沿**。
+   * 白卡下沿 = `cardTop + rowFirst + 4×rowPitch + labelH/2 + padBottom` = 73.4%H ⇒
+   * 封面中心 = 73.4 − coverSize/2 = 50.9%H。改卡片行距 / 卡上沿时要跟着重算这一项。
+   */
+  coverY: 50.9,
   coverFrame: 0.3,
   coverShadow: 0.45,
   /**

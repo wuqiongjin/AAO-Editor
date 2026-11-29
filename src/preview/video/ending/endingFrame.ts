@@ -1672,29 +1672,44 @@ function drawBar(ctx: CanvasRenderingContext2D, u: EndingUnits, input: EndingFra
   }
 
   // 难度徽章（**正体**，不斜）
+  // 左沿跟着「星徽**可见**右沿 + 共用间隙」走：素材四周有约 6% 的透明发光外圈，
+  // 按外框定位会让这一侧凭空多出一条 2~3px 的缝（间隙拉到 0 时最明显）。
+  // `starSize` 三态共用同一比例尺 ⇒ 徽章不随形态漂。
   const df = u.hp('diffFont');
   const dh = u.hp('diffH');
+  const gap = u.hp('barGap');
   ctx.font = `700 ${df}px ${HEADER_SANS}`;
   const dw = ctx.measureText(input.difficultyName).width + u.hp('diffPadX') * 2;
-  const dx = x + u.hp('diffX');
+  const dx = x + u.hp('starDX') + u.hp('starSize') * (0.5 - u.spec.starInk) + gap;
   ctx.fillStyle = input.difficultyColor;
   roundRect(ctx, dx, cy - dh / 2, dw, dh, dh * 0.16);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(input.difficultyName, dx + dw / 2, cy + 1);
+  // 白字按**墨迹框**垂直居中：`middle` 基线落到「字身框」中间，各字体的大写字心并不在那儿
+  // （Windows 的 Segoe 系会偏高 1~2px，用户 2026-11-29 报的就是这个），所以量一次
+  // `actualBoundingBoxAscent / Descent` 把墨迹中心对到 `cy`。缺度量时按 0 兜底。
+  const nameM = ctx.measureText(input.difficultyName);
+  const inkDy =
+    (Number(nameM.actualBoundingBoxAscent) - Number(nameM.actualBoundingBoxDescent)) / 2 || 0;
+  ctx.fillText(input.difficultyName, dx + dw / 2, cy + inkDy);
   ctx.textAlign = 'left';
 
   // 曲名（给 Lv 块留位）
-  const titleX = x + u.hp('titleX');
+  // 间隙按**墨迹左沿**对齐：字形自带左边距（CJK 约 6px @1080p），按 origin 摆会让这一侧
+  // 比星↔徽章那侧看起来更松。`actualBoundingBoxLeft` 就是墨迹相对原点的偏移，缺省按 0 兜底。
+  // `titleGapAdd` 是曲名一侧的附加空隙（细笔画贴着实心块会显挤），0 = 与星侧等宽。
+  const titleInkX = dx + dw + gap + u.hp('titleGapAdd');
   const lvRight = x + w - u.hp('lvRight');
   const lvBlockW = u.hp('lvNumFont') * 3 + u.hp('lvLabelFont') * 3;
-  const titleMax = lvRight - lvBlockW - titleX;
+  const titleMax = lvRight - lvBlockW - titleInkX;
   fitText(ctx, input.title, u.spec.titleWeight, u.hp('titleFont'), titleMax);
+  const title = ellipsize(ctx, input.title, titleMax);
   ctx.fillStyle = '#4c4c4c';
   ctx.textBaseline = 'middle';
-  ctx.fillText(ellipsize(ctx, input.title, titleMax), titleX, cy + 1);
+  const bearing = Number(ctx.measureText(title).actualBoundingBoxLeft) || 0;
+  ctx.fillText(title, titleInkX + bearing, cy + 1);
 
   // Lv.（数字与字标同色同重）
   const lvText = input.level == null ? '–' : String(input.level);
