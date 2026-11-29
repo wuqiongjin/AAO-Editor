@@ -61,7 +61,7 @@ describe('issue 104 · 秒读数走布局轴直读（修法 3）', () => {
     expect(g.virtualYToSeconds(VIEWPORT.scrollY + SURFACE.h, 1)).toBeCloseTo(2.5 - 0, 6);
   });
 
-  it('beatOfSeconds 取最大 beat 解（HUD 与 virtualYToBeat 同口径，不经 AudioTiming）', () => {
+  it('beatOfSeconds 取最大 beat 解（保留的几何 API，不经 AudioTiming；HUD 已改时间域，见 issue 269）', () => {
     const g = geo();
     // t=2.3s 三层：4.6 / 5.8 / 6.85 → 最大 6.85
     expect(g.beatOfSeconds(2.3)).toBeCloseTo(6.85, 6);

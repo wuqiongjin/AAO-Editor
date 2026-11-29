@@ -8,7 +8,7 @@ import { createRenderTarget } from '@/src/rendering/RenderTarget';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
 import { getBpmEvents, maxNoteEndSeconds } from '@/src/audio/AudioTiming';
 import { PlaybackScrollModel } from '@/src/playback/PlaybackScrollModel';
-import { countNotesUpToBeat } from '@/src/chart/editing/NoteEditing';
+import { countNotesUpToPos } from '@/src/chart/editing/NoteEditing';
 import { makeCountingCtx, makeCanvasStub, makeTallyingCanvasStub } from '@/tests/support/canvas';
 import type { RenderCtx } from '@/src/rendering/types';
 import type { ChartNote } from '@/src/chart/types';
@@ -119,7 +119,8 @@ describe('issue 139 · 播放帧基线（合成倒流 perf 谱）', () => {
     const hudT0 = performance.now();
     for (let i = 0; i < frames; i++) {
       const sec = t0 + i * dt;
-      countNotesUpToBeat(notes, g.beatOfSeconds(sec));
+      // issue 269：时间域计数（播放秒 × 像素密度 = 布局坐标）
+      countNotesUpToPos(notes, sec * g.virtualPxPerSecond, BEAT_DISPLAY, (b) => g.timeline.positionOfBeat(b));
     }
     const hudMs = (performance.now() - hudT0) / frames;
 

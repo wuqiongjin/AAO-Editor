@@ -9,8 +9,7 @@ import { createNoteLayerCache, tileIndexRange, tileBlitRect, posRangeOf, TILE_PX
 import { createRenderTarget, type RenderTarget } from '@/src/rendering/RenderTarget';
 import { makeCoords } from '@/src/rendering/coords';
 import { planDragMove } from '@/src/chart/editing/NoteDragging';
-import { countNotesUpToBeat } from '@/src/chart/editing/NoteEditing';
-import { getBpmEvents, secondsToBeat } from '@/src/audio/AudioTiming';
+import { countNotesUpToPos } from '@/src/chart/editing/NoteEditing';
 import type { RenderCtx } from '@/src/rendering/types';
 import type { ChartNote, SelectionItem } from '@/src/chart/types';
 import { makeCountingCtx, makeCanvasStub, makeTallyingCanvasStub, makeTransformRecordingTile } from '@/tests/support/canvas';
@@ -637,13 +636,14 @@ describe('候选 2 测量：单次交互成本（issue 70）', () => {
     expect(total / MOVES).toBeLessThan(3.5);
   });
 
-  /** 播放 HUD：playheadBeat（getBpmEvents O(n)）+ passedNoteCount（countNotesUpToBeat O(n)）每个 tick 各扫全谱 */
+  /** 播放 HUD：passedNoteCount（countNotesUpToPos O(n·log BPM段)，BPM 段为小常数；issue 269 时间域）每个 tick 扫全谱 */
   it('量：播放 HUD 每个 tick 的全谱扫描 ×100 总耗时', () => {
     const notes = makeDenseNotes(5000, chartEndBeat);
+    const g = new ChartGeometry(bpm120, { endBeat: chartEndBeat }, SURFACE);
+    const positionOfBeat = (beat: number) => g.timeline.positionOfBeat(beat);
     const t0 = performance.now();
     for (let i = 0; i < MOVES; i++) {
-      const beat = secondsToBeat(getBpmEvents(notes), i * 0.1);
-      countNotesUpToBeat(notes, beat);
+      countNotesUpToPos(notes, i * 0.1 * g.virtualPxPerSecond, BEAT_DISPLAY, positionOfBeat);
     }
     const total = performance.now() - t0;
     console.log(`[候选2] 播放 HUD tick ×${MOVES}：总 ${total.toFixed(1)}ms，单 tick ${(total / MOVES).toFixed(3)}ms`);

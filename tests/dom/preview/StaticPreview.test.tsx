@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import type { ChartNote } from '@/src/chart/types';
-import { countNotesUpToBeat } from '@/src/chart/editing/NoteEditing';
+import { countNotesUpToPos } from '@/src/chart/editing/NoteEditing';
 import { formatInMinuteTime } from '@/src/chart/geometry/TimeFormat';
 import StaticPreviewView, { type StaticPreviewViewProps } from '@/src/preview/static/StaticPreviewView';
 import type { PanelPainter, PanelPainterParams } from '@/src/preview/static/panelPainter';
@@ -439,8 +439,15 @@ describe('chart-preview 03 · 面板内指针 → 布局轴（与画布同一口
       const texts = calls.filter(([name]: RecordedCall) => name === 'fillText').map(([, args]) => args[0]);
       const layout = expectedLayout();
       const virtualY = panelScrollY(layout, k) + cy / layout.es;
-      const expectedTime = formatInMinuteTime(layout.geometry.virtualYToSeconds(virtualY, layout.es));
-      const expectedCount = `♪ ${countNotesUpToBeat(NOTES, layout.geometry.virtualYToBeat(virtualY, layout.es))}`;
+      const seconds = layout.geometry.virtualYToSeconds(virtualY, layout.es);
+      const expectedTime = formatInMinuteTime(seconds);
+      // issue 269：与渲染同一时间源（秒 × 像素密度 = 布局坐标），不再经「y → 最大 beat 解」
+      const expectedCount = `♪ ${countNotesUpToPos(
+        NOTES,
+        seconds * layout.geometry.virtualPxPerSecond,
+        BEAT_DISPLAY,
+        (beat) => layout.geometry.timeline.positionOfBeat(beat),
+      )}`;
 
       expect(texts).toContain(expectedTime);
       expect(texts).toContain(expectedCount);

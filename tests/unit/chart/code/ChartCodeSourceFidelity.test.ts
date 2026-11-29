@@ -6,7 +6,7 @@ import {
     parseCodeText,
 } from '@/src/chart/editing/ChartConverter';
 import type { ChartNote, LongNote, SingleNote, SlideNote, SystemNote } from '@/src/chart/types';
-import { countChartNotes, countNotesUpToBeat, mirrorNote } from '@/src/chart/editing/NoteEditing';
+import { countChartNotes, countNotesUpToPos, mirrorNote } from '@/src/chart/editing/NoteEditing';
 import { buildKeyEvents, getBpmEvents } from '@/src/audio/AudioTiming';
 import { chartCodeExportText } from '@/src/chart/editing/ChartConverter';
 import { directionalLanes } from '@/src/chart/geometry/ChartGeometry';
@@ -141,7 +141,8 @@ describe('issue 153 · combo / 键音 / 导出原文', () => {
             { type: 'Single', beat: 1, lane: 2 },
         ];
         expect(countChartNotes(notes)).toBe(2);
-        expect(countNotesUpToBeat(notes, 0)).toBe(1);
+        // issue 269：时间域计数（120bpm 线性映射 pos = 拍 × 0.5s × 100px/s）；t=0 时 beat−1 已过线
+        expect(countNotesUpToPos(notes, 0, 4, (beat) => beat * 50)).toBe(1);
         const ev = buildKeyEvents(notes, 4, getBpmEvents(notes));
         expect(ev.every(e => e.time >= 0)).toBe(true);
         expect(ev).toHaveLength(1);

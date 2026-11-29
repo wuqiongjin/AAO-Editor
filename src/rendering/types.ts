@@ -195,7 +195,7 @@ export interface RenderDisplayOptions {
   timeMarks?: number;
   /**
    * Combo 标记（chart-preview 08，照 Bestdori `chartCombo`）：每 50 combo 在**轨道右侧沟槽**
-   * 写一个数字（50 / 100 / …，落点 = 第 N 个可击打结点）。计数口径与 `countNotesUpToBeat` 同源
+   * 写一个数字（50 / 100 / …，落点 = 第 N 个可击打结点）。枚举与 `countNotesUpToPos` 同源
    * （滑条逐结点、BPM/System 不计）。缺省 = 不画。
    */
   comboMarks?: boolean;

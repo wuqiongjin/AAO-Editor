@@ -7,7 +7,7 @@ import { ChartGeometry, LANES, LANE_WIDTH, TRACK_CHROME_TOTAL, type GeometryView
 import type { BpmBeatRange } from '../chart/geometry/BpmTimeline';
 import { isPastChartEnd, trueBeat } from '../chart/editing/ChartEndBounds';
 import { indexOfTrailingNegativeBpm } from '../chart/editing/BpmTail';
-import { shiftGroupToAnchor, mirrorNote, countNotesUpToBeat, comboNodePreciseBeats } from '../chart/editing/NoteEditing';
+import { shiftGroupToAnchor, mirrorNote, countNotesUpToPos, comboNodePreciseBeats } from '../chart/editing/NoteEditing';
 import { perf } from '../chart/perf';
 import { formatInMinuteTime, formatTimeCompact } from '../chart/geometry/TimeFormat';
 import { makeCoords, type Coords } from './coords';
@@ -1696,7 +1696,7 @@ export const COMBO_MARK_INTERVAL = 50;
 /**
  * 沟槽 Combo 刻度（chart-preview 08「Combo 标记」，照 Bestdori `chartCombo`）：
  * 每 `COMBO_MARK_INTERVAL` 个 combo 在**轨道右侧沟槽**写一个数字（50 / 100 / …）。
- * - 落点 = 第 N 个**可击打结点**的位置（`comboNodePreciseBeats`，与 `countNotesUpToBeat` 同一枚举：
+ * - 落点 = 第 N 个**可击打结点**的位置（`comboNodePreciseBeats`，与 `countNotesUpToPos` 同一枚举：
  *   单键/方向键各 1、滑条逐结点、BPM/System 不计）；
  * - 横向越出画布右缘时左移（`clampGutterLabelRightX`），纵向居中并钳进画布（照 Bestdori 的钳制）；
  * - 由 renderChart 编排在沟槽层（与 Time 标记同带、分居两侧）。
@@ -1828,8 +1828,8 @@ function clampHoverInfoX(anchorX: number, textWidth: number, surfaceW: number, a
 
 /**
  * 实时显示线两侧沟槽信息（issue 54）：左 = 分内时间 `SS.ss`（00.00–59.99 循环），
- * 右 = 已过音符数 `♪ N`（与判定线计数同口径 countNotesUpToBeat：含恰好在线上的音符、
- * 滑条算 1 条、BPM/System 不计）。由 renderChart 编排在常显装饰文字（BPM 数值/END）
+ * 右 = 已过音符数 `♪ N`（与判定线计数同口径 countNotesUpToPos：**时间域**，含恰好在线上的音符、
+ * 滑条按非 hidden 结点逐点计、BPM/System 不计）。由 renderChart 编排在常显装饰文字（BPM 数值/END）
  * **之上**——临时浮动信息优先于常显装饰。
  */
 export function renderHoverInfo(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
@@ -1840,10 +1840,15 @@ export function renderHoverInfo(ctx: CanvasRenderingContext2D, c: Coords, rc: Re
   const effectiveLabelScale = userLabelScale * es;
   const virtualY = c.canvasToVirtual(rc.hoverPos.cx, rc.hoverPos.cy).y;
   // issue 104 修法 3：秒读数走布局轴**直读**（倒流区里「y → 拍」多值，经 beat 往返会取到错层的拍，
-  // 读数在折返带上会跳）。已过音符数仍按拍口径（最大 beat 解所在层），与播放 HUD 的
-  // countNotesUpToBeat 同源——这是拍域定义，本票不改。
+  // 读数在折返带上会跳）。issue 269：已过音符数同样改走**时间域**——pos 与左侧时间读数同一来源
+  // （秒 × virtualPxPerSecond = 布局坐标），不再按「最大 beat 解」判过线。
   const seconds = c.virtualYToSeconds(virtualY);
-  const count = countNotesUpToBeat(rc.notes, c.virtualYToBeat(virtualY));
+  const count = countNotesUpToPos(
+    rc.notes,
+    seconds * rc.geometry.virtualPxPerSecond,
+    rc.beatDisplay,
+    (beat) => rc.geometry.timeline.positionOfBeat(beat),
+  );
   const font = HOVER_INFO_FONT(effectiveLabelScale);
   const fontPx = HOVER_INFO_FONT_PX * effectiveLabelScale;
   const timeText = formatInMinuteTime(seconds, rc.display?.timePrecision);

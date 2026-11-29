@@ -26,7 +26,7 @@ import { PLAYBACK_MARKER_LAYOUT, PLAYBACK_MARKER_CLIP_PATH } from '../../../rend
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '../../../rendering/skin/noteSkin';
 import { GUTTER_LABEL_FONT_PX, measureGutterLabelWidth, layoutBpmGutter, bpmCoincidentKey, bpmExpandedNumeralsOnCanvas, bpmInlineInputBox } from '../../../rendering/gutterLabels';
 import { useBackgroundSkin } from '../../../rendering/skin/useBackgroundSkin';
-import { countChartNotes, countNotesUpToBeat } from '../../editing/NoteEditing';
+import { countChartNotes, countNotesUpToPos } from '../../editing/NoteEditing';
 import { buildPatternPastePayload } from '../../../patterns/paste';
 import { parseBpmInput } from '../../editing/BpmInput';
 import { t } from '../../../i18n';
@@ -41,18 +41,23 @@ import { ctrlWheelZoomFactor, wheelDeltaPx, wheelScrollBoost } from './wheelScro
 const CanvasPlayheadHud = memo(function CanvasPlayheadHud({
     geometry,
     notes,
+    beatDisplay,
 }: {
     geometry: ChartGeometry;
     notes: ChartNote[];
+    beatDisplay: number;
 }) {
     const { currentSeconds } = usePlayback();
-    const playheadBeat = useMemo(
-        () => geometry.beatOfSeconds(currentSeconds),
-        [geometry, currentSeconds],
-    );
+    // issue 269：计数走**时间域**（播放秒 × 像素密度 = 布局坐标），不再经「秒 → 最大 beat 解」；
+    // 倒流区里 beat → 时间非单调，按拍阈值会提前计入 / 经过不动。
     const passedNoteCount = useMemo(
-        () => countNotesUpToBeat(notes, playheadBeat),
-        [notes, playheadBeat],
+        () => countNotesUpToPos(
+            notes,
+            currentSeconds * geometry.virtualPxPerSecond,
+            beatDisplay,
+            (beat) => geometry.timeline.positionOfBeat(beat),
+        ),
+        [notes, currentSeconds, geometry, beatDisplay],
     );
     const totalNoteCount = useMemo(() => countChartNotes(notes), [notes]);
     const playheadBpm = geometry.bpmAtSeconds(currentSeconds);
@@ -1352,7 +1357,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
 
                 {/* 画布实时信息叠加层（issue 22 / issue 188）：常显，不拦截指针。
                     issue 179：左下 = 判定线处 BPM（时间与播放条时间码重复，已删），右下 = 已过 / 总数 */}
-                <CanvasPlayheadHud geometry={geometry} notes={notes} />
+                <CanvasPlayheadHud geometry={geometry} notes={notes} beatDisplay={beatDisplay} />
             </div>
         </div>
     );
