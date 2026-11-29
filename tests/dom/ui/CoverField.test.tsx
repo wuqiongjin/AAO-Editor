@@ -9,8 +9,9 @@
 import '@testing-library/jest-dom/vitest';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import CoverField, { type CoverValue } from '@/src/ui/CoverField';
+import ToastHost, { dismissToast } from '@/src/ui/Toast';
 
 /** jsdom 不实现 objectURL：发可辨认的假 URL，并记下建过/回收过几个。 */
 let created: string[];
@@ -149,5 +150,63 @@ describe('chart-projects 12 · CoverField 自绘封面上传区', () => {
 
     expect(changes[changes.length - 1]).toBeInstanceOf(File);
     expect(screen.getByRole('img', { name: '封面' })).toHaveAttribute('src', 'blob:probe/1');
+  });
+});
+
+describe('票 67 · CoverField 只读态（封面锁定）', () => {
+  const LOCK_TOAST = '工程内存在已上传或待确认的谱面，封面不可更换。';
+
+  beforeEach(() => {
+    act(() => dismissToast());
+  });
+  afterEach(() => {
+    act(() => dismissToast());
+  });
+
+  function ReadOnlyHarness({
+    existingUrl = null, lockedToast,
+  }: { existingUrl?: string | null; lockedToast?: string }) {
+    return (
+      <>
+        <CoverField
+          label="封面"
+          value={null}
+          previewUrl={existingUrl}
+          onChange={() => {}}
+          readOnly
+          lockedToast={lockedToast}
+        />
+        <ToastHost />
+      </>
+    );
+  }
+
+  it('有封面：只展示缩略图，没有更换 / 清除', () => {
+    render(<ReadOnlyHarness existingUrl="blob:existing/1" />);
+
+    expect(screen.getByRole('img', { name: '封面' })).toHaveAttribute('src', 'blob:existing/1');
+    expect(screen.queryByRole('button', { name: '更换' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '清除' })).toBeNull();
+  });
+
+  it('无封面：没有添加封面，只留「使用曲库封面」空态', () => {
+    render(<ReadOnlyHarness />);
+
+    expect(screen.queryByRole('button', { name: /添加封面/ })).toBeNull();
+    expect(screen.getByText('使用曲库封面')).toBeInTheDocument();
+  });
+
+  it('锁定态点封面：弹 toast 说明，而不是常驻提示行', () => {
+    render(<ReadOnlyHarness existingUrl="blob:existing/1" lockedToast={LOCK_TOAST} />);
+    expect(screen.queryByText(LOCK_TOAST)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: LOCK_TOAST }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent(LOCK_TOAST);
+  });
+
+  it('没传 lockedToast 时只读卡不可点', () => {
+    render(<ReadOnlyHarness existingUrl="blob:existing/1" />);
+    expect(screen.queryByRole('button', { name: LOCK_TOAST })).toBeNull();
   });
 });

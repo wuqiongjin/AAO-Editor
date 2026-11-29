@@ -825,6 +825,21 @@
 .cover-card:focus-within .cover-card__tools {
   opacity: 1;
 }
+/* 只读原因的点击层（票 67）：透明覆盖整张卡，点一下弹 toast；键盘聚焦也能触发。
+   取代了原先封面下方那行常驻说明——那行会把 200px 封面压扁，两个弹窗都难看。 */
+.cover-card__locked {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: help;
+}
+.cover-card__locked:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .cover-card__btn {
   display: inline-flex;
   align-items: center;

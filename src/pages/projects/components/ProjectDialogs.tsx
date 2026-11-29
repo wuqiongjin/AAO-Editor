@@ -5,12 +5,14 @@
 // 实做在 CommunityPostPanel + communityImport —— 两支共用同一颗 lg 窗（票 13 #5/#6）。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CircleHelp, Copy, Disc3, FolderPlus, Music4, Tag, Users } from 'lucide-react';
-import type { ChartDifficulty, ProjectSummary } from '../../../project/ChartProject';
+import type { ChartDifficulty, ProjectSummary, SongSource } from '../../../project/ChartProject';
 import { type updateProjectInfo } from '../../../project/projectCatalog';
+import { isProjectAudioLocked } from '../../../project/workspaceProject';
 import DifficultyLevelField from '../../../project/ui/DifficultyLevelField';
 import { displayProjectName, untitledProjectLabel, useProjectCoverUrl } from '../../../project/ui/projectUi';
 import ActionBtn from '../../../ui/ActionBtn';
 import AudioBar from '../../../ui/AudioBar';
+import ConfirmDialog from '../../../ui/ConfirmDialog';
 import CoverField, { type CoverValue } from '../../../ui/CoverField';
 import Dialog from '../../../ui/Dialog';
 import { showToast } from '../../../ui/Toast';
@@ -46,6 +48,9 @@ export type OfficialImportReply =
 
 /** 社区导入的回执（形状同官方；社区导入没有「谱面降级」，警告只有封面缺失一种） */
 export type CommunityImportReply = OfficialImportReply;
+
+/** 票 67：在编辑弹窗内确认「转自定义」后使用的派生来源（不写入 project，保存时才落盘） */
+const CUSTOM_SOURCE: SongSource = { type: 'custom' };
 
 export function NewProjectDialog({
   initialSource, projects, onClose, onCreate, onCopy, onImportOfficial, onImportCommunity, transport, importSources = false,
@@ -255,6 +260,10 @@ export function EditInfoDialog({ project, onClose, onSave, onOpenAudio }: {
   const [cover, setCover] = useState<CoverValue>(null);
   // 只管既有封面的 URL：新选的 File 由 CoverField 自己开，同一张图不建两次 objectURL。
   const existingPreview = useProjectCoverUrl(project);
+  // 票 67：bandori 工程的封面由曲库固定，添加 / 更换 / 清除前须确认「转自定义」。
+  // converted 只是弹窗内的派生态，点「保存」才随 patch.source 落盘。
+  const [converted, setConverted] = useState(false);
+  const [pendingCover, setPendingCover] = useState<CoverValue>(null);
 
   const [showSourceHelp, setShowSourceHelp] = useState(false);
   const showSourceHelpRef = useRef(showSourceHelp);
@@ -280,13 +289,42 @@ export function EditInfoDialog({ project, onClose, onSave, onOpenAudio }: {
       setShowSourceHelp(false);
       return;
     }
+    // 两层都听 window 捕获的 Esc：转换确认开着时让路，只关最上面那层（票 67）
+    if (pendingCover != null) {
+      setPendingCover(null);
+      return;
+    }
     onClose();
   };
 
-  const isBandori = project.source.type === 'bandori';
+  // 来源读派生值，不要快照 project.source：后台 realign / 音频异常修复可能在本弹窗打开期间
+  // 把 source 改成 custom，快照会在保存时把它覆盖回去。
+  // 封面与音频同闸：isProjectAudioLocked 现在同时作为封面锁定闸门（票 67）。
+  const locked = isProjectAudioLocked(project);
+  const source = converted ? CUSTOM_SOURCE : project.source;
+  const isBandori = source.type === 'bandori';
+  const coverEditable = !locked;
   const sourceHint = isBandori
     ? t('projects.sourceBandoriHint')
     : t('projects.sourceCustomHint');
+
+  /** 封面变更拦截（票 67）：bandori 未锁时先确认转自定义，确认前不落到封面状态。 */
+  const handleCoverChange = (next: CoverValue) => {
+    if (next == null || locked) return;
+    if (isBandori) {
+      setPendingCover(next);
+      return;
+    }
+    setCover(next);
+  };
+  const confirmCoverConvert = () => {
+    if (pendingCover == null) return;
+    setConverted(true);
+    setCover(pendingCover);
+    setPendingCover(null);
+  };
+  // 与上面的 source 一样读派生值：确认弹窗里的官方曲 id 不回头读 project.source（票 67）
+  const coverConvertId = source.type === 'bandori' ? source.id : '';
 
   const buildPatch = () => ({
     name,
@@ -294,7 +332,7 @@ export function EditInfoDialog({ project, onClose, onSave, onOpenAudio }: {
     lyricist,
     composer,
     arranger,
-    source: project.source,
+    source,
     coverName: cover instanceof File ? cover.name : undefined,
     coverBlob: cover instanceof File ? cover : undefined,
     clearCover: cover === 'clear',
@@ -306,108 +344,125 @@ export function EditInfoDialog({ project, onClose, onSave, onOpenAudio }: {
   };
 
   return (
-    <Dialog
-      size="xl"
-      title={t('projects.editTitle')}
-      onClose={handleDialogClose}
-      footer={(
-        <>
-          <ActionBtn onClick={onClose}>{t('projects.cancel')}</ActionBtn>
-          <ActionBtn
-            variant="primary"
-            onClick={() => onSave(buildPatch())}
-          >
-            {t('projects.save')}
-          </ActionBtn>
-        </>
-      )}
-    >
-      {/* 上半区：封面放大成 200px 方块，右栏只放工程名 + 曲目署名，两边高度基本齐平。
-          下半区的音频 / 曲目归属改为整行铺满，不再挤在右栏底部（票 79 二次 UI 回修）。 */}
-      <div className="dialog-edit-main">
-        <div className="dialog-edit-grid">
-          <CoverField
-            label={t('projects.cover')}
-            value={cover}
-            previewUrl={existingPreview}
-            onChange={setCover}
-          />
-          <div className="dialog-edit-fields">
-            <label className="dialog-field">
-              <span>{t('projects.name')}</span>
-              <input value={name} placeholder={untitledProjectLabel()} onChange={(e) => setName(e.target.value)} />
-            </label>
-
-            {/* 曲目署名（票 79 / ADR-0024 §2）：四项同属工程级，收进一张紧凑分组卡、2×2 排布，
-                别再把四个输入框竖着堆成一条长龙；空着即不画，不需要「可稍后填写」占位提示。 */}
-            <section className="dialog-credits-section" aria-label={t('projects.credit.group')}>
-              <div className="dialog-credits-section__title">{t('projects.credit.group')}</div>
-              <div className="dialog-credits-section__grid">
-                <label className="dialog-field">
-                  <span>{t('projects.artist')}</span>
-                  <input value={artist} placeholder={t('projects.artistMissing')} onChange={(e) => setArtist(e.target.value)} />
-                </label>
-                <label className="dialog-field">
-                  <span>{t('projects.credit.lyricist')}</span>
-                  <input value={lyricist} onChange={(e) => setLyricist(e.target.value)} />
-                </label>
-                <label className="dialog-field">
-                  <span>{t('projects.credit.composer')}</span>
-                  <input value={composer} onChange={(e) => setComposer(e.target.value)} />
-                </label>
-                <label className="dialog-field">
-                  <span>{t('projects.credit.arranger')}</span>
-                  <input value={arranger} onChange={(e) => setArranger(e.target.value)} />
-                </label>
-              </div>
-            </section>
-          </div>
-        </div>
-
-        <div className="dialog-edit-meta-row">
-          {/* 音频信息与管理跳转：与发布弹窗共用同一条 AudioBar，设置按钮内嵌在右侧 */}
-          <div className="dialog-field">
-            <span>{t('projects.audio')}</span>
-            <AudioBar
-              name={project.audioName}
-              durationText={formatDuration(project.durationSeconds)}
-              onOpenAudio={onOpenAudio ? handleJumpAudio : undefined}
+    <>
+      <Dialog
+        size="xl"
+        title={t('projects.editTitle')}
+        onClose={handleDialogClose}
+        footer={(
+          <>
+            <ActionBtn onClick={onClose}>{t('projects.cancel')}</ActionBtn>
+            <ActionBtn
+              variant="primary"
+              onClick={() => onSave(buildPatch())}
+            >
+              {t('projects.save')}
+            </ActionBtn>
+          </>
+        )}
+      >
+        {/* 上半区：封面放大成 200px 方块，右栏只放工程名 + 曲目署名，两边高度基本齐平。
+            下半区的音频 / 曲目归属改为整行铺满，不再挤在右栏底部（票 79 二次 UI 回修）。 */}
+        <div className="dialog-edit-main">
+          <div className="dialog-edit-grid">
+            <CoverField
+              label={t('projects.cover')}
+              value={cover}
+              previewUrl={existingPreview}
+              onChange={handleCoverChange}
+              readOnly={!coverEditable}
+              lockedToast={locked ? t('projects.coverLockedToast') : undefined}
             />
+            <div className="dialog-edit-fields">
+              <label className="dialog-field">
+                <span>{t('projects.name')}</span>
+                <input value={name} placeholder={untitledProjectLabel()} onChange={(e) => setName(e.target.value)} />
+              </label>
+
+              {/* 曲目署名（票 79 / ADR-0024 §2）：四项同属工程级，收进一张紧凑分组卡、2×2 排布，
+                  别再把四个输入框竖着堆成一条长龙；空着即不画，不需要「可稍后填写」占位提示。 */}
+              <section className="dialog-credits-section" aria-label={t('projects.credit.group')}>
+                <div className="dialog-credits-section__title">{t('projects.credit.group')}</div>
+                <div className="dialog-credits-section__grid">
+                  <label className="dialog-field">
+                    <span>{t('projects.artist')}</span>
+                    <input value={artist} placeholder={t('projects.artistMissing')} onChange={(e) => setArtist(e.target.value)} />
+                  </label>
+                  <label className="dialog-field">
+                    <span>{t('projects.credit.lyricist')}</span>
+                    <input value={lyricist} onChange={(e) => setLyricist(e.target.value)} />
+                  </label>
+                  <label className="dialog-field">
+                    <span>{t('projects.credit.composer')}</span>
+                    <input value={composer} onChange={(e) => setComposer(e.target.value)} />
+                  </label>
+                  <label className="dialog-field">
+                    <span>{t('projects.credit.arranger')}</span>
+                    <input value={arranger} onChange={(e) => setArranger(e.target.value)} />
+                  </label>
+                </div>
+              </section>
+            </div>
           </div>
 
-          {/* 曲目归属（chart-projects 票 30）：工程出生属性，只读胶囊徽标展示，问号气泡按需展开说明。
-              官方曲用 Disc3 唱片图标，自定义用 Tag 标签图标，与音频声波图标彻底区隔。 */}
-          <div className="dialog-field dialog-source-field">
-            <div className="dialog-field__label-row">
-              <div className="dialog-field__label-left" ref={helpRef}>
-                <span>{t('projects.source')}</span>
-                <button
-                  type="button"
-                  className="dialog-field__help-btn"
-                  title={sourceHint}
-                  aria-label={sourceHint}
-                  onClick={() => setShowSourceHelp((prev) => !prev)}
-                >
-                  <CircleHelp size={13} />
-                </button>
-                {showSourceHelp && (
-                  <div className="dialog-field__popover" role="tooltip">
-                    {sourceHint}
-                  </div>
-                )}
-              </div>
+          <div className="dialog-edit-meta-row">
+            {/* 音频信息与管理跳转：与发布弹窗共用同一条 AudioBar，设置按钮内嵌在右侧 */}
+            <div className="dialog-field">
+              <span>{t('projects.audio')}</span>
+              <AudioBar
+                name={project.audioName}
+                durationText={formatDuration(project.durationSeconds)}
+                onOpenAudio={onOpenAudio ? handleJumpAudio : undefined}
+              />
             </div>
-            <div className="dialog-source-pill">
-              {project.source.type === 'bandori' ? <Disc3 size={12} /> : <Tag size={12} />}
-              <span>
-                {project.source.type === 'bandori'
-                  ? t('projects.sourceBadgeBandori', { id: project.source.id })
-                  : t('projects.sourceBadgeCustom')}
-              </span>
+
+            {/* 曲目归属（chart-projects 票 30）：工程出生属性，只读胶囊徽标展示，问号气泡按需展开说明。
+                官方曲用 Disc3 唱片图标，自定义用 Tag 标签图标，与音频声波图标彻底区隔。 */}
+            <div className="dialog-field dialog-source-field">
+              <div className="dialog-field__label-row">
+                <div className="dialog-field__label-left" ref={helpRef}>
+                  <span>{t('projects.source')}</span>
+                  <button
+                    type="button"
+                    className="dialog-field__help-btn"
+                    title={sourceHint}
+                    aria-label={sourceHint}
+                    onClick={() => setShowSourceHelp((prev) => !prev)}
+                  >
+                    <CircleHelp size={13} />
+                  </button>
+                  {showSourceHelp && (
+                    <div className="dialog-field__popover" role="tooltip">
+                      {sourceHint}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="dialog-source-pill">
+                {source.type === 'bandori' ? <Disc3 size={12} /> : <Tag size={12} />}
+                <span>
+                  {source.type === 'bandori'
+                    ? t('projects.sourceBadgeBandori', { id: source.id })
+                    : t('projects.sourceBadgeCustom')}
+                </span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
-    </Dialog>
+      </Dialog>
+
+      {/* 换 / 清封面会转成自定义曲目（票 67）：确认在选完文件之后，确认前不动封面与来源 */}
+      {pendingCover != null && (
+        <ConfirmDialog
+          title={t('projects.coverConvertTitle')}
+          message={pendingCover === 'clear'
+            ? t('projects.coverConvertClearMessage', { id: coverConvertId })
+            : t('projects.coverConvertMessage', { id: coverConvertId })}
+          confirmLabel={t('projects.coverConvertConfirm')}
+          onConfirm={confirmCoverConvert}
+          onCancel={() => setPendingCover(null)}
+        />
+      )}
+    </>
   );
 }
