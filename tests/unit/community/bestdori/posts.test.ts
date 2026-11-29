@@ -6,7 +6,9 @@
 //   ③ `song.type` 两种分支各自产出正确的曲目来源（custom 按帖内 URL / bandori 记曲库 id）；
 //   ④ 详情的 `chart` 数组 → 谱面代码原文（交给 Apply 闸门，这里不解析）；
 //   ⑤ 帖内素材的 content-type 是 `application/octet-stream`（实测）—— 必须放行，只拦回退页。
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@/src/diagnostics/logger';
+import { ElectronCommunityTransport, type CommunityNetBridge } from '@/src/community/electronTransport';
 import {
   clearPostPageCache,
   commitPostPageCache,
@@ -32,7 +34,7 @@ import {
   postPageInflight,
 } from '@/src/community/bestdori/posts';
 import { postArtist, toPostCandidate, toPostPage, toPostDetail, type SongCandidate } from '@/src/community/bestdori/mapping';
-import { CommunityError, isCommunityError, type CommunityRequest, type StagedBinary } from '@/src/community/transport';
+import { CommunityError, isCommunityError, type CommunityRequest, type CommunityTransport, type StagedBinary } from '@/src/community/transport';
 import { assetRawUrl, assetThumbUrl } from '@/src/community/assetUrls';
 import { makeFakeCommunityTransport } from '@/tests/support/communityTransport';
 
@@ -48,7 +50,10 @@ const STAGED_OCTET: StagedBinary = { path: '/data/cache/community/ddd-octet', by
 /** 平台对不存在的资源回 200 + SPA 回退页（约 14KB text/html） */
 const FALLBACK: StagedBinary = { path: '/data/cache/community/ccc-fallback', byteLength: 14_084, contentType: 'text/html' };
 
-afterEach(clearPostPageCache);
+afterEach(() => {
+  clearPostPageCache();
+  vi.restoreAllMocks();
+});
 
 /** 列表响应的实测形状（docs/research/bestdori-api.md §2），混入三类坏条目 */
 const LIST_PAGE = {
@@ -459,6 +464,55 @@ describe('票 59 · 账号名探测（搜索框里的谱师）', () => {
 
     expect(page.posts).toEqual([]);
     expect(page.authorHit).toBeUndefined();
+    // 票 65：只有探测那一发声明「REQUEST_INVALID 是预期分支」；关键字那一路不带（同样的失败算真故障）
+    const probe = transport.requests.find((req) => JSON.parse(req.body ?? '{}').username != null);
+    const keyword = transport.requests.find((req) => JSON.parse(req.body ?? '{}').username == null);
+    expect(probe?.silentPlatformCodes).toEqual(['REQUEST_INVALID']);
+    expect(keyword?.silentPlatformCodes).toBeUndefined();
+  });
+
+  it('票 65 · 探测的 REQUEST_INVALID 不落 errors 日志；主搜索的同一失败照旧记 ERROR', async () => {
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const bridge: CommunityNetBridge = {
+      async request(payload) {
+        const body = JSON.parse(payload.body ?? '{}') as { username?: string; search?: string };
+        if (body.username != null || body.search === 'BLACK SHOUT') {
+          return {
+            ok: false,
+            error: { kind: 'invalid-response', message: '账号不存在', platformCode: 'REQUEST_INVALID' },
+          };
+        }
+        return { ok: true, responseType: 'json', status: 200, data: { result: true, count: 0, posts: [] } };
+      },
+    };
+    const transport = new ElectronCommunityTransport(bridge);
+
+    const page = await fetchPostSearchPage(transport, { query: 'roaring', offset: 0 });
+    expect(page.posts).toEqual([]);
+    expect(page.authorHit).toBeUndefined();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // 主搜索（「BLACK SHOUT」不像账号名，不并发探测）同样的 REQUEST_INVALID → 出口照旧写 errors
+    errorSpy.mockClear();
+    await expect(fetchPostSearchPage(transport, { query: 'BLACK SHOUT', offset: 0 }))
+      .rejects.toMatchObject({ kind: 'invalid-response', platformCode: 'REQUEST_INVALID' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('票 65 · 主搜索收到 REQUEST_INVALID 时不带 silentPlatformCodes（算真故障）', async () => {
+    const transport = bodyTransport(() => {
+      throw new CommunityError('平台不认这条查询', {
+        kind: 'invalid-response',
+        message: 'REQUEST_INVALID',
+        platformCode: 'REQUEST_INVALID',
+      });
+    });
+
+    // 「BLACK SHOUT」不像账号名，不并发探测 → 只有主搜索这一发
+    await expect(fetchPostSearchPage(transport, { query: 'BLACK SHOUT', offset: 0 }))
+      .rejects.toMatchObject({ kind: 'invalid-response', platformCode: 'REQUEST_INVALID' });
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0].silentPlatformCodes).toBeUndefined();
   });
 
   it('带 username（谱师筛选）时不再探测、也不再按 id 直查', async () => {

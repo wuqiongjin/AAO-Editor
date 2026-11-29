@@ -1,7 +1,7 @@
 # 65 · 账号名探测的预期 REQUEST_INVALID 被记 ERROR
 
 Type: bug
-Status: open
+Status: resolved
 Blocked by: —
 
 ## 来源
@@ -41,3 +41,18 @@ Blocked by: —
 ## 锁测
 
 `tests/unit/community/bestdori/posts.test.ts`：探测收到 `REQUEST_INVALID` 时 transport 请求带 `silentPlatformCodes`（假 transport 断言）；主搜索同样的失败不带该字段。若已有「REQUEST_INVALID 静默」用例，补一条「logger.error 未被调用」的断言（可用 `vi.mock` 日志模块或注入假 logger）。
+
+## Comments
+
+### 2026-11-29 · 落地
+
+- 能力层 `src/community/bestdori/posts.ts`：`PostPageQuery` 增可选 `silentPlatformCodes`（只豁免错误日志、不改控制流）；`fetchPostPage` 原样透传给 `CommunityRequest`；`probeAuthorAccount` **只给探测那一发**传 `['REQUEST_INVALID']`。
+- 缓存边界按票面：`silentPlatformCodes` **不进** `pageKey` / `pageCache` / `pageInflight`；「探测与真实 `username` 查询共用同一在飞 promise 时，是否记日志取决于谁先发起」已写注释（可接受）。
+- 只在探测那一发声明；主搜索与发布回查不传。`MyPostsQuery`（`fetchMyPostsPage`，发布回查在用）从类型上排除该字段，避免静默扩散。
+- 不动 trail：探测失败仍经 `fetchPostPage` 写 `browse-end result:fail`。
+- 锁测（`tests/unit/community/bestdori/posts.test.ts`，+3）：
+  1. 探测请求带 `silentPlatformCodes: ['REQUEST_INVALID']`，关键字那一路不带；
+  2. 真实出口（`ElectronCommunityTransport` + 假 bridge）下探测失败 `logger.error` 未被调用，主搜索同样的 `REQUEST_INVALID` 记 1 条 ERROR；
+  3. 主搜索失败时请求不带 `silentPlatformCodes`。
+- 顺带：补测试文件里既有缺失的 `type CommunityTransport` 导入（HEAD 中 `bodyTransport` 已引用但未导入，`tsc -p tsconfig.test.json` 原本就红）；`vi.restoreAllMocks` 放进文件级 `afterEach`（同 `transport.test.ts` 先例）。
+- 验证：`npx vitest run tests/unit/community/bestdori/posts.test.ts` 55 绿；`tests/unit/community` + `ProjectNewSourceTabs.test.tsx` 共 272 绿。全量 `npm test` 本轮因 C 盘仅剩 0.38GB（ENOSPC）大面积失败（如 `CommunityNetGateway.test.ts` 的 `ftruncate`、`RendererPerf` 计时），与本改动无关。

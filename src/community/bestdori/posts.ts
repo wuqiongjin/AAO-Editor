@@ -64,6 +64,12 @@ export interface PostPageQuery {
   force?: boolean;
   /** 取消信号：立即中断网络等待与重试，不写入 pageCache（票 57） */
   signal?: AbortSignal;
+  /**
+   * 调用方预期内的平台业务码（只豁免错误日志，控制流不变，见 `CommunityRequest.silentPlatformCodes`）。
+   * **只给账号名探测那一发用**：`username` 只认精确账号名，`roaring` 这类歌名同形的查询必然
+   * `REQUEST_INVALID`，那是探测的预期分支，不该记 ERROR（票 65）。主搜索 / 发布回查不传。
+   */
+  silentPlatformCodes?: string[];
 }
 
 /** 一页帖子候选；`total` 是平台侧过滤后的总数（翻页终点判断用它），`rawCount` 是本页原始条数（offset 游标，含被丢弃的条目） */
@@ -186,11 +192,13 @@ export function clearPostIdLookupCache(): void {
 /** POST post/list 单页原语（列表 / 搜索 / 分页都走它）：会话内缓存 + inflight 去重 */
 export async function fetchPostPage(
   transport: CommunityTransport,
-  { query, offset, limit = POST_PAGE_LIMIT, username, onRetry, force = false, signal }: PostPageQuery,
+  { query, offset, limit = POST_PAGE_LIMIT, username, onRetry, force = false, signal, silentPlatformCodes }: PostPageQuery,
 ): Promise<PostPage> {
   if (signal?.aborted) throw abortedRequest();
   const at = Math.max(0, Math.trunc(offset));
   const who = (username ?? '').trim();
+  // 缓存键**不含** silentPlatformCodes（票 65）：它不是数据维度，放进去会让同一页多存一份。
+  // 副作用：探测与真实 `username` 查询共用同一在飞 promise 时，是否记日志取决于谁先发起 —— 可接受。
   const key = pageKey(query.trim(), at, who);
   if (!force) {
     const cached = pageCache.get(key);
@@ -230,6 +238,7 @@ export async function fetchPostPage(
       // **深页不落盘**：offset 随新帖插入整体漂移，跨会话拼两个时刻的快照会把页码语义搞烂。
       ...(at === 0 ? { cacheable: true, freshFirst: true } : {}),
       ...(force ? { revalidate: true } : {}),
+      ...(silentPlatformCodes ? { silentPlatformCodes } : {}),
       signal: controller.signal,
     }),
     { policy: BESTDORI_RETRY_POLICY, onRetry, signal: controller.signal },
@@ -264,7 +273,7 @@ export async function fetchPostPage(
 }
 
 /** 「我自己的作品列表」的入参：查询词恒为空（那是搜索框的事）、谱师由调用方给 */
-export type MyPostsQuery = Partial<Omit<PostPageQuery, 'query' | 'username'>>;
+export type MyPostsQuery = Partial<Omit<PostPageQuery, 'query' | 'username' | 'silentPlatformCodes'>>;
 
 /**
  * 我自己的作品列表（票 10 能力 8）：同一份 `post/list`，只是带上 `username` 让**服务端**过滤。
@@ -375,9 +384,16 @@ async function probeAuthorAccount(
   signal?: AbortSignal,
 ): Promise<PostPage | null> {
   try {
-    // 只带这三项：`onRetry` / `force` 属于关键字那一路 —— 透传下去，探测的网络抖动
-    // 会点亮面板的「重试中」，而它的结果本来就会被丢掉
-    return await fetchPostPage(transport, { query: '', offset: 0, username: query, signal });
+    // 只带这几项：`onRetry` / `force` 属于关键字那一路 —— 透传下去，探测的网络抖动
+    // 会点亮面板的「重试中」，而它的结果本来就会被丢掉。
+    // `REQUEST_INVALID` = 账号不存在 / 平台不认，是探测的预期分支：只豁免错误日志（票 65）。
+    return await fetchPostPage(transport, {
+      query: '',
+      offset: 0,
+      username: query,
+      signal,
+      silentPlatformCodes: ['REQUEST_INVALID'],
+    });
   } catch {
     return null;
   }
