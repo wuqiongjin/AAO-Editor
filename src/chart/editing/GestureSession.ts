@@ -688,6 +688,7 @@ export class GestureSession {
     const bpmInBox = w.armedTool === 'delete' ? computeBpmLinesInBox(box, boxDeps) : [];
     return boxSelectOps(
       w.armedTool as MatrixTool, w.notes, items, bpmInBox, w.curveConfig, w.beatDisplay, this.mirrorContext(w),
+      w.stretchCurveOnNodeDrag,
     );
   }
 
@@ -750,6 +751,7 @@ export class GestureSession {
         curveDraft: w.curveDraft,
         curveConfig: w.curveConfig,
         mirror: this.mirrorContext(w),
+        stretchCurveOnNodeDrag: w.stretchCurveOnNodeDrag,
       }),
     ];
   }

@@ -13,7 +13,8 @@ import {
   convertNotesToChartCode, parseCodeText,
 } from '@/src/chart/editing/ChartConverter';
 import { createHistory, currentHistory, canRedo } from '@/src/chart/editing/History';
-import type { ChartNote } from '@/src/chart/types';
+import { clickOps, boxSelectOps, execMirrorOps } from '@/src/chart/editing/ToolActionMatrix';
+import type { ChartNote, SelectionItem } from '@/src/chart/types';
 
 /** Apply 留下的源文本：带未知字段与原始排版（保真的意义就在这两样上） */
 const SOURCE = '[\n  {"beat": 0, "type": "BPM", "bpm": 120, "unknown": "留着我"}\n]';
@@ -192,5 +193,36 @@ describe('issue 267 · 整份代码原样应用 = 仅跨 beat 顺序不同', () 
     const applied = applyChartCode(state, convertChartCodeToNotes(convertNotesToChartCode([single, opaque])), 'x');
 
     expect(applied.history).toBe(state.history);
+  });
+});
+
+// issue 273：左右翻转的空操作（第 3 轨自对称）不得无条件提交 setNotes 作废 pristine。
+// 动作层（矩阵 op）负责"无变化不发 setNotes"；这里按真实派发方式（只执行 op）钉死编辑态结果。
+describe('issue 273 · 左右翻转空操作不作废谱面代码源保真', () => {
+  const sel: SelectionItem[] = [
+    { kind: 'note', noteIndex: 1 },
+    { kind: 'note', noteIndex: 2 },
+  ];
+  it('lane = 3 单键 / 第 3 轨自对称直滑条：单击 / 框选 / Ctrl+Q 均不发 setNotes，pristine 保持 true', () => {
+    const notes: ChartNote[] = [
+      { beat: 0, type: 'BPM', bpm: 120 },
+      { beat: 1, lane: 3, type: 'Single' },
+      { type: 'Slide', connections: [{ beat: 2, lane: 3 }, { beat: 3, lane: 3 }] },
+    ];
+    const source = chartCodeProjectionText(notes);
+    const opSets = [
+      clickOps({
+        tool: 'mirror', notes, hit: sel[0]!, selectedItems: sel, pos: { beat: 1, lane: 3 },
+        slideBuffer: null, lastBpm: 120, clipboard: [], chartEndBeat: 1e9, beatDisplay: 4,
+      }),
+      boxSelectOps('mirror', notes, sel, [], null, 4),
+      execMirrorOps({ notes, selectedItems: sel, beatDisplay: 4 }),
+    ];
+    for (const ops of opSets) {
+      expect(ops.some(o => o.t === 'setNotes')).toBe(false);
+      let state = applyChartCode(createChartEditingState(notes), notes, source);
+      for (const op of ops) if (op.t === 'setNotes') state = commitNotes(state, op.notes);
+      expect(state.fidelity).toEqual({ text: source, pristine: true });
+    }
   });
 });

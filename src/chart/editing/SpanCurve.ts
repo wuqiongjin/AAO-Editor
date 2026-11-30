@@ -485,6 +485,101 @@ function bumpBasis(b0: number, c: number, b1: number, b: number): number {
 }
 
 /**
+ * 可见结点下标重映射（issue 09 验收反馈 #4 / issue 273）：
+ * 重烘焙（拖端点 → `reprojectSpanParams`）只增删段内 **hidden** 点 → 可见结点的**序数**不变、
+ * 下标会变。调用方必须先把旧下标按可见序数映射到新数组，否则 `conns[16]` 直接 undefined
+ * 或检查/写回错位的 hidden 点。
+ */
+export function remapVisibleIndex(conns: ConnectionNote[], origConns: ConnectionNote[], ci: number): number {
+  if (conns[ci] && !conns[ci]!.hidden) return ci; // 未被重烘焙挪动（同数组 / 整条平移）
+  let ord = 0;
+  for (let k = 0; k < ci; k++) if (!origConns[k]!.hidden) ord++;
+  let seen = 0;
+  for (let k = 0; k < conns.length; k++) {
+    if (conns[k]!.hidden) continue;
+    if (seen === ord) return k;
+    seen++;
+  }
+  return ci; // 不应发生（可见结点不会因重烘焙消失）；兜底返回原值
+}
+
+/** 两端可见结点同动时对段内 hidden 的变换（拖拽 = 刚体平移；缺省 = 调用方已处理） */
+export type BothEndsFollow = (conns: ConnectionNote[], sp: ConnSpan) => ConnectionNote[];
+
+export interface SpanFollowOptions {
+  /** 子拍细分（subBeat 单位分母，与 `connTrueBeat` 同口径） */
+  beatDisplay: number;
+  /** issue 09 S3：跳过缓动/模板重烘焙，直接仿射拉伸既有采样点并清除受影响段参数 */
+  stretchCurveOnNodeDrag?: boolean;
+  /** 两端可见结点同动时的段参数变换（水平镜像 = `mirrorSpanParam`；缺省 = 原样保留） */
+  mapBothMovedParam?: (param: SpanParam) => SpanParam;
+  /** 两端可见结点同动时段内 hidden 的变换（拖拽 = 刚体平移；缺省 = 原样，调用方已处理） */
+  onBothEndsMoved?: BothEndsFollow;
+}
+
+/**
+ * 部分可见结点移动后的段曲线跟随（issue 273 §修法 1；`NoteDragging` 与水平镜像共用一份实现）。
+ * 按逻辑段分流：
+ * - 两端可见结点同动 → hidden 由 `onBothEndsMoved` 变换，段参数由 `mapBothMovedParam` 变换；
+ * - 仅单端动 → 参数段按新端点重烘焙保参（`reprojectSpanParams`），自由段或
+ *   `stretchCurveOnNodeDrag` 时按弦仿射重映射（`remapFreeSpanHidden`）并清该段参数；
+ * - 两端均未动 → 原样。
+ * 返回新连接点（无改动时 = 入参引用）与应写入的段参数（`undefined` = 该滑条不带参数）。
+ */
+export function followSpanCurves(
+  slide: SlideNote | LongNote,
+  connections: ConnectionNote[],
+  movedVisible: ReadonlySet<number>,
+  options: SpanFollowOptions,
+): { connections: ConnectionNote[]; spanParams?: SlideSpanParams } {
+  const bySpan = effectiveSpanParams(slide);
+  const hasParams = Object.keys(bySpan).length > 0;
+  const spans = slideSpans(connections);
+  const stretch = !!options.stretchCurveOnNodeDrag;
+  const nextBySpan: Record<number, SpanParam> = hasParams ? { ...bySpan } : {};
+  let conns = connections;
+  let needsReproject = false;
+
+  for (let ordinal = 0; ordinal < spans.length; ordinal++) {
+    const sp = spans[ordinal]!;
+    const movedStart = movedVisible.has(sp.start);
+    const movedEnd = movedVisible.has(sp.end);
+    if (movedStart && movedEnd) {
+      if (options.onBothEndsMoved) conns = options.onBothEndsMoved(conns, sp);
+      const param = nextBySpan[ordinal];
+      if (param && options.mapBothMovedParam) nextBySpan[ordinal] = options.mapBothMovedParam(param);
+      continue;
+    }
+    if (movedStart === movedEnd) continue;
+    // 单端动：参数段默认按新端点重烘焙保参；自由段 / stretchCurveOnNodeDrag 走弦仿射
+    if (stretch || !bySpan[ordinal]) {
+      conns = remapFreeSpanHidden(conns, slide.connections, sp, options.beatDisplay);
+    } else {
+      needsReproject = true;
+    }
+    if (stretch) delete nextBySpan[ordinal];
+  }
+
+  let spanParams: SlideSpanParams | undefined;
+  if (needsReproject) {
+    // 先把"两端同动段的参数镜像"写进临时快照，再统一重烘焙（ordinal 不因 hidden 增删而变）
+    const source: SlideNote | LongNote = hasParams
+      ? { ...slide, connections: conns, spanParams: { visibleCount: countVisibleNodes(conns), bySpan: nextBySpan } }
+      : { ...slide, connections: conns };
+    const projected = reprojectSpanParams(source, options.beatDisplay);
+    conns = projected.connections;
+    spanParams = projected.spanParams;
+  } else if (hasParams) {
+    spanParams = Object.keys(nextBySpan).length > 0
+      ? { visibleCount: countVisibleNodes(conns), bySpan: nextBySpan }
+      : undefined;
+  } else {
+    spanParams = slide.spanParams; // 无有效参数：原样（含陈旧参数），清不清由调用方决定
+  }
+  return { connections: conns, spanParams };
+}
+
+/**
  * 自由段端点跟随重映射（ADR-0009 §4 拖端点 = 移动意图：自由段**相对形态保持**、整体拉伸）。
  * `prevConns` = 拖拽前的连接点（提供旧端点用于求投影参数 t），`conns` = 已写新端点的连接点
  * （会被浅拷贝后改写段内 hidden 点）。段端点在两次快照中必须同下标（拖拽不增删结点，成立）。

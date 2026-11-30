@@ -2,7 +2,7 @@ import { Fragment, memo, useState, useRef, useEffect, useLayoutEffect, useCallba
 import type { BpmNote, ChartNote } from "../../types";
 import CanvasSpriteIcon from '../../../ui/CanvasSpriteIcon';
 import {
-  clickOps, execSlideOps, execBpmOps, execMirrorVerticalOps,
+  clickOps, execSlideOps, execBpmOps, execMirrorVerticalOps, execMirrorOps,
   type MatrixOp, type MatrixTool, type SlidePoint, type SnapPos,
 } from '../../editing/ToolActionMatrix';
 import { execCurveOps, type CurveDraft } from '../../editing/CurveTool';
@@ -150,6 +150,8 @@ export interface FinalVirtualCanvasHandle {
   execPaste?: () => void;
   /** issue 270：Ctrl+K —— 对当前选区执行上下翻转（时间轴镜像），含选区折叠与 < 0 保护 */
   execMirrorVertical?: () => void;
+  /** issue 273：Ctrl+Q —— 对当前选区执行左右翻转（与画布单击 / 框选同源，空操作不发 setNotes） */
+  execMirror?: () => void;
 }
 
 // 视口缩放配置
@@ -1018,6 +1020,15 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             applyOps(execMirrorVerticalOps({
                 notes, selectedItems, beatDisplay,
                 isBeforeOrigin: (beat) => geometry.isBeforeOrigin(beat),
+            }));
+        },
+        // issue 273：Ctrl+Q —— 左右翻转当前选区。与单击 / 框选共用水平镜像矩阵 op 入口；
+        // 注入 beatDisplay 与显示设置，单端 SP 段跟随与拖拽 / 幽灵预览逐点一致；空操作不发 setNotes。
+        execMirror: () => {
+            if (readOnly) { onReadonlyReject?.(); return; }
+            applyOps(execMirrorOps({
+                notes, selectedItems, beatDisplay,
+                stretchCurveOnNodeDrag: display.stretchCurveOnNodeDrag,
             }));
         },
     }));

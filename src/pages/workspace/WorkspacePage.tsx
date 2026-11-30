@@ -105,7 +105,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
 
   // issue 73：paste 已从本处移除 —— 粘贴的唯一入口是画布（工具单击 / execPaste），
   // 避免再有一条绕过矩阵、没有末端校验的粘贴通路。
-  const { notes, selectedItems, setSelectedItems, clipboard, copy, cut, deleteSelected, mirror, undo, redo, resetNotes, chartCodeFidelity } = editing;
+  const { notes, selectedItems, setSelectedItems, clipboard, copy, cut, deleteSelected, undo, redo, resetNotes, chartCodeFidelity } = editing;
   const { armedTool, setArmedTool, scale, beatDisplay, setBeatDisplay } = ui;
   const { settings, setPatternDrawer, setAudioVolume, setMirrorMode } = config;
   const drawerOpen = settings.layout.patternDrawer.open;
@@ -621,7 +621,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
       // issue 270 / ADR-0026：Q = 左右翻转模式 + 进/驻留镜像持态；K = 上下翻转模式 + 进/驻留态；
       // Ctrl+Q / Ctrl+K = 只执行、不改模式与持工具态。
       case 'switchMirror': setMirrorMode('horizontal'); setArmedTool('mirror'); break;
-      case 'execMirror': mirror(); break;
+      case 'execMirror': virtualCanvasRef.current?.execMirror?.(); break;
       case 'switchMirrorVertical': setMirrorMode('vertical'); setArmedTool('mirror'); break;
       case 'execMirrorVertical': virtualCanvasRef.current?.execMirrorVertical?.(); break;
       // issue 59 §2：B = 切「音符代码」工具态；Ctrl+B = 打开**光标处**音符的代码（不切工具）
@@ -661,7 +661,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
         seek(stepSeekSeconds(engine.getSeconds(), 1, settings.seekStepForwardSeconds, ctxDuration));
         break;
     }
-  }, [isReadOnly, triggerReadonlyPrompt, setArmedTool, clipboard.length, pasteAtCursor, copy, cut, deleteSelectedNotes, mirror, saveSelection, undo, redo, handleTogglePlay, jumpToMarker,
+  }, [isReadOnly, triggerReadonlyPrompt, setArmedTool, clipboard.length, pasteAtCursor, copy, cut, deleteSelectedNotes, saveSelection, undo, redo, handleTogglePlay, jumpToMarker,
       setPatternDrawer, drawerOpen, setBeatDisplay, beatDisplay, settings.beatSnapCycleList, settings.seekStepBackSeconds, settings.seekStepForwardSeconds, setRate, handleVolumeChange, engine, seek, ctxDuration, setMirrorMode]);
 
   // === 会话流 7：键盘快捷键分发（issue 28 Q16 / ADR-0002） ===

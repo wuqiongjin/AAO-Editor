@@ -8,7 +8,9 @@ import {
   applyPlacement, handleSlideToSlideCombination, keyTargetsFromItems,
   batchApplyKeyType, pasteChartNotes,
 } from './NoteReplacementRules';
-import { copySelection, cutSelection, deleteSelection, isSlide, mirrorSelection, remapSelection } from './SelectionEditing';
+import { copySelection, cutSelection, deleteSelection, isSlide, remapSelection } from './SelectionEditing';
+import { horizontalMirrorSelection, horizontalMirrorTargets, type HorizontalMirrorOptions } from './HorizontalMirror';
+import { sameSelectionItem, selectionCoversHit } from './SelectionPredicates';
 import { combineSelectionIntoSlide, compareAbsorbable } from './SlideCombination';
 import { projectedSlideSpans } from './SlideSegments';
 import { timeMirrorSelection, verticalMirrorTargets, type MirrorMode } from './TimeMirror';
@@ -75,31 +77,7 @@ const isSelectableNote = (n: ChartNote | undefined): boolean =>
 const samePos = (a: SlidePoint, b: SlidePoint) =>
   a.beat === b.beat && (a.subBeat || 0) === (b.subBeat || 0);
 
-/** 同一选择条目判定（同 kind/noteIndex/connIndex） */
-export const sameSelectionItem = (a: SelectionItem, b: SelectionItem): boolean =>
-  a.kind === b.kind && a.noteIndex === b.noteIndex &&
-  (a.kind === 'note' ? true : a.connIndex === (b as Exclude<SelectionItem, { kind: 'note' }>).connIndex);
-
-/**
- * issue 229 / 254：命中的滑条子件是否被选区里一条 `{kind:'note'}` 整条覆盖。
- * Ctrl+左键选整条滑条时选区是单条 `note`，光标命中却是 `slideNode`/`slideRegion`。
- */
-export const hitCoveredByWholeNote = (
-  hit: SelectionItem,
-  selectedItems: readonly SelectionItem[],
-): boolean =>
-  hit.kind !== 'note' && selectedItems.some(
-    it => it.kind === 'note' && it.noteIndex === hit.noteIndex,
-  );
-
-/** issue 88 / 254：命中 ∈ 选区，或命中子件被整条 `{kind:'note'}` 覆盖 */
-export const selectionCoversHit = (
-  hit: SelectionItem | null,
-  selectedItems: readonly SelectionItem[],
-): boolean => {
-  if (!hit) return false;
-  return selectedItems.some(it => sameSelectionItem(it, hit)) || hitCoveredByWholeNote(hit, selectedItems);
-};
+export { sameSelectionItem, hitCoveredByWholeNote, selectionCoversHit } from './SelectionPredicates';
 
 /**
  * 把选区里的整条滑条 `{kind:'note'}` 展开成可见结点 + 逻辑段
@@ -246,6 +224,8 @@ export interface ClickInput {
   curveConfig?: CurveConfig | null;
   /** issue 270：镜像模式（缺省 horizontal）；vertical 时镜像行走时间轴镜像 */
   mirror?: MirrorContext | null;
+  /** issue 273：左右翻转单端 SP 段的曲线跟随口径（与拖拽 / 幽灵预览同源） */
+  stretchCurveOnNodeDrag?: boolean;
 }
 
 /** §2 单击矩阵（工具族行 × 音符/空白列）；指针行不走此函数（指针行在画布侧 selectItemAtPoint） */
@@ -261,7 +241,12 @@ export function clickOps(input: ClickInput): MatrixOp[] {
   const clearSel: MatrixOp = { t: 'setSelection', items: [] };
   /** issue 88 / 254：命中 ∈ 选区，或子件被 Ctrl+左键的整条 `{kind:'note'}` 覆盖 */
   const hitInSelection = selectionCoversHit(hit, selectedItems);
-  const actionItems = hitInSelection ? expandWholeSlideItems(notes, selectedItems) : selectedItems;
+  // issue 273：只有键型工具真正需要把整条滑条 `{kind:'note'}` 展开成可见结点 + 逻辑段
+  //（`keyTargetsFromItems` 会跳过整条滑条）；动作族 / 镜像保留整条身份，防首尾悬空 hidden 漏翻、
+  // 选区被拆碎，以及 issue 254 的键型路径回退。
+  const actionItems = hitInSelection && isKeyTool(tool)
+    ? expandWholeSlideItems(notes, selectedItems)
+    : selectedItems;
   // issue 56 Q14=A：点击**已有** BPM 线 = 无效果（BPM 的通路 = 完整框选 / 右键删除 / 沟槽数字就地编辑）。
   // 例外（issue 59 定案）：**删除** = 删除该线；**音符代码** = 打开该 BPM 的代码（走下方 noteCode 行，同结果）。
   // 作用域只到**非放置类**工具：键型 / Slide / 粘贴是栅格位放置，BPM 线不拦放置
@@ -357,8 +342,19 @@ export function clickOps(input: ClickInput): MatrixOp[] {
       if (!targets) return [clearSel];
       return boxSelectOps(tool, notes, targets, [], null, beatDisplay, mirror);
     }
-    if (hitInSelection) return boxSelectOps(tool, notes, actionItems, [], null, beatDisplay, mirror);
-    return actionOnTargetsOps(tool, notes, [hit]);
+    // issue 273：左右镜像的点击目标与悬停预览同源 —— 命中 ∈ 选区 → 整片，
+    // 且保留 `{kind:'note'}` 不展开（首尾悬空 hidden 同步翻转）。
+    if (tool === 'mirror') {
+      const targets = horizontalMirrorTargets(notes, hit, selectedItems);
+      if (!targets) return [clearSel];
+      return boxSelectOps(tool, notes, targets, [], null, beatDisplay, mirror, input.stretchCurveOnNodeDrag);
+    }
+    if (hitInSelection) {
+      return boxSelectOps(tool, notes, actionItems, [], null, beatDisplay, mirror, input.stretchCurveOnNodeDrag);
+    }
+    return actionOnTargetsOps(tool, notes, [hit], {
+      beatDisplay, stretchCurveOnNodeDrag: input.stretchCurveOnNodeDrag,
+    });
   }
   return [];
 }
@@ -377,6 +373,8 @@ export function boxSelectOps(
   curveConfig?: CurveConfig | null,
   beatDisplay?: number,
   mirror?: MirrorContext | null,
+  /** issue 273：左右翻转单端 SP 段跟随口径（与拖拽 / 幽灵预览同源） */
+  stretchCurveOnNodeDrag?: boolean,
 ): MatrixOp[] {
   if (isKeyTool(tool)) {
     // 框内音符逐个应用 ADR-0001 替换规则；可替换换型、不可替换跳过；原则4：批量后选区保留
@@ -416,7 +414,8 @@ export function boxSelectOps(
       // issue 270：上下翻转 = 时间轴镜像；空操作 / < 0 拒绝不发 setNotes（防作废 pristine）
       return verticalMirrorOps(notes, items, beatDisplay ?? 4, mirror.isBeforeOrigin);
     }
-    return [{ t: 'setSelection', items }, { t: 'setNotes', notes: mirrorSelection(notes, items) }];
+    // issue 273：空操作（含第 3 轨自对称）只回写选区，不发 setNotes（防作废 pristine）
+    return horizontalMirrorOps(notes, items, { beatDisplay: beatDisplay ?? 4, stretchCurveOnNodeDrag });
   }
   if (tool === 'copy' || tool === 'cut') return actionOnTargetsOps(tool, notes, items);
   return [];
@@ -448,7 +447,13 @@ export function resolveActionTargets(
 }
 
 /** 动作族作用于一组目标条目（删除 / 剪切 → 清选区；镜像 / 复制 → 选区 = 本次产物） */
-export function actionOnTargetsOps(tool: MatrixActionTool, notes: ChartNote[], targets: SelectionItem[]): MatrixOp[] {
+export function actionOnTargetsOps(
+  tool: MatrixActionTool,
+  notes: ChartNote[],
+  targets: SelectionItem[],
+  /** issue 273：左右镜像的段曲线跟随口径（其它动作族不使用） */
+  mirrorOptions?: Partial<HorizontalMirrorOptions>,
+): MatrixOp[] {
   if (targets.length === 0) return [];
   if (tool === 'delete') return [{ t: 'setNotes', notes: deleteSelection(notes, targets) }, { t: 'setSelection', items: [] }];
   if (tool === 'copy') {
@@ -462,7 +467,41 @@ export function actionOnTargetsOps(tool: MatrixActionTool, notes: ChartNote[], t
       { t: 'setSelection', items: [] },
     ];
   }
-  return [{ t: 'setSelection', items: targets }, { t: 'setNotes', notes: mirrorSelection(notes, targets) }];
+  return horizontalMirrorOps(notes, targets, {
+    beatDisplay: mirrorOptions?.beatDisplay ?? 4,
+    stretchCurveOnNodeDrag: mirrorOptions?.stretchCurveOnNodeDrag,
+  });
+}
+
+/** 左右翻转的 op 拼装（单击 / 框选 / Ctrl+Q 共用）：空操作不产出 setNotes（保住 pristine） */
+function horizontalMirrorOps(
+  notes: ChartNote[],
+  items: SelectionItem[],
+  options: HorizontalMirrorOptions,
+): MatrixOp[] {
+  const r = horizontalMirrorSelection(notes, items, options);
+  const ops: MatrixOp[] = [{ t: 'setSelection', items: r.selection }];
+  if (r.changed) ops.push({ t: 'setNotes', notes: r.notes });
+  return ops;
+}
+
+/**
+ * issue 273 §修法 3：`Ctrl+Q`（`execMirror`）——对当前选区执行左右翻转。
+ * 对齐 `execMirrorVerticalOps`（`Ctrl+K`）：经画布注入 `beatDisplay` 与
+ * `settings.display.stretchCurveOnNodeDrag`，与单击 / 框选走同一矩阵 op 入口；
+ * 空操作只回写选区（不产出 setNotes，不作废 `chartCodeFidelity.pristine`）。
+ */
+export function execMirrorOps(input: {
+  notes: ChartNote[];
+  selectedItems: SelectionItem[];
+  beatDisplay: number;
+  stretchCurveOnNodeDrag?: boolean;
+}): MatrixOp[] {
+  if (input.selectedItems.length === 0) return [];
+  return horizontalMirrorOps(input.notes, input.selectedItems, {
+    beatDisplay: input.beatDisplay,
+    stretchCurveOnNodeDrag: input.stretchCurveOnNodeDrag,
+  });
 }
 
 export function actionOnItemOps(tool: 'delete' | 'mirror', notes: ChartNote[], hit: SelectionItem): MatrixOp[] {

@@ -2,7 +2,8 @@
 // 以及编辑操作（复制/剪切/粘贴/删除/镜像/编辑工具态）。放置走 ToolActionMatrix.clickOps。
 import { createContext, useContext, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChartNote, ChartPosition, SelectionItem } from '../../chart/types';
-import { deleteSelection, copySelection, cutSelection, mirrorSelection } from '../../chart/editing/SelectionEditing';
+import { deleteSelection, copySelection, cutSelection } from '../../chart/editing/SelectionEditing';
+import { horizontalMirrorSelection } from '../../chart/editing/HorizontalMirror';
 import { currentHistory } from '../../chart/editing/History';
 import {
   createChartEditingState, commitNotes, undoNotes, redoNotes,
@@ -157,13 +158,16 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     }
   }, [notes, selectedItems, handleNotesChange]);
 
+  // issue 273：基础签名兜底（Ctrl+Q 已改走画布句柄，带上 beatDisplay 与 stretchCurveOnNodeDrag）；
+  // 空操作（第 3 轨自对称等）不提交 setNotes，保住 chartCodeFidelity.pristine。
   const mirror = useCallback(() => {
     if (selectedItems.length === 0) return;
     if (readonlyGateRef.current?.isReadOnly()) {
       readonlyGateRef.current.onReject();
       return;
     }
-    handleNotesChange(mirrorSelection(notes, selectedItems));
+    const r = horizontalMirrorSelection(notes, selectedItems, { beatDisplay: 4 });
+    if (r.changed) handleNotesChange(r.notes);
   }, [notes, selectedItems, handleNotesChange]);
 
   const value = useMemo<EditingContextValue>(() => ({

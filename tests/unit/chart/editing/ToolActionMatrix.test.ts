@@ -5,7 +5,7 @@ import { DEFAULT_CURVE_CONFIG } from '@/src/chart/editing/CurveTool';
 import type { ChartNote, SelectionItem, SlideNote } from '@/src/chart/types';
 import {
   pointerClickSelection, clickOps, boxSelectOps, execSlideOps, execBpmOps, actionOnItemOps,
-  actionOnTargetsOps, resolveActionTargets,
+  actionOnTargetsOps, resolveActionTargets, execMirrorOps,
   type ClickInput, type SnapPos, type SlidePoint, type MatrixTool,
 } from '@/src/chart/editing/ToolActionMatrix';
 
@@ -485,12 +485,25 @@ describe('issue 254 Ctrl+左键整条选中后再点端点 → 整片执行', ()
   const ctrlSel = noteSel(0);
   const posStart = sp(2, 1);
 
-  it.each(['skill', 'flick', 'delete', 'mirror', 'copy', 'cut'] as MatrixTool[])(
+  it.each(['skill', 'flick', 'delete', 'cut'] as MatrixTool[])(
     '%s：框选整条后再点端点 ≡ Ctrl+左键后再点同一端点',
     (tool) => {
       const viaBox = clickOps(input({ tool, notes, hit: hitStart, selectedItems: boxSel, pos: posStart }));
       const viaCtrl = clickOps(input({ tool, notes, hit: hitStart, selectedItems: ctrlSel, pos: posStart }));
       expect(viaCtrl, `${tool}：Ctrl+左键路径必须与框选同源`).toEqual(viaBox);
+      expect(viaCtrl.length, `${tool}：应真的产出 op`).toBeGreaterThan(0);
+    },
+  );
+
+  it.each(['mirror', 'copy'] as MatrixTool[])(
+    '%s：产物与框选同源，但 {kind:note} 选区身份保留不展开（issue 273）',
+    (tool) => {
+      const viaBox = clickOps(input({ tool, notes, hit: hitStart, selectedItems: boxSel, pos: posStart }));
+      const viaCtrl = clickOps(input({ tool, notes, hit: hitStart, selectedItems: ctrlSel, pos: posStart }));
+      // 除 setSelection 外的产物（setNotes / setClipboard）必须逐字段同源
+      expect(viaCtrl.filter(o => o.t !== 'setSelection'))
+        .toEqual(viaBox.filter(o => o.t !== 'setSelection'));
+      expect(viaCtrl.find(o => o.t === 'setSelection')).toEqual({ t: 'setSelection', items: ctrlSel });
       expect(viaCtrl.length, `${tool}：应真的产出 op`).toBeGreaterThan(0);
     },
   );
@@ -590,9 +603,83 @@ describe('issue 254 Ctrl+左键整条选中后再点端点 → 整片执行', ()
     const hit: SelectionItem = { kind: 'slideNode', noteIndex: 0, connIndex: 0 };
     const viaBox = clickOps(input({ tool: 'mirror', notes: curved, hit, selectedItems: boxSelHidden, pos: posStart }));
     const viaCtrl = clickOps(input({ tool: 'mirror', notes: curved, hit, selectedItems: noteSel(0), pos: posStart }));
-    expect(viaCtrl).toEqual(viaBox);
+    // issue 273：{kind:'note'} 整条选区不展开（保留选区身份），但翻转产物与框选整条同源
+    expect(viaCtrl.filter(o => o.t !== 'setSelection'))
+      .toEqual(viaBox.filter(o => o.t !== 'setSelection'));
+    expect(viaCtrl.find(o => o.t === 'setSelection')).toEqual({ t: 'setSelection', items: noteSel(0) });
     const out = (viaCtrl[1] as { notes: ChartNote[] }).notes[0] as SlideNote;
     expect(out.connections.map(c => c.lane)).toEqual([5, 6, 2]);
+  });
+});
+
+// ══════════════════ issue 273：左右翻转边界（整条选区保真 / 单端 SP 跟随 / 空操作守卫）══════════════════
+describe('issue 273 · 左右翻转边界', () => {
+  const hitStart: SelectionItem = { kind: 'slideNode', noteIndex: 0, connIndex: 0 };
+
+  it('{kind:note} 整条含首尾悬空 hidden：单击翻转全部连接点，选区保持 {kind:note}', () => {
+    const hanging: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 0, lane: 2, subBeat: 0, hidden: true }, // 首部悬空 hidden（显示投影掐掉）
+        { beat: 1, lane: 1, subBeat: 0 },
+        { beat: 2, lane: 4, subBeat: 0 },
+        { beat: 3, lane: 2, subBeat: 0, hidden: true }, // 尾部悬空 hidden
+      ],
+    } as ChartNote;
+    const ops = clickOps(input({
+      tool: 'mirror', notes: [hanging], hit: hitStart, selectedItems: noteSel(0), pos: sp(1, 1),
+    }));
+    expect(ops[0]).toEqual({ t: 'setSelection', items: noteSel(0) });
+    const out = (ops[1] as { notes: ChartNote[] }).notes[0] as SlideNote;
+    expect(out.connections.map(c => c.lane)).toEqual([4, 5, 2, 4]);
+  });
+
+  it('单端 SP 段翻转：单击 / 框选 / Ctrl+Q 三入口产物逐字段一致（含 hidden 重烘焙与选区重映射）', () => {
+    const curved: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1, subBeat: 0 },
+        { beat: 1.25, lane: 1, subBeat: 0, hidden: true },
+        { beat: 1.5, lane: 3, subBeat: 0, hidden: true },
+        { beat: 1.75, lane: 5, subBeat: 0, hidden: true },
+        { beat: 2, lane: 5, subBeat: 0 }, // B
+        { beat: 3, lane: 2, subBeat: 0 }, // C
+      ],
+      spanParams: { visibleCount: 3, bySpan: { 0: { kind: 'template', templateId: 'step', precision: 16 } } },
+    } as ChartNote;
+    const sel: SelectionItem[] = [
+      { kind: 'slideNode', noteIndex: 0, connIndex: 0 },
+      { kind: 'slideNode', noteIndex: 0, connIndex: 5 },
+    ];
+    const viaClick = clickOps(input({ tool: 'mirror', notes: [curved], hit: hitStart, selectedItems: sel, pos: sp(1, 1) }));
+    const viaBox = boxSelectOps('mirror', [curved], sel, [], null, 4);
+    const viaCtrl = execMirrorOps({ notes: [curved], selectedItems: sel, beatDisplay: 4 });
+    expect(viaClick).toEqual(viaBox);
+    expect(viaCtrl).toEqual(viaBox);
+    // A'=5 与 B=5 同轨 → step 段 hidden 清零；C 旧下标 5 → 新下标 2
+    expect((viaCtrl[0] as { items: SelectionItem[] }).items).toEqual([
+      { kind: 'slideNode', noteIndex: 0, connIndex: 0 },
+      { kind: 'slideNode', noteIndex: 0, connIndex: 2 },
+    ]);
+    const out = (viaCtrl[1] as { notes: ChartNote[] }).notes[0] as SlideNote;
+    expect(out.connections.map(c => c.lane)).toEqual([5, 5, 4]);
+  });
+
+  it('第 3 轨空操作：单击 / 框选 / Ctrl+Q 均只回写选区，不产出 setNotes', () => {
+    const notes: ChartNote[] = [
+      { type: 'Single', beat: 1, lane: 3, subBeat: 0 } as ChartNote,
+      {
+        type: 'Slide',
+        connections: [{ beat: 2, lane: 3, subBeat: 0 }, { beat: 3, lane: 3, subBeat: 0 }],
+      } as ChartNote,
+    ];
+    const sel = noteSel(0, 1);
+    const viaBox = boxSelectOps('mirror', notes, sel, [], null, 4);
+    expect(viaBox).toEqual([{ t: 'setSelection', items: sel }]);
+    expect(execMirrorOps({ notes, selectedItems: sel, beatDisplay: 4 }))
+      .toEqual([{ t: 'setSelection', items: sel }]);
+    expect(clickOps(input({ tool: 'mirror', notes, hit: sel[1]!, selectedItems: sel, pos: sp(2, 3) })))
+      .toEqual([{ t: 'setSelection', items: sel }]);
   });
 });
 

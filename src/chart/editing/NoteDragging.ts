@@ -10,7 +10,7 @@ import { mergeChainWithSlides } from './SlideCombination';
 import { applyPlacement, cleanReplacePosition, keyToolIdOf } from './NoteReplacementRules';
 import { slideSpans, displayConnections } from './SlideSegments';
 import { isCanvasHiddenConn } from './NoteEditing';
-import { bendSpan, smoothBendSpan, countVisibleNodes, effectiveSpanParams, remapFreeSpanHidden, reprojectSpanParams, type SmoothPinchCursor } from './SpanCurve';
+import { bendSpan, smoothBendSpan, followSpanCurves, remapFreeSpanHidden, remapVisibleIndex, type SmoothPinchCursor } from './SpanCurve';
 import type { CurvePrecision } from './Easing';
 
 /**
@@ -116,25 +116,6 @@ const isSlideish = (n: ChartNote): n is SlideNote | LongNote => n.type === 'Slid
 const TOTAL_LANES = 7; // 与 NoteEditing.TOTAL_LANES 一致（此处内联避免引动历史模块）
 const EPS = 1e-6;
 
-
-/**
- * 重烘焙（拖端点 → `reprojectSpanParams`）只增删段内 **hidden** 点 → 可见结点的**序数**不变、
- * 下标会变。落点裁决与选区回写必须先把旧下标按可见序数映射到新数组（issue 09 验收反馈 #4：
- * 向下拖端点 = 跨度变短 = 数组变短 → 旧下标 `conns[16]` 直接 undefined 崩溃，整个拖拽手势被杀死；
- * 向上拖 = 变长 → 检查错位的 hidden 点；提交后选区 connIndex 同样失效）。
- */
-function remapVisibleIndex(conns: ConnectionNote[], origConns: ConnectionNote[], ci: number): number {
-  if (conns[ci] && !conns[ci]!.hidden) return ci; // 未被重烘焙挪动（同数组 / 整条平移）
-  let ord = 0;
-  for (let k = 0; k < ci; k++) if (!origConns[k]!.hidden) ord++;
-  let seen = 0;
-  for (let k = 0; k < conns.length; k++) {
-    if (conns[k]!.hidden) continue;
-    if (seen === ord) return k;
-    seen++;
-  }
-  return ci; // 不应发生（可见结点不会因重烘焙消失）；兜底返回原值
-}
 
 const posKey = (beat: number, subBeat: number, lane: number) => `${beat}|${subBeat}|${lane}`;
 /**
@@ -329,7 +310,6 @@ export function planDragMove(
       }
       if (plan.kind === 'nodes') {
         const prevConns = (n as SlideNote | LongNote).connections;
-        const bySpan = effectiveSpanParams(n as SlideNote | LongNote);
         const movedVisible = [...plan.conns].filter(ci => !prevConns[ci]?.hidden);
 
         // issue 220：允许跨越邻居结点。检查可见结点是否发生拓扑颠倒（跨越）：
@@ -392,42 +372,17 @@ export function planDragMove(
           // 未发生可见跨越：
           // - 某段两可见端点同移（含框选整条滑条）：hidden 随刚体平移，不拉伸也不自由化（Q5）
           // - 仅单端移动：默认重烘焙参数段 + 拉伸自由段；开启 stretchCurveOnNodeDrag 时统一仿射拉伸并清除该段参数
+          // （issue 273：分流与水平镜像共用 `SpanCurve.followSpanCurves`，不再各写一份）
           moved.set(i, { ...n, connections: conns });
           if (movedVisible.length > 0) {
-            const spans = slideSpans(conns);
-            const movedSet = new Set(movedVisible);
-            const stretchOnDrag = !!bounds.stretchCurveOnNodeDrag;
-            let conns2 = conns;
-            let hasStretchedParameterizedSpan = false;
-            const nextBySpan = stretchOnDrag && Object.keys(bySpan).length > 0 ? { ...bySpan } : null;
-
-            for (let s = 0; s < spans.length; s++) {
-              const sp = spans[s]!;
-              const movedStart = movedSet.has(sp.start);
-              const movedEnd = movedSet.has(sp.end);
-              if (movedStart && movedEnd) {
-                conns2 = translateSpanHidden(conns2, sp, delta.dBeat, dLane, plan.conns);
-                continue;
-              }
-              if (movedStart === movedEnd) continue;
-              if (stretchOnDrag || !bySpan[s]) {
-                conns2 = remapFreeSpanHidden(conns2, prevConns, sp, beatDisplay);
-              } else {
-                hasStretchedParameterizedSpan = true;
-              }
-              if (nextBySpan) delete nextBySpan[s];
-            }
-
-            let m: SlideNote | LongNote = { ...(moved.get(i) as SlideNote | LongNote), connections: conns2 };
-            if (nextBySpan) {
-              if (Object.keys(nextBySpan).length > 0) {
-                m.spanParams = { visibleCount: countVisibleNodes(conns2), bySpan: nextBySpan };
-              } else {
-                delete (m as { spanParams?: unknown }).spanParams;
-              }
-            } else if (hasStretchedParameterizedSpan) {
-              m = reprojectSpanParams(m, beatDisplay);
-            }
+            const follow = followSpanCurves(n as SlideNote | LongNote, conns, new Set(movedVisible), {
+              beatDisplay,
+              stretchCurveOnNodeDrag: bounds.stretchCurveOnNodeDrag,
+              onBothEndsMoved: (cs, sp) => translateSpanHidden(cs, sp, delta.dBeat, dLane, plan.conns),
+            });
+            const m: SlideNote | LongNote = { ...(moved.get(i) as SlideNote | LongNote), connections: follow.connections };
+            if (follow.spanParams) m.spanParams = follow.spanParams;
+            else delete (m as { spanParams?: unknown }).spanParams;
             moved.set(i, m as ChartNote);
 
             // 验收反馈 #4：重烘焙增删 hidden → 被拖可见结点的下标可能整体平移。

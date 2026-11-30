@@ -1,8 +1,7 @@
-import type { ChartNote, SelectionItem, SlideNote, SpanParam, SlideSpanParams } from '../types';
+import type { ChartNote, SelectionItem, SlideNote } from '../types';
 import { connectionToNote } from './SlideCombination';
-import { spanConnIndices, regionIdentity, slideSpans } from './SlideSegments';
-import { mirrorNote, mirrorLane } from './NoteEditing';
-import { effectiveSpanParams, mirrorSpanParam } from './SpanCurve';
+import { spanConnIndices, regionIdentity } from './SlideSegments';
+import { horizontalMirrorSelection } from './HorizontalMirror';
 import { DEFAULT_BPM } from '../../audio/AudioTiming';
 import { hasAnyBpmNote } from './ChartConverter';
 
@@ -311,73 +310,12 @@ export function cutSelection(notes: ChartNote[], items: SelectionItem[]): { clip
  * 镜像选择条目（ADR-0001 §6.3）：只翻转子部分的 lane
  * - 整条音符 → 整体镜像
  * - 滑条结点/区域 → 仅翻转被选中的结点 lane，不联动滑条其它结点
+ *
+ * issue 273：实现统一收敛到 `HorizontalMirror.horizontalMirrorSelection`（大弧整段闭包 /
+ * 单端 SP 曲线跟随 / 空操作守卫）。本入口保留旧签名，供外部与测试直调（缺省 beatDisplay = 4）。
  */
 export function mirrorSelection(notes: ChartNote[], items: SelectionItem[]): ChartNote[] {
-  const newNotes = notes.map(n => n);
-  for (const [noteIndex, its] of groupByNote(items)) {
-    const note = newNotes[noteIndex];
-    if (!note) continue;
-
-    if (isSlide(note)) {
-      if (its.some(it => it.kind === 'note')) {
-        newNotes[noteIndex] = mirrorNote(note);
-        continue;
-      }
-      const covered = new Set<number>();
-      for (const it of its) {
-        if (it.kind === 'slideNode') covered.add(it.connIndex);
-        else if (it.kind === 'slideRegion') {
-          // issue 77 二轮：段 = **逻辑段**（跨过 hidden 的整段）→ 整段一起被覆盖/翻转
-          spanConnIndices(note.connections, it.connIndex).forEach(k => covered.add(k));
-        }
-      }
-      if (covered.size === 0) continue;
-      const connections = note.connections.map((c, ci) =>
-        covered.has(ci) ? { ...c, lane: mirrorLane(c.lane) } : c
-      );
-      let spanParams: SlideSpanParams | undefined = undefined;
-      const effective = effectiveSpanParams(note);
-      if (Object.keys(effective).length > 0) {
-        const spans = slideSpans(note.connections);
-        const newBySpan: Record<number, SpanParam> = {};
-        for (let ordinal = 0; ordinal < spans.length; ordinal++) {
-          const sp = spans[ordinal]!;
-          const param = effective[ordinal];
-          if (!param) continue;
-
-          let coveredCount = 0;
-          const totalCount = sp.end - sp.start + 1;
-          for (let k = sp.start; k <= sp.end; k++) {
-            if (covered.has(k)) coveredCount++;
-          }
-
-          if (coveredCount === totalCount) {
-            // 整段被镜像
-            newBySpan[ordinal] = mirrorSpanParam(param);
-          } else if (coveredCount === 0) {
-            // 整段未受影响
-            newBySpan[ordinal] = { ...param };
-          } else {
-            // 部分被镜像（结构被破坏）：转为自由段，清除该段参数
-          }
-        }
-        spanParams = Object.keys(newBySpan).length > 0
-          ? { visibleCount: note.spanParams!.visibleCount, bySpan: newBySpan }
-          : undefined;
-      }
-
-      const updatedSlide: SlideNote = { ...note, connections };
-      if (spanParams) {
-        updatedSlide.spanParams = spanParams;
-      } else {
-        delete updatedSlide.spanParams;
-      }
-      newNotes[noteIndex] = updatedSlide;
-    } else {
-      newNotes[noteIndex] = mirrorNote(note);
-    }
-  }
-  return newNotes;
+  return horizontalMirrorSelection(notes, items, { beatDisplay: 4 }).notes;
 }
 
 /**
