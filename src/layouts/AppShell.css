@@ -2727,6 +2727,14 @@ button.skin-pill {
   font-weight: 650;
 }
 
+/* issue 270：Web 预览下 Ctrl+K 可能被浏览器地址栏/搜索占用（桌面端可用） */
+.shortcut-inline-note {
+  color: var(--text-subtle);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 .shortcut-gear-btn {
   display: inline-flex;
   width: 22px;

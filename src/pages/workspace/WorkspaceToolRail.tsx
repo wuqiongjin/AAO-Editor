@@ -1,11 +1,11 @@
 // 工作台窄工具轨（issue 180 Q2 / Q10 / Q11，票 183）：固定宽、不折叠、不拖宽；15 键 5 组。
 // 节拍吸附在顶栏（票 181）、曲线配置在画布左上角胶囊（票 182）、撤销 / 重做与谱面代码在顶栏。
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MousePointer2, Music, Copy, Scissors, Clipboard, Trash2, FlipHorizontal2, FileCode } from 'lucide-react';
+import { MousePointer2, Music, Copy, Scissors, Clipboard, Trash2, FlipHorizontal2, FlipVertical2, FileCode } from 'lucide-react';
 import NoteIconGlyph from '../../rendering/primitives/NoteIconGlyph';
 import type { ToolGlyphItem } from '../../rendering/primitives/noteGlyph';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '../../rendering/skin/noteSkin';
-import { categoryShortcuts } from '../../settings/ShortcutConfig';
+import { categoryShortcuts, formatKey } from '../../settings/ShortcutConfig';
 import { useConfig, useEditing, useUI } from '../../app/ProviderTree';
 import type { ArmedTool } from '../../app/providers/UIProvider';
 import { t, type MessageKey } from '../../i18n';
@@ -38,6 +38,11 @@ export default memo(function WorkspaceToolRail() {
 
   // issue 194：字形用 28px（与 main 一致）。28 是 4 的倍数，dpr 1.25 / 1.75 下画布盒
   // 仍是整数物理像素；183 的 26px 会落在半像素，方向键边缘出现台阶锯齿。
+  // issue 270 / ADR-0026：镜像工具按当前模式换图标与名称；tooltip 只显示当前模式的两键（切换 / 执行），
+  // 完整四键在画布左上角的镜像胶囊两行里（ADR-0002 §5 例外）。
+  const mirrorMode = settings.mirrorMode ?? 'horizontal';
+  const mirrorLabelKey: MessageKey = mirrorMode === 'vertical' ? 'tool.mirror.vertical' : 'tool.mirror.horizontal';
+  const mirrorIcon = mirrorMode === 'vertical' ? <FlipVertical2 size={17} /> : <FlipHorizontal2 size={17} />;
   const glyph = (item: ToolGlyphItem) => <NoteIconGlyph icons={noteIcons} item={item} size={28} />;
   const groups: RailTool[][] = [
     [{ id: 'mouse', icon: <MousePointer2 size={18} />, labelKey: 'tool.pointer' }],
@@ -61,12 +66,21 @@ export default memo(function WorkspaceToolRail() {
     [
       { id: 'delete', icon: <Trash2 size={17} />, labelKey: 'tool.delete', danger: true },
       // issue 86 #2：镜像用 FlipHorizontal2（左右镜像），不用 RotateCcw（重置 / 撤销语义）
-      { id: 'mirror', icon: <FlipHorizontal2 size={17} />, labelKey: 'tool.mirror' },
+      { id: 'mirror', icon: mirrorIcon, labelKey: mirrorLabelKey },
       { id: 'noteCode', icon: <FileCode size={17} />, labelKey: 'tool.noteCode' },
     ],
   ];
 
-  const keysOf = (id: string) => [...new Set(categoryShortcuts(settings.shortcuts, id).map((l) => l.key))];
+  const keysOf = (id: string) => {
+    if (id === 'mirror') {
+      // 当前模式的两键（切换 / 执行）；屏蔽（null）的功能不显示
+      const switchId = mirrorMode === 'vertical' ? 'switchMirrorVertical' : 'switchMirror';
+      const execId = mirrorMode === 'vertical' ? 'execMirrorVertical' : 'execMirror';
+      return [formatKey(settings.shortcuts[switchId]), formatKey(settings.shortcuts[execId])]
+        .filter((k) => k !== '—');
+    }
+    return [...new Set(categoryShortcuts(settings.shortcuts, id).map((l) => l.key))];
+  };
   const toolIdOf = (tool: ArmedTool | null) => tool ?? 'mouse';
   const isActive = (tool: RailTool) => tool.id === toolIdOf(armedTool);
   const armOrRelease = (tool: RailTool) => {

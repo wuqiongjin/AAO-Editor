@@ -6,6 +6,7 @@ import WorkspaceToolRail from './WorkspaceToolRail';
 import PatternLibraryDrawer from './PatternLibraryDrawer';
 import CurveOptionsCapsule from './CurveOptionsCapsule';
 import PatternPastePill from './PatternPastePill';
+import MirrorOptionsCapsule from './MirrorOptionsCapsule';
 import './WorkspacePage.css';
 import { ChartCodeEditorProvider, useChartCodeEditor } from '../../chart/components/code-editor/ChartCodeEditorProvider';
 import FinalVirtualCanvas, { type FinalVirtualCanvasHandle } from '../../chart/components/canvas/FinalVirtualCanvas';
@@ -106,7 +107,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
   // 避免再有一条绕过矩阵、没有末端校验的粘贴通路。
   const { notes, selectedItems, setSelectedItems, clipboard, copy, cut, deleteSelected, mirror, undo, redo, resetNotes, chartCodeFidelity } = editing;
   const { armedTool, setArmedTool, scale, beatDisplay, setBeatDisplay } = ui;
-  const { settings, setPatternDrawer, setAudioVolume } = config;
+  const { settings, setPatternDrawer, setAudioVolume, setMirrorMode } = config;
   const drawerOpen = settings.layout.patternDrawer.open;
   const shortcutConfig = settings.shortcuts;
   const {
@@ -617,8 +618,12 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
       case 'execCut': cut(); break;
       case 'switchDelete': setArmedTool('delete'); break;
       case 'execDelete': deleteSelectedNotes(); break;
-      case 'switchMirror': setArmedTool('mirror'); break;
+      // issue 270 / ADR-0026：Q = 左右翻转模式 + 进/驻留镜像持态；K = 上下翻转模式 + 进/驻留态；
+      // Ctrl+Q / Ctrl+K = 只执行、不改模式与持工具态。
+      case 'switchMirror': setMirrorMode('horizontal'); setArmedTool('mirror'); break;
       case 'execMirror': mirror(); break;
+      case 'switchMirrorVertical': setMirrorMode('vertical'); setArmedTool('mirror'); break;
+      case 'execMirrorVertical': virtualCanvasRef.current?.execMirrorVertical?.(); break;
       // issue 59 §2：B = 切「音符代码」工具态；Ctrl+B = 打开**光标处**音符的代码（不切工具）
       case 'switchNoteCode': setArmedTool('noteCode'); break;
       case 'execNoteCode': virtualCanvasRef.current?.execNoteCode?.(); break;
@@ -657,7 +662,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
         break;
     }
   }, [isReadOnly, triggerReadonlyPrompt, setArmedTool, clipboard.length, pasteAtCursor, copy, cut, deleteSelectedNotes, mirror, saveSelection, undo, redo, handleTogglePlay, jumpToMarker,
-      setPatternDrawer, drawerOpen, setBeatDisplay, beatDisplay, settings.beatSnapCycleList, settings.seekStepBackSeconds, settings.seekStepForwardSeconds, setRate, handleVolumeChange, engine, seek, ctxDuration]);
+      setPatternDrawer, drawerOpen, setBeatDisplay, beatDisplay, settings.beatSnapCycleList, settings.seekStepBackSeconds, settings.seekStepForwardSeconds, setRate, handleVolumeChange, engine, seek, ctxDuration, setMirrorMode]);
 
   // === 会话流 7：键盘快捷键分发（issue 28 Q16 / ADR-0002） ===
   useShortcutDispatch({
@@ -762,6 +767,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
             <WorkspaceChartHeightContext.Provider value={surface?.h ?? null}>
               <CurveOptionsCapsule />
               <PatternPastePill />
+              <MirrorOptionsCapsule />
             </WorkspaceChartHeightContext.Provider>
           </div>
         </div>

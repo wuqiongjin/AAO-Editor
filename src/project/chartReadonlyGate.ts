@@ -38,6 +38,7 @@ export const CHART_EDIT_FUNCTIONS = new Set([
   'execDelete',
   'execCut',
   'execMirror',
+  'execMirrorVertical',
   'undo',
   'redo',
 ] as const);

@@ -26,6 +26,8 @@ export type FunctionId =
   | 'switchCut' | 'execCut'
   | 'switchDelete' | 'execDelete'
   | 'switchMirror' | 'execMirror'
+  // issue 270 / ADR-0026：上下翻转（时间轴镜像）。K = 切模式 + 进/驻留镜像态；Ctrl+K = 对当前选区执行
+  | 'switchMirrorVertical' | 'execMirrorVertical'
   // issue 59 §2：音符代码 = 持工具态（点谁看谁）；Ctrl+B = 打开光标处音符的代码（不切工具的快捷版）
   | 'switchNoteCode' | 'execNoteCode'
   | 'switchMouse'
@@ -95,6 +97,8 @@ export const FUNCTIONS: FunctionDef[] = [
   { id: 'execDelete',         label: 'shortcut.fn.execDelete',         category: 'delete', binding: 'ctrl+t' },
   { id: 'switchMirror',       label: 'shortcut.fn.switchMirror',       category: 'mirror', binding: 'q' },
   { id: 'execMirror',         label: 'shortcut.fn.execMirror',         category: 'mirror', binding: 'ctrl+q' },
+  { id: 'switchMirrorVertical', label: 'shortcut.fn.switchMirrorVertical', category: 'mirror', binding: 'k' },
+  { id: 'execMirrorVertical', label: 'shortcut.fn.execMirrorVertical', category: 'mirror', binding: 'ctrl+k' },
   { id: 'switchNoteCode',     label: 'shortcut.fn.switchNoteCode',     category: 'noteCode', binding: 'b' },
   { id: 'execNoteCode',       label: 'shortcut.fn.execNoteCode',       category: 'noteCode', binding: 'ctrl+b' },
   { id: 'switchMouse',        label: 'shortcut.fn.switchMouse',        category: 'mouse', binding: 'r' },

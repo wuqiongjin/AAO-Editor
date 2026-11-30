@@ -176,6 +176,12 @@ export interface AppSettings {
    */
   beatSnapCycleList: number[];
   /**
+   * 镜像工具模式（issue 270 / ADR-0026）：`horizontal` = 左右翻转（默认），`vertical` = 上下翻转
+   * （时间轴镜像）。与只读预览的「镜向」（`preview.mirror`）不是同一字段、不是同一概念。
+   * additive，不 bump schemaVersion；缺字段 / 脏值归一化为 `horizontal`。
+   */
+  mirrorMode: 'horizontal' | 'vertical';
+  /**
    * 键盘 seek 后退 / 前进步长（issue 251）：一次按键推进的播放时钟秒数。
    * 两套独立、出厂都是 1、范围 0.1–10（0.1 一档）。additive，不 bump schemaVersion；
    * 与 `settings.shortcuts` 解耦——快捷键页「恢复默认」只重置键位，不清步长。
@@ -544,6 +550,11 @@ export function normalizeSeekStepSeconds(raw: unknown): number {
   return Math.min(SEEK_STEP_MAX, Math.max(SEEK_STEP_MIN, snapped));
 }
 
+/** 镜像工具模式归一化（issue 270）：只认 'vertical'，缺字段 / 脏值一律回落 horizontal */
+export function normalizeMirrorMode(raw: unknown): 'horizontal' | 'vertical' {
+  return raw === 'vertical' ? 'vertical' : 'horizontal';
+}
+
 /** 音符速度档归一化（读写同一个白名单；快照值对齐步长） */
 export function normalizeNoteSpeed(raw: unknown, fallback: number = SIM_NOTE_SPEED_RANGE.fallback): number {
   const { min, max, step } = SIM_NOTE_SPEED_RANGE;
@@ -631,6 +642,8 @@ export function defaultSettings(osLanguage: string = detectOsLanguageTag()): App
     curve: { ...DEFAULT_CURVE_CONFIG },
     beatSnap: DEFAULT_BEAT_SNAP,
     beatSnapCycleList: [...DEFAULT_BEAT_SNAP_CYCLE_LIST],
+    // 镜像工具默认左右翻转（issue 270 / ADR-0026）
+    mirrorMode: 'horizontal',
     seekStepBackSeconds: DEFAULT_SEEK_STEP_SECONDS,
     seekStepForwardSeconds: DEFAULT_SEEK_STEP_SECONDS,
     // 片段粘贴默认「含 BPM」（ADR-0023 §2）
@@ -743,6 +756,8 @@ function mergeSettings(parsed: unknown, osLanguage: string): AppSettings {
     curve: normalizeCurveConfig(obj.curve),
     beatSnap: normalizeBeatSnap(obj.beatSnap),
     beatSnapCycleList: normalizeBeatSnapCycleList(obj.beatSnapCycleList),
+    // 镜像模式（issue 270）：只认 'vertical'，缺字段 / 脏值一律回落 horizontal
+    mirrorMode: normalizeMirrorMode(obj.mirrorMode),
     seekStepBackSeconds: normalizeSeekStepSeconds(obj.seekStepBackSeconds),
     seekStepForwardSeconds: normalizeSeekStepSeconds(obj.seekStepForwardSeconds),
     // 片段粘贴模式（issue 186）：只认布尔，缺字段 / 脏值 = 带 BPM（默认档）
@@ -920,6 +935,7 @@ export type SettingsPatch = Partial<{
   curve?: CurveConfig;
   beatSnap?: number;
   beatSnapCycleList?: number[];
+  mirrorMode?: AppSettings['mirrorMode'];
   seekStepBackSeconds?: number;
   seekStepForwardSeconds?: number;
   patternPaste?: Partial<AppSettings['patternPaste']>;
@@ -1153,6 +1169,9 @@ export function updateSettings(prev: AppSettings, patch: SettingsPatch): AppSett
     curve,
     beatSnap: patch.beatSnap !== undefined ? normalizeBeatSnap(patch.beatSnap) : prev.beatSnap,
     beatSnapCycleList,
+    mirrorMode: patch.mirrorMode !== undefined
+      ? normalizeMirrorMode(patch.mirrorMode)
+      : prev.mirrorMode,
     seekStepBackSeconds: patch.seekStepBackSeconds !== undefined ? normalizeSeekStepSeconds(patch.seekStepBackSeconds) : prev.seekStepBackSeconds,
     seekStepForwardSeconds: patch.seekStepForwardSeconds !== undefined ? normalizeSeekStepSeconds(patch.seekStepForwardSeconds) : prev.seekStepForwardSeconds,
     patternPaste,

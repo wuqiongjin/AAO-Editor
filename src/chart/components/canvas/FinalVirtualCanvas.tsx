@@ -2,7 +2,7 @@ import { Fragment, memo, useState, useRef, useEffect, useLayoutEffect, useCallba
 import type { BpmNote, ChartNote } from "../../types";
 import CanvasSpriteIcon from '../../../ui/CanvasSpriteIcon';
 import {
-  clickOps, execSlideOps, execBpmOps,
+  clickOps, execSlideOps, execBpmOps, execMirrorVerticalOps,
   type MatrixOp, type MatrixTool, type SlidePoint, type SnapPos,
 } from '../../editing/ToolActionMatrix';
 import { execCurveOps, type CurveDraft } from '../../editing/CurveTool';
@@ -148,6 +148,8 @@ export interface FinalVirtualCanvasHandle {
   execPlace?: (tool: MatrixTool) => void;
   /** issue 73：Ctrl+V —— 光标处粘贴（与粘贴工具单击同源，含整组越末端的拒绝判定） */
   execPaste?: () => void;
+  /** issue 270：Ctrl+K —— 对当前选区执行上下翻转（时间轴镜像），含选区折叠与 < 0 保护 */
+  execMirrorVertical?: () => void;
 }
 
 // 视口缩放配置
@@ -574,6 +576,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         hitPlaybackMarker, hitBpmGutter, expandedBpmGroupKey,
         pinchMode: display.pinchMode,
         stretchCurveOnNodeDrag: display.stretchCurveOnNodeDrag,
+        mirrorMode: settings.mirrorMode ?? 'horizontal',
     });
 
     // ---------------- issue 63：手势期间的隐式指针捕获 ----------------
@@ -763,6 +766,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             markerSeconds,
             markerHovered,
             armedTool,
+            mirrorMode: settings.mirrorMode ?? 'horizontal',
             // issue 143 补修：就地编辑中的那条 BPM 不画沟槽数值（让位给下面的 HTML 输入框）
             bpmEditBeat: bpmEdit?.beat ?? null,
             expandedBpmGroupKey,
@@ -786,7 +790,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         };
         manualScrollRef.current = false;
         target.renderFrame(view);
-    }, [notes, selectedItems, viewport, gestureSnap, slideBuffer, beatDisplay, armedTool, hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered, skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality, noteIcons, background, curveDraft, curveConfig, bpmEdit, expandedBpmGroupKey]);
+    }, [notes, selectedItems, viewport, gestureSnap, slideBuffer, beatDisplay, armedTool, hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered, skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality, noteIcons, background, curveDraft, curveConfig, bpmEdit, expandedBpmGroupKey, settings.mirrorMode]);
     renderCanvasRef.current = renderCanvas;
 
     useEffect(() => {
@@ -1007,6 +1011,15 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                 chartEndBeat, beatDisplay, selectedItems,
             }));
         },
+        // issue 270 §3：Ctrl+K —— 上下翻转当前选区。注入现成 geometry.isBeforeOrigin（禁止新建 BpmTimeline）；
+        // 完整覆盖的滑条统一折叠为整条 {kind:'note'}；空操作 / < 0 拒绝只回写选区、不发 setNotes。
+        execMirrorVertical: () => {
+            if (readOnly) { onReadonlyReject?.(); return; }
+            applyOps(execMirrorVerticalOps({
+                notes, selectedItems, beatDisplay,
+                isBeforeOrigin: (beat) => geometry.isBeforeOrigin(beat),
+            }));
+        },
     }));
 
     // 切换离开滑条工具时清空待连接锚点（防止残留红点）；离开曲线工具同理清草稿（issue 09 S2）
@@ -1052,6 +1065,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered,
             skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality,
             noteIcons, background, curveDraft, bpmEdit, expandedBpmGroupKey, scale, surf,
+            settings.mirrorMode,
         ],
         armedTool,
         curveConfig,

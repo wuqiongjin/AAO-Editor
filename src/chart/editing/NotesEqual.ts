@@ -13,6 +13,7 @@ import type {
   ChartNote, SingleNote, LDirectionalNote, SlideNote, BpmNote, SystemNote, ConnectionNote, OpaqueNote, ChartSourceObject,
 } from '../types';
 import { KNOWN_BPM, KNOWN_CONN, KNOWN_DIR, KNOWN_SINGLE, KNOWN_SLIDE, KNOWN_SYS, getNoteSortBeat } from './ChartConverter';
+import { effectiveSpanParams } from './SpanCurve';
 
 function jsonValueEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -128,7 +129,10 @@ export function noteEqual(a: ChartNote, b: ChartNote): boolean {
       const o = b as SlideNote;
       return sourceEqual(a.source, o.source, { ignore: KNOWN_SLIDE }) &&
         a.connections.length === o.connections.length &&
-        a.connections.every((c, i) => connEqual(c, o.connections[i]));
+        a.connections.every((c, i) => connEqual(c, o.connections[i])) &&
+        // issue 270：点集与 source 均未变、仅 spanParams 变化（如上下翻转同轨偶对称滑条）时
+        // 必须判为不等，否则 pushHistoryIfChanged 会吞掉翻转结果。走 effective 护栏，脏参数视为不存在。
+        jsonValueEqual(effectiveSpanParams(a), effectiveSpanParams(o));
     }
     case 'BPM': {
       const o = b as BpmNote;

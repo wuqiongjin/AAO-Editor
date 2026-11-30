@@ -7,6 +7,7 @@ import type CanvasSpriteIcon from '../ui/CanvasSpriteIcon';
 import type { ActiveNoteIcons } from './skin/noteSkin';
 import type { GridStylePreset } from './gridStyle';
 import type { CurveConfig, CurveDraft } from '../chart/editing/CurveTool';
+import type { MirrorMode } from '../chart/editing/TimeMirror';
 import type { BandRaster, BandRasterInput } from './slideBandGeometry';
 
 /** 视口状态（虚拟尺寸 + 滚动 + 缩放） */
@@ -91,6 +92,8 @@ export interface RenderCtx {
   markerHovered?: boolean;
   /** 持工具态（ADR-0008 §1）：null = 指针态。渲染器按此分派幽灵预览（放置/粘贴/镜像） */
   armedTool: string | null;
+  /** issue 270：镜像模式（缺省 horizontal）；vertical 时镜像幽灵按时间轴反射计算 */
+  mirrorMode?: MirrorMode;
   /**
    * issue 74：右键**按住未松手**（右键 = 删除光标下的对象）。
    * 渲染器据此把 hover 描边从浅黄切到删除红（与删除持工具态同款，作"松手即删"的预览）。

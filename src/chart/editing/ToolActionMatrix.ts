@@ -11,6 +11,9 @@ import {
 import { copySelection, cutSelection, deleteSelection, isSlide, mirrorSelection, remapSelection } from './SelectionEditing';
 import { combineSelectionIntoSlide, compareAbsorbable } from './SlideCombination';
 import { projectedSlideSpans } from './SlideSegments';
+import { timeMirrorSelection, verticalMirrorTargets, type MirrorMode } from './TimeMirror';
+
+export type { MirrorMode } from './TimeMirror';
 import { buildPatternPastePayload, type PatternPasteRequest } from '../../patterns/paste';
 import { curveBoxOps, curveToolClickOps, type CurveConfig, type CurveDraft } from './CurveTool';
 // 对象视图目标（issue 59 §4）在 NoteCodeOps 定义（回写走同一类型），转出供 op 与调用方使用
@@ -33,6 +36,15 @@ type MatrixActionTool = 'delete' | 'mirror' | 'copy' | 'cut';
 
 export interface SlidePoint { beat: number; lane: number; subBeat: number }
 export interface SnapPos { beat: number; lane: number }
+
+/**
+ * issue 270 / ADR-0026：镜像工具的模式上下文（由画布注入现成的 `geometry.isBeforeOrigin`，
+ * 禁止在纯函数层构造 BpmTimeline）。缺省 = horizontal（既有语义不变）。
+ */
+export interface MirrorContext {
+  mode: MirrorMode;
+  isBeforeOrigin?: (beat: number) => boolean;
+}
 
 export type MatrixOp =
   | { t: 'setNotes'; notes: ChartNote[] }          // handleNotesChange（单快照）
@@ -232,11 +244,14 @@ export interface ClickInput {
   /** issue 09 S2：曲线草稿与当前配置（curve 行专用；slideBuffer 与 curveDraft 互不干扰） */
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;
+  /** issue 270：镜像模式（缺省 horizontal）；vertical 时镜像行走时间轴镜像 */
+  mirror?: MirrorContext | null;
 }
 
 /** §2 单击矩阵（工具族行 × 音符/空白列）；指针行不走此函数（指针行在画布侧 selectItemAtPoint） */
 export function clickOps(input: ClickInput): MatrixOp[] {
   const { tool, notes, hit, pos, slideBuffer, lastBpm, clipboard, pastePattern, chartEndBeat, beatDisplay, selectedItems } = input;
+  const mirror = input.mirror ?? null;
   // §2 原则 6：**非指针态单击画布 = 新意图 → 清空选区**，与落点是否合法、动作是否生效无关
   // （含"点轨道外/谱面末端外"这种非法落点：动作按 §1 无事发生，但选中态照样取消——
   // 用户点了画布，注意力已经转移；选中态留着只是噪音）。
@@ -336,7 +351,13 @@ export function clickOps(input: ClickInput): MatrixOp[] {
     // 旧口径只有"落点非法才清"，于是"点轨道内空白"成了双轨 —— 按用户口径，点了画布
     // 注意力就已转移，与动作是否生效、落点是否合法都无关。
     if (!hit) return [clearSel];
-    if (hitInSelection) return boxSelectOps(tool, notes, actionItems);
+    // issue 270 §6/§7：上下镜像态点击滑条 = 整条归属（与 issue 88 同源，但先按整条规范化选区）
+    if (tool === 'mirror' && mirror?.mode === 'vertical') {
+      const targets = verticalMirrorTargets(notes, hit, selectedItems);
+      if (!targets) return [clearSel];
+      return boxSelectOps(tool, notes, targets, [], null, beatDisplay, mirror);
+    }
+    if (hitInSelection) return boxSelectOps(tool, notes, actionItems, [], null, beatDisplay, mirror);
     return actionOnTargetsOps(tool, notes, [hit]);
   }
   return [];
@@ -355,6 +376,7 @@ export function boxSelectOps(
   bpmInBox: readonly SelectionItem[] = [],
   curveConfig?: CurveConfig | null,
   beatDisplay?: number,
+  mirror?: MirrorContext | null,
 ): MatrixOp[] {
   if (isKeyTool(tool)) {
     // 框内音符逐个应用 ADR-0001 替换规则；可替换换型、不可替换跳过；原则4：批量后选区保留
@@ -390,6 +412,10 @@ export function boxSelectOps(
   if (items.length === 0) return [];
   if (tool === 'mirror') {
     // mirror：拖拽期间预览（渲染器），松手立即执行（§2"无需二次确认"）
+    if (mirror?.mode === 'vertical') {
+      // issue 270：上下翻转 = 时间轴镜像；空操作 / < 0 拒绝不发 setNotes（防作废 pristine）
+      return verticalMirrorOps(notes, items, beatDisplay ?? 4, mirror.isBeforeOrigin);
+    }
     return [{ t: 'setSelection', items }, { t: 'setNotes', notes: mirrorSelection(notes, items) }];
   }
   if (tool === 'copy' || tool === 'cut') return actionOnTargetsOps(tool, notes, items);
@@ -441,6 +467,34 @@ export function actionOnTargetsOps(tool: MatrixActionTool, notes: ChartNote[], t
 
 export function actionOnItemOps(tool: 'delete' | 'mirror', notes: ChartNote[], hit: SelectionItem): MatrixOp[] {
   return actionOnTargetsOps(tool, notes, [hit]);
+}
+
+/**
+ * issue 270 §3：`Ctrl+K`（`execMirrorVertical`）——对当前选区执行上下翻转。
+ * 与画布单击 / 框选同源：产物选区把完整覆盖的滑条折叠为整条 `{kind:'note'}`；
+ * 空操作 / `< 0` 拒绝时只回写选区（不产出 setNotes，不作废 `chartCodeFidelity.pristine`）。
+ */
+export function execMirrorVerticalOps(input: {
+  notes: ChartNote[];
+  selectedItems: SelectionItem[];
+  beatDisplay: number;
+  isBeforeOrigin?: (beat: number) => boolean;
+}): MatrixOp[] {
+  if (input.selectedItems.length === 0) return [];
+  return verticalMirrorOps(input.notes, input.selectedItems, input.beatDisplay, input.isBeforeOrigin);
+}
+
+/** 上下翻转的 op 拼装（框选 / Ctrl+K 共用）：空操作不产出 setNotes */
+function verticalMirrorOps(
+  notes: ChartNote[],
+  items: SelectionItem[],
+  beatDisplay: number,
+  isBeforeOrigin?: (beat: number) => boolean,
+): MatrixOp[] {
+  const r = timeMirrorSelection(notes, items, { beatDisplay, isBeforeOrigin });
+  const ops: MatrixOp[] = [{ t: 'setSelection', items: r.selection }];
+  if (r.changed) ops.push({ t: 'setNotes', notes: r.notes });
+  return ops;
 }
 
 export interface ExecInput {

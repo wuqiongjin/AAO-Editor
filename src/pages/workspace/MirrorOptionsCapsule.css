@@ -1,0 +1,81 @@
+/* 画布左上角镜像模式胶囊（issue 270）：外壳见 CanvasCapsule.css，这里只有两行模式选项。 */
+
+.mirror-cap__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 232px;
+  padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mirror-cap__icon {
+  color: var(--text-muted);
+  flex: 0 0 auto;
+}
+
+.mirror-cap__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.mirror-cap__row:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.mirror-cap__row.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.mirror-cap__row.is-active .mirror-cap__icon {
+  color: var(--accent-text);
+}
+
+.mirror-cap__row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.mirror-cap__name {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+
+.mirror-cap__keys {
+  display: flex;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.mirror-cap__keys kbd {
+  min-width: 18px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-subtle);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}

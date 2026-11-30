@@ -8,6 +8,7 @@ import type { BpmBeatRange } from '../chart/geometry/BpmTimeline';
 import { isPastChartEnd, trueBeat } from '../chart/editing/ChartEndBounds';
 import { indexOfTrailingNegativeBpm } from '../chart/editing/BpmTail';
 import { shiftGroupToAnchor, mirrorNote, countNotesUpToPos, comboNodePreciseBeats } from '../chart/editing/NoteEditing';
+import { timeMirrorGhostNotes, verticalMirrorTargets } from '../chart/editing/TimeMirror';
 import { perf } from '../chart/perf';
 import { formatInMinuteTime, formatTimeCompact } from '../chart/geometry/TimeFormat';
 import { makeCoords, type Coords } from './coords';
@@ -1316,6 +1317,22 @@ function drawMirrorHoverGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: Rend
   }
 }
 
+/**
+ * issue 270：上下翻转（时间轴镜像）的幽灵预览——**与实际执行同源**（同一 `timeMirrorSelection`），
+ * 只画 actionable 的结果（changed 的位移幽灵 + 无位移的原地幽灵）；`< 0` 拒绝时 actionable = [] → 不画。
+ * 每帧只过滤已算好的选区条目，不重扫全谱。
+ */
+function drawTimeMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, items: SelectionItem[]) {
+  const ghosts = timeMirrorGhostNotes(rc.notes, items, {
+    beatDisplay: rc.beatDisplay,
+    isBeforeOrigin: (beat) => rc.geometry.isBeforeOrigin(beat),
+  });
+  for (const note of ghosts) {
+    if (note.type === "Slide" || note.type === "Long") renderSlideGhost(ctx, c, rc, note);
+    else if (note.type !== "BPM" && note.type !== "System" && note.type !== "Opaque") renderNoteGhost(ctx, c, rc, note);
+  }
+}
+
 /** 工具态预览：光标/框选处绘制低透明度结果幽灵（ADR-0002 §4） */
 export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
   // issue 09 验收反馈八轮 #2：**画笔草稿幽灵不依赖光标落点合法性**。
@@ -1435,12 +1452,23 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
 
   if (rc.armedTool === 'mirror') {
     if (rc.selectionBox) {
-      drawMirrorGhosts(ctx, c, rc, computeItemsInBox(rc.selectionBox, { geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay, notes: rc.notes }));
+      const boxItems = computeItemsInBox(rc.selectionBox, { geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay, notes: rc.notes });
+      // issue 270：上下模式只给 actionable 画时间反转幽灵（部分滑条 / 跨原点滑条不画）
+      if (rc.mirrorMode === 'vertical') drawTimeMirrorGhosts(ctx, c, rc, boxItems);
+      else drawMirrorGhosts(ctx, c, rc, boxItems);
     } else if (rc.hoverPos) {
       // noteSize 必须与画布七处命中同口径（issue 82：命中盒随节奏图示大小缩放），
       // 否则 noteSize≠1 时镜像 hover 幽灵的命中范围与实际绘制不符。
       const hit = findItemAt(rc.hoverPos.cx, rc.hoverPos.cy, { geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay, notes: rc.notes, noteSize: rc.display?.noteSize });
-      if (hit) drawMirrorHoverGhost(ctx, c, rc, hit);
+      if (hit) {
+        // issue 270 §6/§7：上下模式按"滑条整条归属"判选区命中，预览整片规范化后的实际执行结果
+        if (rc.mirrorMode === 'vertical') {
+          const targets = verticalMirrorTargets(rc.notes, hit, rc.selectedItems);
+          if (targets) drawTimeMirrorGhosts(ctx, c, rc, targets);
+        } else {
+          drawMirrorHoverGhost(ctx, c, rc, hit);
+        }
+      }
     }
   }
 

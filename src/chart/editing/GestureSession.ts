@@ -15,6 +15,8 @@ import {
   resolveActionTargets,
   type MatrixOp,
   type MatrixTool,
+  type MirrorContext,
+  type MirrorMode,
   type SlidePoint,
 } from './ToolActionMatrix';
 import { placeSpanWithCombination, type CurveConfig, type CurveDraft } from './CurveTool';
@@ -108,6 +110,8 @@ export interface GestureWorld {
   pinchMode?: PinchMode;
   /** 拖动滑条可见结点（含端点）时跳过缓动/模板重烘焙并直接拉伸曲线，默认 false */
   stretchCurveOnNodeDrag?: boolean;
+  /** issue 270：镜像模式（缺省 horizontal）；vertical = 上下翻转（时间轴镜像） */
+  mirrorMode?: MirrorMode;
 }
 
 export interface GestureBeginInput {
@@ -682,7 +686,17 @@ export class GestureSession {
       return [{ t: 'setSelection', items }];
     }
     const bpmInBox = w.armedTool === 'delete' ? computeBpmLinesInBox(box, boxDeps) : [];
-    return boxSelectOps(w.armedTool as MatrixTool, w.notes, items, bpmInBox, w.curveConfig, w.beatDisplay);
+    return boxSelectOps(
+      w.armedTool as MatrixTool, w.notes, items, bpmInBox, w.curveConfig, w.beatDisplay, this.mirrorContext(w),
+    );
+  }
+
+  /** issue 270：镜像上下文（注入现成 geometry.isBeforeOrigin，禁止在翻转函数里新建 BpmTimeline） */
+  private mirrorContext(w: GestureWorld): MirrorContext {
+    return {
+      mode: w.mirrorMode ?? 'horizontal',
+      isBeforeOrigin: (beat) => w.geometry.isBeforeOrigin(beat),
+    };
   }
 
   private clickAt(cx: number, cy: number, e: GestureEndInput): GestureOp[] {
@@ -735,6 +749,7 @@ export class GestureSession {
         selectedItems: w.selectedItems,
         curveDraft: w.curveDraft,
         curveConfig: w.curveConfig,
+        mirror: this.mirrorContext(w),
       }),
     ];
   }

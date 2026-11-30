@@ -94,7 +94,7 @@ export function effectiveSpanParams(slide: SlideNote | LongNote): Record<number,
  * 水平镜像单段参数（issue 225 / issue 240 / ADR-0009 §4）：
  * - 模板段：相对弦偏移型翻转 mirrored（mirrored: !p.mirrored）；端点插值型与缓动段同口径不翻转 mirrored；
  *   专属参数按 schema 可选 mirrorValue 钩子处理；
- * - 缓动段：保持原缓动原型不变（时间单调递增，水平镜像严禁 flipEasingType）。
+ * - 缓动段：保持原缓动原型不变（时间单调递增）；上下翻转的型映射另走 `timeReverseEasingType`。
  */
 export function mirrorSpanParam(param: SpanParam): SpanParam {
   if (param.kind === 'template') {

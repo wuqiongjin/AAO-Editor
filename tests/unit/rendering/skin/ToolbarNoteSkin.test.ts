@@ -77,10 +77,12 @@ describe('issue 86 · 工具栏音符图标接入音符皮肤域', () => {
     expect(toolbarSrc).not.toMatch(/\bSpline\b/);
   });
 
-  it('镜像工具改用 FlipHorizontal2（原 RotateCcw 语义不符）', () => {
+  it('镜像工具改用 FlipHorizontal2 / FlipVertical2（原 RotateCcw 语义不符）', () => {
     expect(toolbarSrc).not.toContain('RotateCcw');
-    const mirrorLine = toolbarSrc.split('\n').find((l) => l.includes("'tool.mirror'")) ?? '';
+    // issue 270：图标随 settings.mirrorMode 切换（左右 = FlipHorizontal2，上下 = FlipVertical2）
+    const mirrorLine = toolbarSrc.split('\n').find((l) => l.includes('const mirrorIcon')) ?? '';
     expect(mirrorLine).toContain('FlipHorizontal2');
+    expect(mirrorLine).toContain('FlipVertical2');
   });
 });
 

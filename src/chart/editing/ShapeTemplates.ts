@@ -383,7 +383,7 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     extraParams: [OSCILLATION_BASELINE_SPEC],
     points: [],
     sample: (span, _p, density) => {
-      const teeth = Math.max(4, Math.min(TEMPLATE_SEGMENTED_MAX_POINTS, Math.round(span * 16 * positiveOrOne(density))));
+      const teeth = segmentedCount('zigzag', span, density);
       const out: { t: number; off: number }[] = [];
       for (let k = 1; k < teeth; k++) {
         out.push({ t: k / teeth, off: (k % 2 === 1 ? 1 : -1) * 0.45 });
@@ -520,7 +520,7 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     extraParams: [OSCILLATION_BASELINE_SPEC],
     points: [],
     sample: (span, _p, density) => {
-      const steps = Math.max(8, Math.min(TEMPLATE_SEGMENTED_MAX_POINTS, Math.round(span * 16 * positiveOrOne(density))));
+      const steps = segmentedCount('spindle', span, density);
       const out: { t: number; off: number }[] = [];
       for (let k = 1; k < steps; k++) {
         const t = k / steps;
@@ -609,7 +609,7 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     extraParams: [OSCILLATION_BASELINE_SPEC],
     points: [],
     sample: (span, _p, density) => {
-      const links = Math.max(4, Math.min(128, Math.round(span * 8 * positiveOrOne(density))));
+      const links = segmentedCount('square', span, density);
       const out: { t: number; off: number }[] = [];
       for (let k = 0; k < links; k++) {
         const t0 = k / links;
@@ -646,7 +646,7 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     extraParams: [OSCILLATION_BASELINE_SPEC],
     points: [],
     sample: (span, _p, density) => {
-      const segs = Math.max(4, Math.min(128, Math.round(span * 8 * positiveOrOne(density))));
+      const segs = segmentedCount('alt', span, density);
       const out: { t: number; off: number }[] = [];
       for (let k = 0; k < segs; k++) {
         const t0 = k / segs;
@@ -762,4 +762,98 @@ export function bakeTemplateParam(
     param.densityScale ?? 1,
     param.extra,
   );
+}
+
+/**
+ * 非对称模板（时间反转无参数解，issue 270 / ADR-0026 §4）：退化为自由段（点集随连接反转保留），
+ * 不新增 `timeMirrored` 标志。
+ */
+const NON_TIME_REVERSIBLE_TEMPLATES: ReadonlySet<string> = new Set([
+  'heart', 'soft-elastic', 'damped', 'gluten-saw', 'gluten-comb',
+]);
+
+/** 分段数（与 bake 时 sample 内的公式逐字同构；奇偶决定时间反转是否翻转 mirrored） */
+function segmentedCount(
+  id: 'zigzag' | 'spindle' | 'square' | 'alt',
+  spanBeats: number,
+  densityScale?: number,
+): number {
+  const span = spanBeats > 0 ? spanBeats : 0;
+  const density = positiveOrOne(densityScale);
+  switch (id) {
+    case 'zigzag':
+      return Math.max(4, Math.min(TEMPLATE_SEGMENTED_MAX_POINTS, Math.round(span * 16 * density)));
+    case 'spindle':
+      return Math.max(8, Math.min(TEMPLATE_SEGMENTED_MAX_POINTS, Math.round(span * 16 * density)));
+    case 'square':
+    case 'alt':
+      return Math.max(4, Math.min(128, Math.round(span * 8 * density)));
+  }
+}
+
+/**
+ * 段参数的时间反转（issue 270 / ADR-0026 §4，**不新增 timeMirrored**）：
+ * - 原样保留（4 款）：`arc` / `double-arc` / `chain-bead` / `step`（含 sloped / sharp）；
+ * - 翻转 `mirrored`（2 款）：`s-curve` / `wave`（off(1-t) = -off(t)）；
+ * - 互换 `templateId`（2 款）：`hook-head ↔ hook-tail`；
+ * - 映射专属项（1 款）：`pulse` 的 `pulsePos → 100 - pulsePos`（经默认值归一化剔除）；
+ * - 按分段数奇偶翻转 `mirrored`（4 款，`extra.baseline` 不变）：
+ *   `zigzag`（teeth 奇数）、`gluten-spindle`（steps 奇数）、`chain-square`（links 偶数）、
+ *   `chain-alt`（segs 偶数）——成对点列的 t 反向映射到 link `links-1-k`，奇偶差决定是否需反向；
+ * - 非对称 5 款 + 未知 ID → 返回 null（调用方丢弃该段参数，段退自由段）。
+ *
+ * 返回新对象；`spanBeats` 为该段两端可见结点的**真实拍差**（用于还原 bake 时的分段数）。
+ */
+export function timeReverseTemplateParam(
+  param: SpanTemplateParam,
+  spanBeats: number,
+): SpanTemplateParam | null {
+  const tp = shapeTemplateById(param.templateId);
+  if (!tp || NON_TIME_REVERSIBLE_TEMPLATES.has(tp.id)) return null;
+  const next: SpanTemplateParam = { ...param };
+  /** 写 mirrored：false 等价省略，保证连翻两次能还原"原本没有该键"的参数形状 */
+  const writeMirrored = (value: boolean) => {
+    if (value) next.mirrored = true;
+    else delete next.mirrored;
+  };
+  switch (tp.id) {
+    case 's-curve':
+    case 'wave':
+      writeMirrored(!param.mirrored);
+      return next;
+    case 'hook-head':
+      next.templateId = 'hook-tail';
+      return next;
+    case 'hook-tail':
+      next.templateId = 'hook-head';
+      return next;
+    case 'pulse': {
+      const raw = param.extra?.pulsePos;
+      const pulsePos = typeof raw === 'number' && Number.isFinite(raw) ? raw : 50;
+      const extra = { ...(param.extra ?? {}), pulsePos: 100 - pulsePos };
+      const stripped = stripDefaultTemplateExtra(tp, extra);
+      if (stripped) next.extra = stripped;
+      else delete next.extra;
+      return next;
+    }
+    case 'zigzag':
+      if (segmentedCount('zigzag', spanBeats, param.densityScale) % 2 === 1) writeMirrored(!param.mirrored);
+      return next;
+    case 'gluten-spindle':
+      if (segmentedCount('spindle', spanBeats, param.densityScale) % 2 === 1) writeMirrored(!param.mirrored);
+      return next;
+    case 'chain-square':
+      if (segmentedCount('square', spanBeats, param.densityScale) % 2 === 0) writeMirrored(!param.mirrored);
+      return next;
+    case 'chain-alt':
+      if (segmentedCount('alt', spanBeats, param.densityScale) % 2 === 0) writeMirrored(!param.mirrored);
+      return next;
+    case 'arc':
+    case 'double-arc':
+    case 'chain-bead':
+    case 'step':
+      return next;
+    default:
+      return null;
+  }
 }

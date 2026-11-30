@@ -59,6 +59,8 @@ export function useShortcutDispatch(opts: UseShortcutDispatchOptions): void {
       }
       if (isCapturingShortcut()) return;
       if (e.key === 'Escape') {
+        // issue 270：胶囊展开态的 capture 监听已 preventDefault（Esc 只收胶囊），不得再走画布 Esc 链
+        if (e.defaultPrevented) return;
         onEscape?.();
         return;
       }
