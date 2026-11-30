@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { pasteChartNotes } from '@/src/chart/editing/NoteReplacementRules';
-import type { ChartNote } from '@/src/chart/types';
+import type { ChartNote, SlideNote } from '@/src/chart/types';
 
 // 粘贴 = 应用 ADR-0001 覆盖规则（修复直接 concat 导致同坐标重叠音符）
 // issue 73：粘贴**整组**校验谱面末端 —— 越界即拒绝整组（想放下请先延长谱面长度）。
@@ -37,6 +37,43 @@ describe('pasteChartNotes - 整组越出谱面末端应拒绝（issue 73）', ()
 
   it('不传 bounds = 不校验（纯逻辑单测兼容）', () => {
     expect(pasteChartNotes([], twoKeys, 100, 1).rejected).toBeUndefined();
+  });
+});
+
+// issue 271：首尾悬空 hidden 不参与锚点 / 末端判据（显示投影口径），数据一字不删改
+describe('pasteChartNotes - 首尾悬空 hidden 越界（issue 271）', () => {
+  const bounds = { chartEndBeat: 10, beatDisplay: 4 };
+
+  it('前挂越界 hidden：可见头端点精确落在锚点拍位（hidden 同步平移）', () => {
+    const slide: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: -2, lane: 5, hidden: true, subBeat: 0 },
+        { beat: 1, lane: 5, subBeat: 0 },
+        { beat: 3, lane: 3, subBeat: 0 },
+      ],
+    };
+    const r = pasteChartNotes([], [slide], 4, 5, bounds);
+    expect(r.rejected).toBeUndefined();
+    const s = r.newNotes[0] as SlideNote;
+    expect(s.connections.map(c => c.beat)).toEqual([1, 4, 6]);
+    expect(s.connections[0]!.hidden).toBe(true);
+  });
+
+  it('尾挂越界 hidden：不因 hidden@100 误拒；可见尾端点越过末端仍整组拒绝', () => {
+    const slide: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 5, subBeat: 0 },
+        { beat: 3, lane: 3, subBeat: 0 },
+        { beat: 100, lane: 5, hidden: true, subBeat: 0 },
+      ],
+    };
+    const ok = pasteChartNotes([], [slide], 7, 5, bounds);
+    expect(ok.rejected).toBeUndefined();
+    expect((ok.newNotes[0] as SlideNote).connections.map(c => c.beat)).toEqual([7, 9, 106]);
+    const bad = pasteChartNotes([], [slide], 10, 5, bounds); // 可见尾 3 → 12 > 10
+    expect(bad.rejected).toBe('past-end');
   });
 });
 

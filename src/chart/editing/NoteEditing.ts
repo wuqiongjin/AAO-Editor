@@ -2,6 +2,7 @@ import type { ChartNote, ConnectionNote } from '../types';
 import { effectiveSpanParams, mirrorSpanParam } from './SpanCurve';
 import { stripDirectionalSourceDirection } from './ChartConverter';
 import { trueBeat } from './ChartEndBounds';
+import { visibleConnections } from './SlideSegments';
 
 
 /**
@@ -183,10 +184,13 @@ export const mirrorNotes = (notes: ChartNote[], selected: number[]): ChartNote[]
  */
 const isLaned = (n: ChartNote) => n.type !== "BPM" && n.type !== "System" && n.type !== "Opaque";
 /** 真实拍位（subBeat 单位 1/beatDisplay）：唯一实现在 `ChartEndBounds.trueBeat`（与 ChartGeometry.noteVirtualY 同口径） */
-const noteMinBeat = (n: ChartNote, beatDisplay: number) =>
-  (n.type === "Slide" || n.type === "Long")
-    ? Math.min(...n.connections.map(c => trueBeat(c.beat, c.subBeat, beatDisplay)))
-    : trueBeat(n.beat, (n as { subBeat?: number }).subBeat, beatDisplay);
+const noteMinBeat = (n: ChartNote, beatDisplay: number) => {
+  if (n.type === "Slide" || n.type === "Long") {
+    // issue 271：锚点与画布显示投影同口径 —— 首尾悬空 hidden 已被掐掉，不把组左缘拽到它上面
+    return Math.min(...visibleConnections(n.connections).map(c => trueBeat(c.beat, c.subBeat, beatDisplay)));
+  }
+  return trueBeat(n.beat, (n as { subBeat?: number }).subBeat, beatDisplay);
+};
 const noteMinLane = (n: ChartNote) => {
   if (n.type !== "Slide" && n.type !== "Long") return (n as { lane: number }).lane;
   const vis = n.connections.filter(c => !isCanvasHiddenConn(c));

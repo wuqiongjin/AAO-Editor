@@ -197,3 +197,31 @@ describe('noteEditing - subBeat 单位（1/beatDisplay，评审修复）', () =>
     expect(out[0].beat).toBeCloseTo(5.5, 6);
   });
 });
+
+// issue 271：锚点按显示投影（首尾悬空 hidden 被掐掉）算，而不是原始 connections 全量
+describe('noteEditing - 首尾悬空 hidden 不参与粘贴锚点（issue 271）', () => {
+  it('前挂越界 hidden：可见头端点精确对齐锚点拍位，hidden 同步平移', () => {
+    const clip: ChartNote[] = [{
+      type: 'Slide',
+      connections: [
+        { beat: -2, lane: 5, hidden: true },
+        { beat: 1, lane: 5 },
+        { beat: 3, lane: 3 },
+      ],
+    }];
+    const out = shiftGroupToAnchor(clip, 4, 3, 4) as any[];
+    expect(out[0].connections.map((c: { beat: number }) => c.beat)).toEqual([1, 4, 6]);
+  });
+
+  it('全 hidden 退化滑条：回退原 connections（不塌成 Infinity / NaN）', () => {
+    const clip: ChartNote[] = [{
+      type: 'Slide',
+      connections: [
+        { beat: -2, lane: 1, hidden: true },
+        { beat: 2, lane: 3, hidden: true },
+      ],
+    }];
+    const out = shiftGroupToAnchor(clip, 4, 1, 4) as any[];
+    expect(out[0].connections.map((c: { beat: number }) => c.beat)).toEqual([4, 8]);
+  });
+});

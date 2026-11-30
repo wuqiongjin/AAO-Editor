@@ -1,7 +1,7 @@
 # 271 · 首尾悬空 `hidden` 越界导致整条滑条拖拽卡死与粘贴偏位
 
 Type: bug
-Status: open
+Status: resolved（2026-11-30 已实现并锁测；同日用户人工验收通过，票关闭）
 Blocked by: none
 Related: [ADR-0009 §2.2 / §5](../../../docs/adr/0009-SP绿条与段曲线模型.md) · [ADR-0014 §4](../../../docs/adr/0014-宽松谱面代码源数据与画布投影.md) · [ADR-0026 §3.2](../../../docs/adr/0026-上下翻转的时间反射语义.md) · [270](./270-镜像工具支持上下翻转（时间轴镜像）.md)
 
@@ -70,3 +70,10 @@ Related: [ADR-0009 §2.2 / §5](../../../docs/adr/0009-SP绿条与段曲线模�
 
 1. `tests/unit/chart/editing/NoteDragging.test.ts`：喂入上方复现代码 2（`hidden@-2, vis@1, vis@3`），`{kind: 'note'}` 整条横向拖 1 轨与上拖 `+0.5` 拍均 `ok: true`，位移后 `connections` 三点同步平移为 `hidden@-1.5, vis@1.5, vis@3.5`（`hidden` 未丢失、`slideUsesSpBand` 仍为 `true`）；可见端点自身拖入 `< 0` 或越过 `chartEndBeat` 时仍正常拦截回弹。
 2. `tests/unit/chart/editing/NoteEditing.test.ts` & `NoteReplacementRules.test.ts`：复制复现代码 2 的滑条粘贴至 `anchorBeat = 4`，可见头端点精确落在 `beat 4`（`hidden` 同步平移至 `beat 1`）；尾挂越界 `hidden`（如 `vis@1, vis@3, hidden@100`）粘贴至 `chartEndBeat = 10` 内合法位置时不被误拒，可见尾端点越过 `chartEndBeat` 时仍整组拒绝。
+
+## Comments
+
+- 2026-11-30 实现落地：`SlideSegments` 新增 `visibleConnections`（显示投影非空 → 投影；全 hidden 退化滑条 → 回退原 `connections`，防空数组 `±Infinity`），`NoteEditing.noteMinBeat`（`groupMinBeat` 同源）与 `ChartEndBounds.groupMaxBeat` 改走它；`NoteDragging.planDragMove` 整条平移时按 `displayConnections(conns).src` 取保留下标集合，被掐掉的首尾悬空 `hidden` 只随组平移、不参与 `inBeat` 与 `markWindow`，`nodes` 路径行为不变。`connections` 数据与 `hidden` 结点一字未删改，`slideUsesSpBand` 不受影响。
+- 2026-11-30 锁测：`NoteDragging.test.ts` 新增整条横拖 1 轨 / 上拖 0.5 拍 / 可见端点越界仍回弹三条；`NoteEditing.test.ts` 新增前挂越界 `hidden` 锚点与全 hidden 退化回退两条；粘贴用例落在 `PasteOverwrite.test.ts`（`pasteChartNotes` 的既有末端/锚点用例所在地，票面写的 `NoteReplacementRules.test.ts` 语义等价），覆盖 `anchorBeat=4 → [1,4,6]`、`hidden@100` 不误拒、可见尾 `12 > 10` 仍拒绝。`tsc -b` 0 error；全量 `vitest run` 5745 passed / 1 failed —— 唯一失败为与本票无关的 `SimChartScale` 计时护栏（并发全量下偶发超阈，单独重跑通过；`RendererPerf` 的 `planDragMove` 护栏本轮通过，改动前后单跑 0.94 / 1.06 ms 同量级）。
+- 2026-11-30 双轴 code-review 收尾：抽 `visibleConnections` 消掉三处回退重复；补注释说明全 hidden 回退与「窗口不再是被掐 `hidden` 落点键的严格超集」（③ 仍遍历它们，窗口外坐标不命中占位表）；`NoteEditing ↔ SlideSegments` 循环依赖为既有环（`NoteEditing → SpanCurve → SlideSegments → NoteEditing`）新增一条同对边，模块无顶层跨环使用，运行期安全。ADR-0009 §2.2「`planDragMove` 按原数组序」仅指数据/输出序，本次只改纵向边界判据，未改序，未修订 ADR。
+- 2026-11-30 用户人工验收通过（270 + 271 一起验收，未测出问题），票关闭。

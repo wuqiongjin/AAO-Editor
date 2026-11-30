@@ -4,6 +4,7 @@ import type { ChartNote, SelectionItem, SlideNote } from '@/src/chart/types';
 import { planDragMove, draggableFromItems, dragDeltaBeat, itemTrueBeat } from '@/src/chart/editing/NoteDragging';
 import { buildChainedSlide } from '@/src/chart/editing/SpanCurve';
 import { mirrorNote } from '@/src/chart/editing/NoteEditing';
+import { slideUsesSpBand } from '@/src/chart/editing/SlideSegments';
 
 const single = (beat: number, lane: number): ChartNote =>
   ({ type: 'Single', beat, lane, subBeat: 0 } as ChartNote);
@@ -1559,5 +1560,46 @@ describe('planDragMove · 首条 BPM 之前的边界（issue 63）', () => {
     expect(r.ok).toBe(true);
     const conns = (r.notes[0] as SlideNote).connections;
     expect(conns.map((p) => [p.beat, p.lane])).toEqual([[-3, 1], [2, 3], [4, 5]]);
+  });
+});
+
+// issue 271：首尾被显示投影掐掉的悬空 hidden 只随整条平移，不参与越界判据
+describe('planDragMove · 首尾悬空 hidden 越界（issue 271）', () => {
+  const hornSlide = (): ChartNote => ({
+    type: 'Slide',
+    connections: [
+      { beat: -2, lane: 5, hidden: true, subBeat: 0 },
+      { beat: 1, lane: 5, subBeat: 0 },
+      { beat: 3, lane: 3, subBeat: 0 },
+    ],
+  });
+
+  it('整条横拖 1 轨：不因 hidden@-2 回弹，三点同步平移且 hidden 保留', () => {
+    const notes: ChartNote[] = [hornSlide()];
+    const r = planDragMove(notes, noteSel(0), { dBeat: 0, dLane: 1 }, B);
+    expect(r.ok).toBe(true);
+    const s = r.notes[0] as SlideNote;
+    expect(s.connections.map(c => c.lane)).toEqual([6, 6, 4]);
+    expect(s.connections[0]!.hidden).toBe(true);
+    expect(slideUsesSpBand(s.connections)).toBe(true);
+  });
+
+  it('整条上拖 0.5 拍：悬空 hidden 随组平移，不阻断 inBeat', () => {
+    const notes: ChartNote[] = [hornSlide()];
+    const r = planDragMove(notes, noteSel(0), { dBeat: 0.5, dLane: 0 }, B);
+    expect(r.ok).toBe(true);
+    const s = r.notes[0] as SlideNote;
+    expect(s.connections.map(c => c.beat)).toEqual([-1.5, 1.5, 3.5]);
+    expect(slideUsesSpBand(s.connections)).toBe(true);
+  });
+
+  it('可见端点自身拖入 < 0 或越过谱面末端仍回弹（越界判据只放过悬空 hidden）', () => {
+    const notes: ChartNote[] = [hornSlide()];
+    const low = planDragMove(notes, noteSel(0), { dBeat: -2, dLane: 0 }, B); // 可见头 1 → -1
+    expect(low.ok).toBe(false);
+    expect(low.reason).toBe('out-of-bounds');
+    const high = planDragMove(notes, noteSel(0), { dBeat: 14, dLane: 0 }, B); // 可见尾 3 → 17 > 16
+    expect(high.ok).toBe(false);
+    expect(high.reason).toBe('out-of-bounds');
   });
 });

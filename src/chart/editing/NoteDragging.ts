@@ -8,7 +8,7 @@ import type { ChartNote, SelectionItem, SlideNote, LongNote, ConnectionNote } fr
 import { quantizeBeat } from '../geometry/ChartGeometry';
 import { mergeChainWithSlides } from './SlideCombination';
 import { applyPlacement, cleanReplacePosition, keyToolIdOf } from './NoteReplacementRules';
-import { slideSpans } from './SlideSegments';
+import { slideSpans, displayConnections } from './SlideSegments';
 import { isCanvasHiddenConn } from './NoteEditing';
 import { bendSpan, smoothBendSpan, countVisibleNodes, effectiveSpanParams, remapFreeSpanHidden, reprojectSpanParams, type SmoothPinchCursor } from './SpanCurve';
 import type { CurvePrecision } from './Easing';
@@ -313,16 +313,18 @@ export function planDragMove(
         const nextLane = c.lane + dLane;
         return { ...c, beat: c.beat + delta.dBeat, lane: nextLane };
       });
-      // 取**全部**结点（比"仅受动结点"宽）→ 窗口仍是落点键的超集，安全
-      for (const c of conns) markWindow(c.beat, c.subBeat || 0);
+      // issue 271：整条平移时，显示投影已掐掉的首尾悬空 hidden 只随组平移（可继续落在
+      // 时间原点之前 / 谱面末端之外），不参与窗口累积与越界判据；可见段自身仍照常校验。
+      // 全 hidden 退化滑条投影为空 → 回退原 connections（= 旧行为：全部结点照常校验）。
+      const displayProj = plan.kind === 'whole' ? displayConnections(conns) : null;
+      const keptConnIndices = displayProj && displayProj.conns.length > 0 ? new Set(displayProj.src) : null;
+      // 保留结点仍是"仅受动结点"的超集；被掐掉的悬空 hidden 不再拉宽窗口
+      // （③ 落点裁决仍遍历它们，但窗口外的坐标不会命中占位表）。
+      for (const c of (keptConnIndices ? displayProj!.conns : conns)) markWindow(c.beat, c.subBeat || 0);
       const touched = plan.kind === 'whole' ? conns.map((_, ci) => ci) : [...plan.conns];
       for (const ci of touched) {
-        const c = conns[ci];
-        const orig = n.connections[ci]!;
-        if (isCanvasHiddenConn(orig)) {
-          if (!inBeat(c.beat, c.subBeat || 0)) return fail('out-of-bounds');
-          continue;
-        }
+        if (keptConnIndices && !keptConnIndices.has(ci)) continue; // 被投影掐掉的悬空 hidden：不阻断 inBeat
+        const c = conns[ci]!;
         if (!inBeat(c.beat, c.subBeat || 0)) return fail('out-of-bounds');
       }
       if (plan.kind === 'nodes') {

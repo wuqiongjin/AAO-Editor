@@ -74,6 +74,16 @@ export function displayConnections(conns: SlideNote['connections']): {
 }
 
 /**
+ * 显示投影的**可见结点**；全 hidden 退化滑条（投影为空）回退原 `connections`。
+ * 供"按画布所见取边界"的判据共用（issue 271：拖拽越界 / 粘贴锚点 / 谱面末端），
+ * 不裁数据、只取极值口径；全 hidden 回退防空数组算出 `±Infinity`。
+ */
+export function visibleConnections(conns: SlideNote['connections']): SlideNote['connections'] {
+  const proj = displayConnections(conns).conns;
+  return proj.length > 0 ? proj : conns;
+}
+
+/**
  * 首 / 尾**可见**结点的原下标（无可见结点 → first = last = -1）。
  *
  * 端点款图标的判据（`renderSlideBody` / 选中描边 / 幽灵三处共用）：首尾"不得 hidden"原本由校验兜住，
