@@ -19,7 +19,9 @@ import { selectionCoversHit } from '../chart/editing/SelectionPredicates';
 import { freezeGestureCursor } from '../chart/editing/CanvasGesture';
 import { bandPolygonAt, rasterBandRuns, splitBandAtFolds, type BandRasterClipCss } from './slideBandGeometry';
 import { previewSpanConnections } from '../chart/editing/SpanCurve';
-import { spanParamFromCurveConfig } from '../chart/editing/CurveTool';
+import { curveBoxGhostNotes, spanParamFromCurveConfig } from '../chart/editing/CurveTool';
+import { combineSelectionGhost } from '../chart/editing/SlideCombination';
+import { expandWholeSlideItems } from '../chart/editing/ToolActionMatrix';
 import { bufferSizeFor } from './rasterScale';
 import type { RenderTarget } from './RenderTarget';
 import { drawGutterLabel, drawBpmSummary, layoutGutterLabel, layoutGutterLabelRight, layoutBpmGutter, clampGutterLabelX, clampGutterLabelRightX, clampGutterLabelY, bpmGutterYIntersectsCanvas, bpmLabelAnchorY, measureGutterLabelWidth, GUTTER_LABEL_FONT_PX } from './gutterLabels';
@@ -520,10 +522,13 @@ export function collectSelectionOutlines(c: Coords, rc: RenderCtx, visibleNotes:
         const inPreview = !inSel && inPreviewBox;                              // 未选中才额外多画一圈
         // 段（连接带）默认不是可点对象 → 只在**会对它表态的工具**下给 hover 反馈：
         //   ① 删除工具：拆条语义需要"这一段会被拆"的预告（用户 2026-09-09）；
-        //   ② 音符代码工具：点段会打开所属滑条的代码视图（§4 回退整条），段同样是"点得动"的目标。
-        // 其余工具态段完全不参与 hover，只有真正的结点有。
+        //   ② 音符代码工具：点段会打开所属滑条的代码视图（§4 回退整条），段同样是"点得动"的目标；
+        //   ③ 复制 / 剪切（issue 256 / 276 A2）：无幽灵预览，段上必须补 hover 才不出现零反馈盲区。
+        // 其余工具态段完全不参与 hover，只有真正的结点有（镜像 / 曲线靠结果幽灵表达；指针态
+        // 浏览谱面经过绿条不闪框——用户 2026-12-01 定案）。
         // 段被框选入选时照常按选中态绘制（inSel 分支，不受此限）。
-        const isHoverPart = (dangerTool || rc.armedTool === 'noteCode')
+        const isHoverPart = (dangerTool || rc.armedTool === 'noteCode'
+              || rc.armedTool === 'copy' || rc.armedTool === 'cut')
             && hv?.kind === 'slideRegion' && hv.connIndex === realStart;
         if (!inSel && !isHoverPart && !inPreview) continue;
         // 该段的轮廓 = **一整条封闭图形**（issue 77 三轮，用户截图反馈）：
@@ -1362,6 +1367,62 @@ function drawMirrorPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderC
   }
 }
 
+/**
+ * issue 276 / ADR-0002 §4：`slide` / `curve` 的**批量结果**幽灵（选区命中 / 框选拖拽）。
+ * 这两种工具命中选区、或在框选期间松手时执行的是批量动作（`clickOps` / `curveToolClickOps` /
+ * `boxSelectOps`），预览必须画批量结果，而不是光标吸附格处的孤立单格幽灵：
+ * - `slide` = `combineSelectionIntoSlide` 口径（来源 ≥ 2 才成条）；
+ * - `curve` = `curveBoxOps` 口径（组合 + 选中既有滑条全段应用当前配置）。
+ * 与执行共用 SlideCombination / CurveTool 的纯函数核心，只产出变更滑条，不复制全谱。
+ * 对象预览不消费栅格落点 `pos` → 放在 `renderToolPreview` 前半段；批量成立时连锚点连线一并
+ * 让位（Q4=1：已挂首击锚点仍以批量动作为先）。
+ *
+ * @returns `'handled'` = 已按批量结果绘制（框选期无结果也返回它——框角不得再画孤立端点，
+ *          只留 `collectSelectionOutlines` 的框选高亮）；
+ *          `'fallback'` = 命中选区但批量不成立（来源 < 2 / 无实际变更）→ 走工具自身回落；
+ *          `null` = 不在批量场景。
+ */
+function drawSlideCurveBatchPreview(
+  ctx: CanvasRenderingContext2D,
+  c: Coords,
+  rc: RenderCtx,
+): 'handled' | 'fallback' | null {
+  const sliding = rc.armedTool === 'slide';
+  const curving = rc.armedTool === 'curve' && !rc.penActive;
+  if (!sliding && !curving) return null;
+
+  let items: SelectionItem[];
+  const inBox = rc.selectionBox !== null;
+  if (rc.selectionBox) {
+    // 框选与松手执行同源：松手时 `boxSelectOps` 就吃这一份框内条目
+    items = computeItemsInBox(rc.selectionBox, {
+      geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay, notes: rc.notes,
+    });
+  } else {
+    const hit = previewHoverHit(rc);
+    if (!hit || !selectionCoversHit(hit, rc.selectedItems)) return null;
+    // 与执行同源：curve 的单击档先展开整条滑条（`curveToolClickOps`），slide 的
+    // `combineSelectionIntoSlide` 直接把整条 `{kind:'note'}` 滑条当吸入来源。
+    items = curving ? expandWholeSlideItems(rc.notes, rc.selectedItems) : rc.selectedItems;
+  }
+
+  let ghosts: ChartNote[];
+  if (sliding) {
+    const combined = combineSelectionGhost(rc.notes, items);
+    ghosts = combined ? [combined.slide] : [];
+  } else {
+    ghosts = curveBoxGhostNotes(rc.notes, items, rc.curveConfig ?? null, rc.beatDisplay);
+  }
+  if (ghosts.length > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    drawGhostNotes(ctx, c, rc, ghosts);
+    ctx.restore();
+  }
+  if (inBox) return 'handled';
+  return ghosts.length > 0 ? 'handled' : 'fallback';
+}
+
 /** 工具态预览：光标/框选处绘制低透明度结果幽灵（ADR-0002 §4） */
 export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
   // ── 前半段：不依赖栅格落点 `pos` 的对象 / 手势预览 ──────────────────────────────
@@ -1392,14 +1453,21 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
     return;
   }
 
-  // issue 275：曲线工具态、**无挂起首击锚点**时悬停选区外既有滑条段 = 点击语义是「按当前配置
+  // issue 276：slide / curve 命中已有选区或拖拽框选期间的批量结果预览（组合 / 全段应用）。
+  // 与镜像同理，预览对象是**既有音符 / 框内结果**，不依赖栅格落点 → 放在 `if (!pos) return;` 之前；
+  // 批量成立时直接返回（隐藏光标孤立端点与锚点连线，Q4=1）。
+  if (drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
+
+  // issue 275：曲线工具态、**无挂起首击锚点**时悬停既有滑条段 = 点击语义是「按当前配置
   // 就地重烘焙该段」（`CurveTool.curveToolClickOps` 的 slideRegion 分支）——预览必须画那一段的
   // 曲线幽灵，而不是光标格处的孤立端点。命中读 `rc.hoverItem`（组件按 hoverPos 现算注入，含
   // 大弧鼓出 0..6 轨外的带体命中），仅旧调用方未传时兜底 `findItemAt`；对象预览不依赖栅格落点
   // `pos` → 放在前半段。已挂草稿时走后半段既有「锚点→光标」待落子预览（两击成条优先）。
+  // issue 276：命中选区但批量档无实际变更时（上面的 batch 预览返回 fallback），执行侧同样
+  // 落到本分支 → 这里不再排除选区内命中，保证预览与 `curveToolClickOps` 的回落顺序一致。
   if (rc.armedTool === 'curve' && !rc.penActive && !(rc.curveDraft?.points.length) && rc.curveConfig) {
     const hit = previewHoverHit(rc);
-    if (hit?.kind === 'slideRegion' && !selectionCoversHit(hit, rc.selectedItems)) {
+    if (hit?.kind === 'slideRegion') {
       const target = rc.notes[hit.noteIndex];
       if (target && (target.type === 'Slide' || target.type === 'Long')) {
         const id = regionIdentity(target.connections, hit.connIndex);

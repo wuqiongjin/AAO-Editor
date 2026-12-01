@@ -8,6 +8,8 @@ import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/renderin
 import type { RenderCtx } from '@/src/rendering/types';
 import type { ChartNote, SelectionItem } from '@/src/chart/types';
 import type { CurveConfig, CurveDraft } from '@/src/chart/editing/CurveTool';
+import { spanParamFromCurveConfig } from '@/src/chart/editing/CurveTool';
+import { regenerateSpan } from '@/src/chart/editing/SpanCurve';
 import { makeNoopCtx } from '@/tests/support/canvas';
 
 const bpm120 = [{ beat: 0, bpm: 120 }];
@@ -30,6 +32,10 @@ interface SceneOpts {
   noteSize?: number;
   /** 悬停命中项（issue 275：曲线预览读它；不传 = 维持旧行为 null） */
   hoverItem?: SelectionItem | null;
+  /** 已有选区（issue 276：slide / curve 命中选区内条目的批量预览） */
+  selectedItems?: SelectionItem[];
+  /** 框选手势进行中的矩形（issue 276：slide / curve 框选期结果预览） */
+  selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;
 }
@@ -52,8 +58,8 @@ function scene(opts: SceneOpts) {
     beatDisplay: BEAT_DISPLAY,
     chartEndBeat: 100,
     notes,
-    selectedItems: [],
-    selectionBox: null,
+    selectedItems: opts.selectedItems ?? [],
+    selectionBox: opts.selectionBox ?? null,
     slideBuffer: opts.slideBuffer ?? null,
     hoverPos: at && opts.hover !== null ? { cx: at.x, cy: at.y } : null,
     hoverItem: opts.hoverItem ?? null,
@@ -330,5 +336,182 @@ describe('曲线工具态悬停既有滑条段（issue 275）', () => {
     expectNode(s.cap.renders[0], s, 4, 52);
     expectNode(s.cap.renders[1], s, 2, 48);
     expectNode(s.cap.renders[2], s, 4, 52);
+  });
+});
+
+describe('issue 276 · slide / curve 命中选区与框选拖拽的批量预览', () => {
+  const CFG: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
+  const single = (beat: number, lane: number): ChartNote => ({ type: 'Single', beat, lane, subBeat: 0 });
+  const noteSel = (...idx: number[]): SelectionItem[] => idx.map((noteIndex) => ({ kind: 'note' as const, noteIndex }));
+  const band = ICONS.slideBand;
+
+  /** 结点幽灵位置断言（端点款 + 该 lane/beat 的画布坐标） */
+  const expectNodeAt = (render: unknown, s: ReturnType<typeof scene>, lane: number, beat: number) => {
+    const p = s.c.virtualToCanvas(s.c.getNoteVirtualX(lane), s.c.getNoteVirtualY(beat, 0));
+    expect(render).toMatchObject({ src: ICONS.slideEndpointFor(lane).src, canvasX: p.x, canvasY: p.y });
+  };
+  /** 框住若干 lane/beat 点的画布矩形（四周留 10px） */
+  const boxAround = (s: ReturnType<typeof scene>, pts: { lane: number; beat: number }[]) => {
+    const xy = pts.map((p) => s.c.virtualToCanvas(s.c.getNoteVirtualX(p.lane), s.c.getNoteVirtualY(p.beat, 0)));
+    const xs = xy.map((p) => p.x), ys = xy.map((p) => p.y);
+    return { x1: Math.min(...xs) - 10, y1: Math.min(...ys) - 10, x2: Math.max(...xs) + 10, y2: Math.max(...ys) + 10 };
+  };
+
+  it('slide 悬停选区内（来源 ≥ 2）→ 画组合滑条幽灵，不画光标孤立端点', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'slide', hover: { lane: 3, beat: 22 }, notes,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1),
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(3); // 连接带 + 组合滑条两端点
+    expect(srcOf(s.cap.renders[0])).toBe(band.src);
+    expectNodeAt(s.cap.renders[1], s, 2, 20);
+    expectNodeAt(s.cap.renders[2], s, 4, 24);
+  });
+
+  it('slide 来源 < 2 → 回落到光标两击端点幽灵（不误画组合）', () => {
+    const notes = [single(20, 2)];
+    const s = scene({
+      tool: 'slide', hover: { lane: 3, beat: 24 }, notes,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0),
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(1);
+    expectNodeAt(s.cap.renders[0], s, 3, 24);
+  });
+
+  it('已挂首击锚点 + 悬停选区内 → 组合幽灵优先，不画锚点连线与光标端点（Q4=1）', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'slide', hover: { lane: 3, beat: 22 }, notes,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1),
+      slideBuffer: { beat: 10, lane: 0, subBeat: 0 },
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(3); // 若锚点预览生效会多出锚点→光标带 + 光标端点
+    expect(srcOf(s.cap.renders[0])).toBe(band.src);
+    expectNodeAt(s.cap.renders[1], s, 2, 20);
+    expectNodeAt(s.cap.renders[2], s, 4, 24);
+  });
+
+  it('轨外命中（hoverPos = null，仅 hoverItem）仍按选区组合出幽灵', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'slide', hover: null, notes,
+      hoverItem: { kind: 'note', noteIndex: 1 }, selectedItems: noteSel(0, 1),
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(3);
+    expectNodeAt(s.cap.renders[1], s, 2, 20);
+    expectNodeAt(s.cap.renders[2], s, 4, 24);
+  });
+
+  it('curve 悬停选区内（来源 ≥ 2）→ 组合并按当前配置烘焙的滑条幽灵', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1), curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    // SP 带在 node 环境不落 sprite；组合产物按配置烘焙出 hidden 点 → 只剩两端可见结点
+    expect(s.cap.renders).toHaveLength(2);
+    expect(s.cap.renders.some((r) => srcOf(r) === band.src)).toBe(false);
+    expectNodeAt(s.cap.renders[0], s, 2, 20);
+    expectNodeAt(s.cap.renders[1], s, 4, 24);
+  });
+
+  it('curve 选中一条既有滑条（不可组合）→ 整条逐段应用配置的重烘焙幽灵', () => {
+    const slide: ChartNote = {
+      type: 'Slide',
+      connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 6, subBeat: 0 }],
+    };
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes: [slide],
+      hoverItem: { kind: 'slideRegion', noteIndex: 0, connIndex: 0 },
+      selectedItems: noteSel(0), curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(2);
+    expect(s.cap.renders.some((r) => srcOf(r) === band.src)).toBe(false);
+    expectNodeAt(s.cap.renders[0], s, 0, 20);
+    expectNodeAt(s.cap.renders[1], s, 6, 24);
+  });
+
+  it('curve 选集与当前配置已等价（无实际变更）→ 回落单段重烘焙幽灵', () => {
+    const base = {
+      type: 'Slide' as const,
+      connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 6, subBeat: 0 }],
+    };
+    const seeded = regenerateSpan(base, 0, spanParamFromCurveConfig(CFG), BEAT_DISPLAY) as ChartNote;
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes: [seeded],
+      hoverItem: { kind: 'slideRegion', noteIndex: 0, connIndex: 0 },
+      selectedItems: [{ kind: 'slideRegion', noteIndex: 0, connIndex: 0 }], curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    // 批量档 no-op → 按 curveToolClickOps 顺序落回「命中段重烘焙」，仍是该段两端点
+    expect(s.cap.renders).toHaveLength(2);
+    expectNodeAt(s.cap.renders[0], s, 0, 20);
+    expectNodeAt(s.cap.renders[1], s, 6, 24);
+  });
+
+  it('curve 已挂首击锚点 + 悬停选区内 → 批量幽灵优先，不画锚点→光标待落子预览（Q4=1）', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1), curveConfig: CFG,
+      curveDraft: { points: [{ beat: 10, lane: 0, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    // 若草稿优先会画「落点端点 + 锚点→光标 live 曲线」；批量档只留组合烘焙结果两端点
+    expect(s.cap.renders).toHaveLength(2);
+    expect(s.cap.renders.some((r) => srcOf(r) === band.src)).toBe(false);
+    expectNodeAt(s.cap.renders[0], s, 2, 20);
+    expectNodeAt(s.cap.renders[1], s, 4, 24);
+  });
+
+  it('curve 轨外命中（hoverPos = null，仅 hoverItem）仍按选区组合出幽灵', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'curve', hover: null, notes,
+      hoverItem: { kind: 'note', noteIndex: 1 }, selectedItems: noteSel(0, 1), curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(2);
+    expectNodeAt(s.cap.renders[0], s, 2, 20);
+    expectNodeAt(s.cap.renders[1], s, 4, 24);
+  });
+
+  it('curve Shift+拖框选 → 框内组合结果幽灵，且不画框角孤立端点', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes, curveConfig: CFG,
+    });
+    s.rc.selectionBox = boxAround(s, [{ lane: 2, beat: 20 }, { lane: 4, beat: 24 }]);
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(2);
+    expect(s.cap.renders.some((r) => srcOf(r) === band.src)).toBe(false);
+    expectNodeAt(s.cap.renders[0], s, 2, 20);
+    expectNodeAt(s.cap.renders[1], s, 4, 24);
+  });
+
+  it('slide 框选不足 2 个来源 → 不画孤立端点（只留框选高亮）', () => {
+    const notes = [single(20, 3)];
+    const s = scene({ tool: 'slide', hover: { lane: 3, beat: 20 }, notes });
+    s.rc.selectionBox = boxAround(s, [{ lane: 3, beat: 20 }]);
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(0);
+  });
+
+  it('键型工具命中选区内维持光标单颗幽灵（现状锁：不画批量结果）', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'single', hover: { lane: 3, beat: 22 }, notes,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1),
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(1);
+    expect(srcOf(s.cap.renders[0])).toBe(ICONS.tapFor(3).src);
   });
 });

@@ -102,6 +102,16 @@ export interface SlideCombineResult {
   message?: string;
 }
 
+/** 组合核心产物（执行与幽灵预览共用；不含 `newNotes`，避免热路径复制全谱） */
+interface SlideCombineCore {
+  /** 最终链接点（含与既有滑条的级联接合）；null = 组合不成立 */
+  connections: ConnectionNote[] | null;
+  /** 被消耗的原 `notes` 下标（键音符 + 被触碰滑条 + 级联接合的既有滑条） */
+  consumed: Set<number>;
+  /** 组合链的结点数（接合前，用于既有提示文案） */
+  nodeCount: number;
+}
+
 const sameConn = (
   a: { beat: number; lane: number; subBeat?: number },
   b: { beat: number; lane: number; subBeat?: number },
@@ -123,6 +133,43 @@ export function combineSelectionIntoSlide(
   notes: ChartNote[],
   items: SelectionItem[],
 ): SlideCombineResult {
+  const core = computeSlideCombine(notes, items);
+  if (!core.connections) {
+    return { shouldCombine: false, newNotes: notes, message: '组合来源不足 2 个' };
+  }
+  const newNotes: ChartNote[] = [];
+  for (let i = 0; i < notes.length; i++) {
+    if (!core.consumed.has(i)) newNotes.push(notes[i]!);
+  }
+  newNotes.push({ type: 'Slide', connections: core.connections } as SlideNote);
+  return {
+    shouldCombine: true,
+    newNotes,
+    slideIndex: newNotes.length - 1,
+    message: `框选组合 ${core.nodeCount} 个来源成滑条`,
+  };
+}
+
+/**
+ * issue 276：组合的**幽灵预览**（与 `combineSelectionIntoSlide` 同一核心）。
+ * 只产出组合后的滑条本身 + 被消耗的下标，不重建 `newNotes`（渲染热路径避免全谱数组复制）；
+ * `consumed` 让 curve 幽灵跳过已被组合吸收的旧滑条，防止同一目标既画旧形态又画新形态。
+ */
+export function combineSelectionGhost(
+  notes: readonly ChartNote[],
+  items: readonly SelectionItem[],
+): { slide: SlideNote; consumed: ReadonlySet<number> } | null {
+  const core = computeSlideCombine(notes, items);
+  return core.connections
+    ? { slide: { type: 'Slide', connections: core.connections } as SlideNote, consumed: core.consumed }
+    : null;
+}
+
+/** 组合链核心：来源收集 → K 路保序归并 → 去重 → 与既有滑条级联接合 */
+function computeSlideCombine(
+  notes: readonly ChartNote[],
+  items: readonly SelectionItem[],
+): SlideCombineCore {
   const keyIdxs = new Set<number>();
   const slideIdxs = new Set<number>();
   for (const it of items) {
@@ -135,9 +182,7 @@ export function combineSelectionIntoSlide(
     // slideRegion：不参与不消耗
   }
   // 来源计数（§4）：键音符 + 被触碰滑条 ≥2
-  if (keyIdxs.size + slideIdxs.size < 2) {
-    return { shouldCombine: false, newNotes: notes, message: '组合来源不足 2 个' };
-  }
+  if (keyIdxs.size + slideIdxs.size < 2) return { connections: null, consumed: new Set(), nodeCount: 0 };
 
   // 成链块：键音符 = 单例块；被触碰滑条 = 保序块（宿主形状不被重排）
   const blocks: ChainPoint[][] = [];
@@ -174,32 +219,19 @@ export function combineSelectionIntoSlide(
       dedup.push({ ...p });
     }
   }
-  if (dedup.length < 2) {
-    return { shouldCombine: false, newNotes: notes, message: '组合来源不足 2 个' };
-  }
+  if (dedup.length < 2) return { connections: null, consumed: new Set(), nodeCount: 0 };
   const last = dedup.length - 1;
   const conns = dedup.map((p, k) => connFromPoint(p, k === 0 ? 'start' : k === last ? 'end' : 'middle'));
 
-  // 残留重建（五轮修订 = 无拆条）：来源（键音符 + 被触碰滑条）本体消耗，其余原样保留（结构共享）
-  const consumedNow = new Set<number>([...keyIdxs, ...slideIdxs]);
-  const rest: ChartNote[] = [];
-  for (let i = 0; i < notes.length; i++) {
-    if (consumedNow.has(i)) continue;
-    rest.push(notes[i]);
-  }
-  // 与未被触碰的既有滑条仍走 §3 接合（链端点重合 → 级联合并）
-  const merged = mergeChainWithSlides(rest, conns);
-  const mergedSet = new Set(merged.consumed);
-  const type = 'Slide' as const;
-  const newNotes = [
-    ...rest.filter((_, k) => !mergedSet.has(k)),
-    { type, connections: merged.connections } as SlideNote,
-  ];
+  // 与未被触碰的既有滑条仍走 §3 接合（链端点重合 → 级联合并）。
+  // 直接拿原数组 + 排除被消耗来源（而不是先重建 rest）：执行与幽灵共用同一份，
+  // 且 `merged.consumed` 天然是原下标，后续过滤一处即可。
+  const consumedSources = [...keyIdxs, ...slideIdxs];
+  const merged = mergeChainWithSlides(notes, conns, consumedSources);
   return {
-    shouldCombine: true,
-    newNotes,
-    slideIndex: newNotes.length - 1,
-    message: `框选组合 ${conns.length} 个来源成滑条`,
+    connections: merged.connections,
+    consumed: new Set([...consumedSources, ...merged.consumed]),
+    nodeCount: conns.length,
   };
 }
 
@@ -213,21 +245,28 @@ export function combineSelectionIntoSlide(
  * @param exclude 不参与合并的 notes 下标（拖拽接合时排除被拖滑条自身，防自合并）
  */
 export function mergeChainWithSlides(
-  notes: ChartNote[],
+  notes: readonly ChartNote[],
   chain: ConnectionNote[],
   exclude: readonly number[] = [],
 ): { connections: ConnectionNote[]; type: 'Slide' | 'Long'; consumed: number[] } {
   const skip = new Set(exclude);
   let out = [...chain];
-  let type: 'Slide' | 'Long' = 'Slide';
-  const pool = notes.map((n, i) => ({ n, idx: i })); // 工作副本（仅 splice；idx=在 notes 中的原下标）
+  const type: 'Slide' | 'Long' = 'Slide';
+  // 工作副本只收候选滑条（含原下标；idx=在 notes 中的原下标）——纯滑条扫描，
+  // 不为整谱建索引对象（issue 276：幽灵预览每帧走本函数，别让它变成全谱分配热点）
+  const pool: { n: ChartNote; idx: number }[] = [];
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i]!;
+    if (n.type === 'Slide' || n.type === 'Long') pool.push({ n, idx: i });
+  }
   const consumed: number[] = [];
   let merged = true;
   while (merged) {
     merged = false;
     for (let i = 0; i < pool.length; i++) {
-      if (skip.has(pool[i].idx)) continue;
-      const n = pool[i].n;
+      const cand = pool[i]!;
+      if (skip.has(cand.idx)) continue;
+      const n = cand.n;
       if (n.type !== 'Slide' && n.type !== 'Long') continue;
       const cs = n.connections;
       if (cs.length < 2) continue;
@@ -236,7 +275,7 @@ export function mergeChainWithSlides(
       if (sameConn(tail, out[0])) {
         const pathway: ConnectionNote = { beat: tail.beat, lane: tail.lane, subBeat: tail.subBeat || 0, hidden: false };
         out = [...cs.slice(0, -1), pathway, ...out.slice(1)];
-        consumed.push(pool[i].idx);
+        consumed.push(cand.idx);
         pool.splice(i, 1);
         merged = true;
         break;
@@ -244,7 +283,7 @@ export function mergeChainWithSlides(
       if (sameConn(head, out[out.length - 1])) {
         const pathway: ConnectionNote = { beat: head.beat, lane: head.lane, subBeat: head.subBeat || 0, hidden: false };
         out = [...out.slice(0, -1), pathway, ...cs.slice(1)];
-        consumed.push(pool[i].idx);
+        consumed.push(cand.idx);
         pool.splice(i, 1);
         merged = true;
         break;

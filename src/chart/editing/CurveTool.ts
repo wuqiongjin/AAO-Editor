@@ -4,7 +4,7 @@
 import type { ChartNote, ConnectionNote, SelectionItem, SlideNote, LongNote, SpanParam, TemplateExtraValue } from '../types';
 import { removeOverlappedNotes } from './NoteReplacementRules';
 import { noteEqual } from './NotesEqual';
-import { combineSelectionIntoSlide, compareAbsorbable, mergeChainWithSlides } from './SlideCombination';
+import { combineSelectionGhost, combineSelectionIntoSlide, compareAbsorbable, mergeChainWithSlides } from './SlideCombination';
 import { slideSpans, regionIdentity } from './SlideSegments';
 import {
   applyParamToAllSpans, bakeSpanPoints, connTrueBeat,
@@ -383,26 +383,65 @@ export function curveBoxOps(
   if (items.length === 0) return [];
   const param = spanParamFromCurveConfig(config);
   const comb = combineSelectionIntoSlide(notes, items);
-  let newNotes = comb.shouldCombine ? comb.newNotes : notes;
+  const newNotes = comb.shouldCombine ? comb.newNotes : notes;
   let changed = comb.shouldCombine;
-  const targetIdx = new Set<number>(items
-    .map((it) => it.noteIndex)
-    .filter((idx) => {
-      const n = notes[idx];
-      return !!n && (n.type === 'Slide' || n.type === 'Long');
-    }));
-  if (comb.shouldCombine && comb.slideIndex !== undefined) targetIdx.add(comb.slideIndex);
-  for (const idx of targetIdx) {
-    const n = newNotes[idx];
-    if (!n || (n.type !== 'Slide' && n.type !== 'Long')) continue;
-    const next = applyParamToAllSpans(n as SlideNote | LongNote, param, beatDisplay);
-    if (next !== n) {
-      newNotes = newNotes.map((x, i) => (i === idx ? next : x));
-      changed = true;
-    }
+  // 目标滑条按**对象引用**定位（issue 276 自检 3）：组合会摘除被消耗音符，newNotes 下标整体前移，
+  // 沿用旧下标会指到别的音符 → 打偏或漏刷（框选天然含结点不触发，手工点选 slideRegion 加选可触发）。
+  const targets = new Set<ChartNote>();
+  for (const it of items) {
+    const n = notes[it.noteIndex];
+    if (n && (n.type === 'Slide' || n.type === 'Long')) targets.add(n);
   }
+  if (comb.shouldCombine && comb.slideIndex !== undefined) {
+    const made = newNotes[comb.slideIndex];
+    if (made) targets.add(made);
+  }
+  const next = newNotes.map((n) => {
+    if (!targets.has(n) || (n.type !== 'Slide' && n.type !== 'Long')) return n;
+    const applied = applyParamToAllSpans(n, param, beatDisplay);
+    // 语义比对而非引用比对（regenerateSpan 恒产新对象）：等价重应用 = 无实际变更，
+    // 不写快照（与 issue 275 点段重应用保 pristine 同口径）
+    if (noteEqual(n, applied)) return n;
+    changed = true;
+    return applied;
+  });
   if (!changed) return [];
-  return [{ t: 'setNotes', notes: newNotes }, clearSel];
+  return [{ t: 'setNotes', notes: next }, clearSel];
+}
+
+/**
+ * issue 276：`curve` 的选区/框选批量结果幽灵（与 `curveBoxOps` **同一口径**，但不复制全谱）——
+ * 组合产物 + 被选中既有滑条逐段应用当前配置，只返回**实际变更**的滑条。
+ * 空数组 = 无实际变更（来源 < 2 且无滑条命中 / 配置与既有段等价），调用方按
+ * `curveToolClickOps` 顺序回落到单段重烘焙或光标端点预览。
+ */
+export function curveBoxGhostNotes(
+  notes: readonly ChartNote[],
+  items: readonly SelectionItem[],
+  config: CurveConfig | null,
+  beatDisplay: number,
+): (SlideNote | LongNote)[] {
+  if (items.length === 0) return [];
+  const combined = combineSelectionGhost(notes, items);
+  const param = config ? spanParamFromCurveConfig(config) : null;
+  const consumed = combined?.consumed;
+  const out: (SlideNote | LongNote)[] = [];
+  const seen = new Set<number>();
+  for (const it of items) {
+    if (seen.has(it.noteIndex)) continue;
+    seen.add(it.noteIndex);
+    // 缺少配置 = `combineOps` 档（纯组合）；被组合吸收的既有滑条不再单独预览
+    if (!param || consumed?.has(it.noteIndex)) continue;
+    const n = notes[it.noteIndex];
+    if (!n || (n.type !== 'Slide' && n.type !== 'Long')) continue;
+    const applied = applyParamToAllSpans(n, param, beatDisplay);
+    if (!noteEqual(n, applied)) out.push(applied);
+  }
+  if (combined) {
+    const made = param ? applyParamToAllSpans(combined.slide, param, beatDisplay) : combined.slide;
+    out.push(made);
+  }
+  return out;
 }
 
 /**
@@ -430,7 +469,11 @@ export function curveToolClickOps(
     const ops = input.curveConfig
       ? curveBoxOps(notes, actionItems, input.curveConfig, beatDisplay)
       : combineOps(notes, actionItems);
-    if (ops.length > 0) return ops;
+    if (ops.length > 0) {
+      // issue 276：批量动作已消费这一击 → 挂起的首击锚点一并清理
+      // （同 `combineOps` 的 setSlideBuffer 口径，避免留下悬空草稿）
+      return input.curveDraft ? [...ops, { t: 'setCurveBuffer', draft: null }] : ops;
+    }
   }
   if (!input.curveDraft && hit && hit.kind === 'slideRegion' && input.curveConfig) {
     const target = notes[hit.noteIndex];

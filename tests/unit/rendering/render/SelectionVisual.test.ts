@@ -273,7 +273,7 @@ describe('hover 描边层级（issue 56 c）', () => {
     expect(out.map(o => o.mode)).toEqual(['selected', 'hover']);
   });
 
-  it('hover 滑条：结点任何工具态都画；段只在删除工具下画（用户 2026-09-09）', () => {
+  it('hover 滑条：结点任何工具态都画；段只在删除 / 音符代码 / 复制 / 剪切工具下画（issue 56 / 276）', () => {
     const notes = [slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }, { lane: 6, beat: 14 }])];
     const nodeHover: SelectionItem = { kind: 'slideNode', noteIndex: 0, connIndex: 1 };
     const regionHover: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
@@ -284,14 +284,37 @@ describe('hover 描边层级（issue 56 c）', () => {
       expect(out).toHaveLength(1);
       expect(out[0]!.shape).toBe('rect');
     }
-    // 段（连接带）不是可点对象 → 除删除工具外一律无 hover
-    for (const tool of [null, 'single', 'mirror', 'slide', 'bpm']) {
-      expect(outlinesOf({ notes, hover: regionHover, armedTool: tool })).toHaveLength(0);
+    // 段（连接带）不是"所有工具都点得动" → 只有会对它表态的工具给 hover。
+    // 镜像 / 曲线靠结果幽灵表达；指针态浏览谱面经过绿条不闪框（issue 276 A2 定案）。
+    for (const tool of [null, 'single', 'mirror', 'curve', 'slide', 'bpm', 'paste']) {
+      expect(outlinesOf({ notes, hover: regionHover, armedTool: tool }), `工具 ${String(tool)}`).toHaveLength(0);
+    }
+    // issue 256 / 276：复制 / 剪切无幽灵预览，段上必须补浅黄 hover（否则零反馈盲区）
+    for (const tool of ['copy', 'cut']) {
+      const out = outlinesOf({ notes, hover: regionHover, armedTool: tool });
+      expect(out).toHaveLength(1);
+      expect(out[0]!.shape).toBe('quad');
+      expect(out[0]!.mode).toBe('hover');
     }
     const danger = outlinesOf({ notes, hover: regionHover, armedTool: 'delete' });
     expect(danger).toHaveLength(1);
     expect(danger[0]!.shape).toBe('quad');
     expect(danger[0]!.mode).toBe('danger');
+  });
+
+  it('issue 276：复制 / 剪切悬停已选中的段 → selected + hover 两圈；右键按住仍优先 danger', () => {
+    const notes = [slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }])];
+    const regionHover: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
+    const select = [regionHover];
+    for (const tool of ['copy', 'cut']) {
+      const out = outlinesOf({ notes, select, hover: regionHover, armedTool: tool });
+      expect(out.map(o => o.mode), tool).toEqual(['selected', 'hover']);
+    }
+    for (const tool of ['copy', 'cut']) {
+      const out = outlinesOf({ notes, select, hover: regionHover, armedTool: tool, rightButtonHeld: true });
+      expect(out).toHaveLength(1); // 两圈同转 danger → 去重成一圈
+      expect(out[0]!.mode).toBe('danger');
+    }
   });
 
   it('段被框选入选后照常按选中态绘制（不受"段无 hover"影响）', () => {

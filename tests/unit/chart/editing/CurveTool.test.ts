@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { repoRoot } from '@/tests/support/source';
-import type { ChartNote, SlideNote } from '@/src/chart/types';
+import type { ChartNote, SlideNote, SelectionItem } from '@/src/chart/types';
 import { ChartGeometry } from '@/src/chart/geometry/ChartGeometry';
 import {
   resolvePressIntent, resolveReleaseIntent, penAppendSamples,
@@ -856,6 +856,62 @@ describe('issue 275 · 点/悬停既有滑条段（草稿优先、无变化不�
     const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
     const edited = setNotes.notes[1] as SlideNote;
     expect(effectiveSpanParams(edited)[0]).toEqual({ kind: 'easing', ...CFG });
+  });
+});
+
+describe('issue 276 · 选区批量档的草稿清理与组合后下标（自检 3）', () => {
+  it('命中选区内走批量档时清掉挂起的曲线草稿（不留悬空锚点）', () => {
+    const notes: ChartNote[] = [
+      bpmAt0,
+      { type: 'Single', beat: 1, lane: 1, subBeat: 0 },
+      { type: 'Single', beat: 2, lane: 2, subBeat: 0 },
+    ];
+    const draft: CurveDraft = { points: [{ beat: 5, lane: 3, subBeat: 0 }], params: {}, noteIndex: null };
+    const ops = input({
+      notes, hit: { kind: 'note', noteIndex: 1 }, pos: { beat: 1, lane: 1 }, curveDraft: draft,
+      selectedItems: [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }],
+    });
+    expect(ops.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('无草稿时批量档不额外发 setCurveBuffer（不制造空 op）', () => {
+    const notes: ChartNote[] = [
+      bpmAt0,
+      { type: 'Single', beat: 1, lane: 1, subBeat: 0 },
+      { type: 'Single', beat: 2, lane: 2, subBeat: 0 },
+    ];
+    const ops = input({
+      notes, hit: { kind: 'note', noteIndex: 1 }, pos: { beat: 1, lane: 1 }, curveDraft: null,
+      selectedItems: [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }],
+    });
+    expect(ops.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(ops.some((o) => o.t === 'setCurveBuffer')).toBe(false);
+  });
+
+  it('组合摘除前序音符后，仅选中 slideRegion 的既有滑条仍被全段应用（不按旧下标打偏/漏刷）', () => {
+    const filler = (beat: number): ChartNote => ({ type: 'Single', beat, lane: 1, subBeat: 0 });
+    const untouched: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 4, subBeat: 0 }],
+    };
+    const notes: ChartNote[] = [
+      bpmAt0, filler(2), filler(3), filler(4), filler(5), // 0..4（不被选）
+      { type: 'Single', beat: 10, lane: 2, subBeat: 0 },  // 5：可组合来源
+      { type: 'Single', beat: 11, lane: 3, subBeat: 0 },  // 6：可组合来源
+      filler(12), filler(13),                             // 7 / 8
+      untouched,                                          // 9：仅 slideRegion 入选
+    ];
+    const items: SelectionItem[] = [
+      { kind: 'note', noteIndex: 5 }, { kind: 'note', noteIndex: 6 },
+      { kind: 'slideRegion', noteIndex: 9, connIndex: 0 },
+    ];
+    const ops = boxSelectOps('curve', notes, items, [], CFG, 4);
+    const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
+    const slides = setNotes.notes.filter((n) => n.type === 'Slide') as SlideNote[];
+    expect(slides).toHaveLength(2); // 组合产物 + 未被消耗的既有滑条
+    // 组合会摘掉下标 5/6 → 既有滑条从 9 前移到 7；旧下标实现会漏刷它（effectiveSpanParams 为空）
+    for (const s of slides) expect(Object.keys(effectiveSpanParams(s))).toContain('0');
   });
 });
 
