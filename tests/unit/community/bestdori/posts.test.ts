@@ -684,8 +684,16 @@ describe('票 09 · 客户端筛选（只作用于已加载的条目）', () => 
     expect(filterPostCandidates([noLevel!], { levelMin: 1, levelMax: 35 })).toEqual([]);
   });
 
-  it('难度与等级叠加（AND）；窗口是成对边界（与选曲台同一契约）', () => {
+  it('单边窗口：只最低 = ≥；只最高 = ≤（票 69）', () => {
+    expect(filterPostCandidates(posts(), { levelMin: 30 }).map((p) => p.postId)).toEqual([258646]);
+    expect(filterPostCandidates(posts(), { levelMax: 29 }).map((p) => p.postId)).toEqual([248468]);
+    expect(filterPostCandidates(posts(), { levelMin: 36 })).toEqual([]);
+  });
+
+  it('难度与等级叠加（AND）；窗口与选曲台同一契约', () => {
     expect(filterPostCandidates(posts(), { diff: 3, levelMin: 30, levelMax: 35 }).map((p) => p.postId)).toEqual([258646]);
+    // 填反 = 空窗口（界面联动不会产生；纯函数不替用户排序）
+    expect(filterPostCandidates(posts(), { diff: 3, levelMin: 35, levelMax: 30 })).toEqual([]);
   });
 
   it('未指定等级窗时保留所有帖子（包括未填等级与超出 35 级的魔王谱）', () => {

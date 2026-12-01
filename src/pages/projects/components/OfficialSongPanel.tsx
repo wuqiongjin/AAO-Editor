@@ -37,13 +37,13 @@ import {
   promoteIdMatches,
   refreshSongCatalog,
   songCatalogInflight,
-  SONG_LEVEL_FILTER_DEFAULT,
   SONG_SORT_KEYS,
   SONG_SORT_NATURAL_DIR,
   sortSongCandidates,
 } from '../../../community/bestdori/songs';
 import { createCommunityTransport } from '../../../community/electronTransport';
 import { isCommunityError, isJsonFromCache, type CommunityTransport } from '../../../community/transport';
+import { formatLevelWindow } from '../../../community/levelWindow';
 import { DIFF_COLORS, DIFF_SHORT } from '../../../project/projectCatalog';
 import { t } from '../../../i18n';
 import CompactAudio from '../../../ui/CompactAudio';
@@ -51,6 +51,7 @@ import LoadingShimmer, { useSlowLoading } from '../../../ui/LoadingShimmer';
 import { showToast } from '../../../ui/Toast';
 import { officialErrorText } from '../officialImport';
 import OfficialSongThumb from './OfficialSongThumb';
+import { LevelRangeFilter, type LevelRange } from './LevelRangeFilter';
 import { useCancelCacheProbe } from './useCancelCacheProbe';
 
 /** 选曲面板交给页面的东西：一首歌 + 它的详情 + 两个选项（A 素材默认做，B 谱面内容默认关） */
@@ -105,8 +106,8 @@ export function OfficialSongPanel({
   const [query, setQuery] = useState('');
   const [bandId, setBandId] = useState<number | null>(null);
   const [needDiff, setNeedDiff] = useState<OfficialDifficulty | null>(null);
-  const [lvMin, setLvMin] = useState<number>(SONG_LEVEL_FILTER_DEFAULT.min);
-  const [lvMax, setLvMax] = useState<number>(SONG_LEVEL_FILTER_DEFAULT.max);
+  // 等级区间（票 69）：两端可空；null = 不限。联动在 LevelRangeFilter 里，min > max 构造不出来。
+  const [levelRange, setLevelRange] = useState<LevelRange>({ min: null, max: null });
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [selected, setSelected] = useState<SongCandidate | null>(null);
@@ -311,24 +312,26 @@ export function OfficialSongPanel({
   // 顺序不能反：id 置顶是「搜索语境」的排序覆盖，不能被用户选的排序键打散。
   const filtered = useMemo(() => {
     if (catalog == null) return [];
-    const matched = filterSongCandidates(catalog, { query, bandId, difficulty: needDiff, levelMin: lvMin, levelMax: lvMax });
+    const matched = filterSongCandidates(catalog, {
+      query, bandId, difficulty: needDiff, levelMin: levelRange.min, levelMax: levelRange.max,
+    });
     return promoteIdMatches(sortSongCandidates(matched, songSort, songSortDir), query);
-  }, [catalog, query, bandId, needDiff, lvMin, lvMax, songSort, songSortDir]);
+  }, [catalog, query, bandId, needDiff, levelRange, songSort, songSortDir]);
 
   const clearFilters = () => {
     setBandId(null);
     setNeedDiff(null);
-    setLvMin(SONG_LEVEL_FILTER_DEFAULT.min);
-    setLvMax(SONG_LEVEL_FILTER_DEFAULT.max);
+    setLevelRange({ min: null, max: null });
   };
 
   const filterSummary = useMemo(() => {
     const parts: string[] = [];
     if (bandId != null) parts.push(bands.find((b) => b.id === bandId)?.name || String(bandId));
     if (needDiff) parts.push(DIFF_SHORT[officialDiffIndex(needDiff)]);
-    if (lvMin !== SONG_LEVEL_FILTER_DEFAULT.min || lvMax !== SONG_LEVEL_FILTER_DEFAULT.max) parts.push(`${lvMin}–${lvMax}`);
+    const levelText = formatLevelWindow({ lo: levelRange.min, hi: levelRange.max });
+    if (levelText) parts.push(levelText);
     return parts.join(' · ');
-  }, [bandId, bands, needDiff, lvMin, lvMax]);
+  }, [bandId, bands, needDiff, levelRange]);
   const filterActive = filterSummary !== '';
 
   if (net.kind === 'none') {
@@ -445,12 +448,11 @@ export function OfficialSongPanel({
               </button>
             ))}
           </div>
-          <label className="off-filters__lv">
-            {t('projects.official.filterLevel')}
-            <input type="number" value={lvMin} aria-label={t('projects.official.filterLevelMin')} onChange={(e) => setLvMin(Number(e.target.value))} />
-            <span>–</span>
-            <input type="number" value={lvMax} aria-label={t('projects.official.filterLevelMax')} onChange={(e) => setLvMax(Number(e.target.value))} />
-          </label>
+          <LevelRangeFilter
+            min={levelRange.min}
+            max={levelRange.max}
+            onChange={setLevelRange}
+          />
           {filterActive && (
             <button type="button" className="off-filters__clear" onClick={clearFilters}>
               {t('projects.official.filterClear')}

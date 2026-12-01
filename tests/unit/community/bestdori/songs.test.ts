@@ -165,10 +165,14 @@ describe('票 13 · 曲库筛选（乐队 / 难度 / 等级）', () => {
     expect(filterSongCandidates(all, { difficulty: 'special' }).map((s) => s.id)).toEqual([1004]);
   });
 
-  it('等级范围按左右填的数值 min/max，填反也能筛；不硬夹 1–35', () => {
+  it('等级区间：两端 = 闭区间；只最低 = ≥；只最高 = ≤；填反 = 空窗口', () => {
     expect(filterSongCandidates(all, { levelMin: 28, levelMax: 30 }).map((s) => s.id)).toEqual([1004]);
-    expect(filterSongCandidates(all, { levelMin: 30, levelMax: 28 }).map((s) => s.id)).toEqual([1004]);
+    expect(filterSongCandidates(all, { levelMin: 30, levelMax: 28 })).toEqual([]);
+    expect(filterSongCandidates(all, { levelMin: 25 }).map((s) => s.id)).toEqual([1004]);
+    expect(filterSongCandidates(all, { levelMax: 10 }).map((s) => s.id)).toEqual([1]);
     expect(filterSongCandidates(all, { levelMin: 0, levelMax: 6 }).map((s) => s.id)).toEqual([1]);
+    // NaN 与非有限值按「没填」处理（旧实现会穿透成 NaN 把结果清空）
+    expect(filterSongCandidates(all, { levelMin: NaN, levelMax: 6 }).map((s) => s.id)).toEqual([1]);
   });
 
   it('指定难度时，等级只看那一张', () => {

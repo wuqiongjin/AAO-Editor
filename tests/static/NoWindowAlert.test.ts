@@ -40,6 +40,8 @@ const projectBits = readStripped('src/pages/projects/components/ProjectBits.tsx'
 const chartSwitcher = readStripped('src/pages/workspace/ChartSwitcher.tsx');
 // 发布（票 11）的成功 / 记账失败提示随编排住在页面目录的 hook 里
 const publishEntry = readStripped('src/pages/projects/usePublishEntry.ts');
+// 官方 / 社区两支导入的降级 / 缺封面警告随编排住在页面目录的 hook 里（票 69 抽 500 行纪律）
+const importEntry = readStripped('src/pages/projects/useProjectImports.ts');
 const shell = readStripped('src/layouts/AppShell.tsx');
 
 /** 一个文件里 showToast 的接线数量（数出调用点，防止哪天又被换回原生） */
@@ -63,11 +65,15 @@ describe('issue 17 · 原生提示弹窗清零', () => {
   });
 
   it('工程页（删最后一张 / 待确认拦删 / 新增被拒 / 官方导入降级警告·票 26 / 社区导入缺封面警告·票 09 / 已上传徽标只读）与工作台切换器一处同样接了 showToast', () => {
-    // 页面五处：删最后一张、待确认拦删工程（票 58）、新增谱面被拒、官方导入的降级 / 缺封面警告（票 26）、社区导入的缺封面警告（票 09）；
+    // 页面三处：删最后一张、待确认拦删工程（票 58）、新增谱面被拒；
+    // 导入的两处警告（官方降级 / 缺封面·票 26、社区缺封面·票 09）随编排住在 useProjectImports；
     // 页内小件一处：已上传徽标只读
-    expect(toastCalls(projectsPage)).toBe(5);
+    expect(toastCalls(projectsPage)).toBe(3);
+    expect(toastCalls(importEntry)).toBe(2);
     expect(toastCalls(projectBits)).toBe(1);
     expect(toastCalls(chartSwitcher)).toBe(1);
+    expect(importEntry).toMatch(/projects\.official\.warn\.chartFallback/);
+    expect(importEntry).toMatch(/projects\.community\.warn\.coverMissing/);
     // 「不能删最后一张」与待确认拦删都是拦住动作，不是出错 —— 走 warn 不走 danger
     expect(projectsPage).toMatch(/showToast\(t\(result\.reason === 'pending' \? 'projects\.publish\.recovery\.pending' : 'projects\.deleteLastChart'\), 'warn'\)/);
     expect(projectsPage).toMatch(/showToast\(t\('projects\.publish\.recovery\.pending'\), 'warn'\)/);

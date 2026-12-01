@@ -30,6 +30,7 @@ import CnbMark from '../../ui/CnbMark';
 import { exportDiagnostics, getDiagnosticsExportBridge } from '../../diagnostics/exportDiagnostics';
 import { PRODUCT_LINKS, shortUrl } from '../../app/productLinks';
 import ExternalLinkAnchor from '../../ui/ExternalLinkAnchor';
+import NumberField from '../../ui/NumberField';
 
 // 设置页：接入 AppPageShell（Sidebar 扁平导航 + Body 设置详情），修改立即生效并持久化。
 type Section = 'appearance' | 'data' | 'about';
@@ -114,15 +115,14 @@ function NumberRow({
         <strong>{label}</strong>
         <span>{hint}</span>
       </div>
-      <input
+      <NumberField
         className="number-control"
-        type="number"
+        value={value}
         min={min}
         max={max}
         step={1}
-        value={value}
-        aria-label={label}
-        onChange={(e) => onChange(Number(e.target.value))}
+        ariaLabel={label}
+        onCommit={onChange}
       />
     </div>
   );

@@ -22,6 +22,7 @@ import { formatDuration } from '../projectFormat';
 import type { ImportStage } from '../chartImport';
 import { OfficialSongPanel, type OfficialSongSelection } from './OfficialSongPanel';
 import { CommunityPostPanel, type CommunityPostSelection } from './CommunityPostPanel';
+import { ProjectSourcePicker } from './ProjectSourcePicker';
 
 /** 导入阶段 → 文案键（与 ImportStage 同一处：漏一个编译不过，别用模板串拼键） */
 const STAGE_KEYS = {
@@ -53,13 +54,18 @@ export type CommunityImportReply = OfficialImportReply;
 const CUSTOM_SOURCE: SongSource = { type: 'custom' };
 
 export function NewProjectDialog({
-  initialSource, projects, onClose, onCreate, onCopy, onImportOfficial, onImportCommunity, transport, importSources = false,
+  initialSource, initialCopyFrom, projects, currentId, onClose, onCreate, onCopy,
+  onImportOfficial, onImportCommunity, transport, importSources = false,
 }: {
   initialSource: NewSource;
+  /** 预选的源工程（卡片 ⋯ 带进来）；不在 projects 里按未选处理，不回落第一张 */
+  initialCopyFrom?: string;
   projects: ProjectSummary[];
+  /** 「当前」标签用；不参与默认选中 */
+  currentId?: string | null;
   onClose: () => void;
   onCreate: (input: { name: string; artist: string; diff: ChartDifficulty }) => void;
-  onCopy: (projectId: string) => void;
+  onCopy: (projectId: string) => Promise<void>;
   onImportOfficial: (
     selection: OfficialSongSelection,
     onStage: (stage: ImportStage) => void,
@@ -75,15 +81,24 @@ export function NewProjectDialog({
   /** 有没有社区平台出口：静态演示版只留前两支（票 12 / ADR-0011 §1） */
   importSources?: boolean;
 }) {
-  const [source, setSource] = useState<NewSource>(initialSource);
+  const noLocalProject = projects.length === 0;
+  // 复制 tab 没有工程可挑时回落空白（防御；两个入口都已禁用）。历史默认值 projects[0]
+  // 会把「排序第一张」当成用户的选择——正是票 47 要修掉的静默。
+  const [source, setSource] = useState<NewSource>(
+    initialSource === 'copy' && noLocalProject ? 'blank' : initialSource,
+  );
   const [name, setName] = useState('');
   const [artist, setArtist] = useState('');
   const [diff, setDiff] = useState<ChartDifficulty>(3);
-  const [copyFrom, setCopyFrom] = useState(projects[0]?.id ?? '');
+  const [copyFrom, setCopyFrom] = useState(
+    initialCopyFrom && projects.some((p) => p.id === initialCopyFrom) ? initialCopyFrom : '',
+  );
   const [official, setOfficial] = useState<OfficialSongSelection | null>(null);
   const [community, setCommunity] = useState<CommunityPostSelection | null>(null);
   // 票 45：导入中可以取消。关窗 / 取消键 abort，编排在落盘前看到 aborted 就不建工程。
   const [stage, setStage] = useState<ImportStage | null>(null);
+  // 票 47：复制是异步落盘，确认键在期间禁用——双击不能再建出两份副本
+  const [copying, setCopying] = useState(false);
   const busy = stage !== null;
   const importAbort = useRef<AbortController | null>(null);
 
@@ -96,7 +111,12 @@ export function NewProjectDialog({
   };
 
   const submit = () => {
-    if (source === 'copy') { onCopy(copyFrom); return; }
+    if (source === 'copy') {
+      if (!copySelected || copying) return;
+      setCopying(true);
+      void onCopy(copySelected.id).finally(() => setCopying(false));
+      return;
+    }
     if (source === 'official') {
       if (!official) return;
       const abort = new AbortController();
@@ -140,37 +160,51 @@ export function NewProjectDialog({
     onCreate({ name, artist, diff });
   };
 
-  const confirmDisabled = busy
-    || (source === 'copy' && !copyFrom)
+  // 源工程按 id 投影到**最新**列表（票 47）：弹窗开着时被后台删除 / 目录重排 → 未选 + 主按钮禁用，
+  // 不拿旧 id 去 store.get（那里只会在落盘时静默失败，用户看不出为什么没复制）。
+  const copySelected = projects.find((p) => p.id === copyFrom) ?? null;
+  const confirmDisabled = busy || copying
+    || (source === 'copy' && copySelected == null)
     || (source === 'official' && !official)
     || (source === 'community' && !community);
-  const pickerShell = source === 'official' || source === 'community';
-  const noLocalProject = projects.length === 0;
+  // 复制 tab 也走 lg（票 47：选源要放得下密集行）——四支同一颗窗改 size + 宽高过渡
+  const pickerShell = source === 'copy' || source === 'official' || source === 'community';
 
   return (
     <Dialog
-      // 空白/本地 md、官方/社区 lg：同一颗窗改 size + 宽高过渡，遮罩不卸（票 13 #6）
+      // 空白/本地 md、复制/官方/社区 lg：同一颗窗改 size + 宽高过渡，遮罩不卸（票 13 #6）
       size={pickerShell ? 'lg' : 'md'}
       clipBody={pickerShell}
       title={t('projects.newDialogTitle')}
+      hint={source === 'copy' ? t('projects.copyHint') : undefined}
       onClose={close}
       footer={(
         <>
-            <ActionBtn onClick={close}>{t('projects.cancel')}</ActionBtn>
-          <ActionBtn variant="primary" disabled={confirmDisabled} onClick={submit}>
+          <span className="pcp__foot-note pp-muted">
+            {source === 'copy' && (copySelected
+              ? t('projects.copySelected', { name: displayProjectName(copySelected) })
+              : t('projects.copyPickOne'))}
+          </span>
+          <ActionBtn onClick={close}>{t('projects.cancel')}</ActionBtn>
+          <ActionBtn
+            variant="primary"
+            disabled={confirmDisabled}
+            autoFocus={source === 'copy' && copySelected != null}
+            onClick={submit}
+          >
             {source === 'copy' ? t('projects.copyAction') : t('projects.createOpen')}
           </ActionBtn>
         </>
       )}
     >
       <div className="dialog-tabs">
-        <button type="button" className={source === 'blank' ? 'is-active' : ''} disabled={busy} onClick={() => setSource('blank')}>
+        <button type="button" className={source === 'blank' ? 'is-active' : ''} disabled={busy || copying} onClick={() => setSource('blank')}>
           <FolderPlus size={14} />{t('projects.tabBlank')}
         </button>
         <button
           type="button"
           className={source === 'copy' ? 'is-active' : ''}
-          disabled={busy || noLocalProject}
+          disabled={busy || copying || noLocalProject}
           title={noLocalProject ? t('projects.copyDisabledHint') : undefined}
           onClick={() => setSource('copy')}
         >
@@ -178,10 +212,10 @@ export function NewProjectDialog({
         </button>
         {importSources && (
           <>
-            <button type="button" className={source === 'official' ? 'is-active' : ''} disabled={busy} onClick={() => setSource('official')}>
+            <button type="button" className={source === 'official' ? 'is-active' : ''} disabled={busy || copying} onClick={() => setSource('official')}>
               <Music4 size={14} />{t('projects.tabOfficial')}
             </button>
-            <button type="button" className={source === 'community' ? 'is-active' : ''} disabled={busy} onClick={() => setSource('community')}>
+            <button type="button" className={source === 'community' ? 'is-active' : ''} disabled={busy || copying} onClick={() => setSource('community')}>
               <Users size={14} />{t('projects.tabCommunity')}
             </button>
           </>
@@ -189,15 +223,12 @@ export function NewProjectDialog({
       </div>
 
       {source === 'copy' && (
-        <label className="dialog-field">
-          <span>{t('projects.copyWhich')}</span>
-          <select value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)}>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>{t('projects.copyCharts', { name: displayProjectName(p), count: p.charts.length })}</option>
-            ))}
-          </select>
-          <small>{t('projects.copyHint')}</small>
-        </label>
+        <ProjectSourcePicker
+          projects={projects}
+          selectedId={copyFrom || null}
+          currentId={currentId}
+          onSelect={setCopyFrom}
+        />
       )}
 
       {source === 'blank' && (

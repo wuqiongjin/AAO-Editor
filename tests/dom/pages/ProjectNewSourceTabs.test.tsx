@@ -413,6 +413,32 @@ describe('票 12 · 新建入口四项归类', () => {
     expect(await within(dialog).findByRole('option', { name: /All You Wanted/ })).toBeInTheDocument();
   });
 
+  it('社区等级筛选：单边 ≥24 命中，尾行说明未写等级不计；改最高越低时最低联动（票 69）', async () => {
+    renderPage();
+    let dialog = await openNewDialog();
+    dialog = await switchSource(dialog, '从社区谱面导入');
+    await within(dialog).findByText('All You Wanted (GBP Edit)');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    const min = within(dialog).getByLabelText('最低等级');
+    const max = within(dialog).getByLabelText('最高等级');
+    fireEvent.change(min, { target: { value: '24' } });
+    fireEvent.blur(min);
+    expect(await within(dialog).findByRole('option', { name: /All You Wanted/ })).toBeInTheDocument();
+    expect(within(dialog).getByText(/Lv ≥24/)).toBeInTheDocument();
+    // 摘要（折叠态也可见）与列表尾各自说明「无等级不计」
+    expect(within(dialog).getByText(/无等级不计/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/未写等级的帖子不计入/)).toBeInTheDocument();
+
+    fireEvent.change(max, { target: { value: '23' } });
+    fireEvent.blur(max);
+    // 最高低于已知最低 → 清掉最低（新改的这端说了算）
+    expect(min).toHaveValue('');
+    expect(max).toHaveValue('23');
+    expect(within(dialog).getByText(/Lv ≤23/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/已加载的 1 首里没有符合条件的/)).toBeInTheDocument();
+  });
+
   it('票 32：帖 id 只放列表行（预览栏不再重复一遍）', async () => {
     renderPage();
     let dialog = await openNewDialog();
@@ -741,6 +767,58 @@ describe('票 08 · 从官方谱面导入', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: '清除筛选' }));
     expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+  });
+
+  it('等级区间：两端不限 = 不筛；单边 / 两端 / 联动 / 清除（票 69）', async () => {
+    renderPage();
+    const dialog = await openNewDialog();
+    switchSource(dialog, '从官方谱面导入');
+    await within(dialog).findByText(SONG_TITLE);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    const min = within(dialog).getByLabelText('最低等级') as HTMLInputElement;
+    const max = within(dialog).getByLabelText('最高等级') as HTMLInputElement;
+    expect(min.value).toBe('');
+    expect(max.value).toBe('');
+    expect(min.placeholder).toBe('不限');
+    expect(within(dialog).getByText(SONG_TITLE)).toBeInTheDocument();
+    expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+
+    // 只最低 = ≥25：BLACK SHOUT 的 Expert 25 命中；Yes! 最高 22 出局（失焦才提交）
+    fireEvent.change(min, { target: { value: '25' } });
+    fireEvent.blur(min);
+    expect(within(dialog).getByText(SONG_TITLE)).toBeInTheDocument();
+    expect(within(dialog).queryByText('Yes! BanG_Dream!')).toBeNull();
+    expect(within(dialog).getByText('Lv ≥25')).toBeInTheDocument();
+
+    // 只最高 = ≤22：Yes! 命中；BLACK SHOUT 最低 6 也命中
+    fireEvent.change(min, { target: { value: '' } });
+    fireEvent.blur(min);
+    fireEvent.change(max, { target: { value: '22' } });
+    fireEvent.blur(max);
+    expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+    expect(within(dialog).getByText('Lv ≤22')).toBeInTheDocument();
+
+    // 改最高低于最低 → 清掉最低（新改的这端说了算），不产生 min > max 的空窗口
+    fireEvent.change(min, { target: { value: '26' } });
+    fireEvent.blur(min);
+    fireEvent.change(max, { target: { value: '20' } });
+    fireEvent.blur(max);
+    expect(min.value).toBe('');
+    expect(max.value).toBe('20');
+    expect(within(dialog).getByText('Lv ≤20')).toBeInTheDocument();
+
+    // 清除：两端回到「不限」，两首都回来
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除筛选' }));
+    expect(min.value).toBe('');
+    expect(max.value).toBe('');
+    expect(within(dialog).getByText(SONG_TITLE)).toBeInTheDocument();
+    expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+
+    // 等级不封顶 35（实曲有 36+）：36 能输入、能进摘要
+    fireEvent.change(min, { target: { value: '36' } });
+    fireEvent.blur(min);
+    expect(within(dialog).getByText('Lv ≥36')).toBeInTheDocument();
   });
 
   it('票 28 · 同步导入谱面开关状态官方与社区共用且持久保持', async () => {

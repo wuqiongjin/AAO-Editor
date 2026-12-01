@@ -87,13 +87,19 @@ function cardOf(name: string): HTMLElement {
   return within(grid as HTMLElement).getByText(name).closest('.pb-card') as HTMLElement;
 }
 
-/** 票 32：复制的触发点——hub 卡片 ⋯ 菜单的「复制工程」项（详情页常驻钮已撤） */
-async function copyViaCardMenu(name: string) {
+/** 票 32 / 47：复制的触发点——hub 卡片 ⋯ 菜单 →「复制工程」→ 选源弹窗（预选该卡，确认才落盘） */
+async function copyViaCardMenu(name: string): Promise<HTMLElement> {
   // 等目录就绪（真实卡片出现）再点——「全部工程」标题在骨架屏态也渲染，等它 ≠ 就绪（test-infra 01）
   await waitFor(() => expect(document.querySelector('.pb-card[data-project-id]')).not.toBeNull());
   const card = cardOf(name);
   fireEvent.click(within(card).getByTitle('更多'));
   fireEvent.click(screen.getByRole('button', { name: '复制工程' }));
+  return await screen.findByRole('dialog');
+}
+
+/** 弹窗里的确认键（tab 名是「复制工程」，这里要的是落盘那颗「复制」） */
+function confirmCopy(dialog: HTMLElement) {
+  fireEvent.click(within(dialog).getByRole('button', { name: /^复制$/ }));
 }
 
 describe('issue 23 #1 · 空白新建后的落点', () => {
@@ -135,8 +141,9 @@ describe('issue 23 #1 · 空白新建后的落点', () => {
 describe('issue 23 #3 · 复制工程后的落点（bug）', () => {
   it('视图与当前工程都切到副本，且不跳工作台', async () => {
     const { backend } = renderPage();
-    // 票 32：触发点从详情页常驻钮搬到 hub 卡片 ⋯ 菜单（落点口径不变）
-    await copyViaCardMenu('甲工程');
+    // 票 32 / 47：触发点从详情页常驻钮搬到 hub 卡片 ⋯ 菜单（落点口径不变；47 起要先确认）
+    const dialog = await copyViaCardMenu('甲工程');
+    confirmCopy(dialog);
 
     await waitFor(() => expect(backend.disk.size).toBe(3));
     const copy = [...backend.disk.values()].find((p) => p.id !== 'p1' && p.id !== 'p2')!;
@@ -152,7 +159,8 @@ describe('issue 23 #3 · 复制工程后的落点（bug）', () => {
 
   it('复制落点不把导航方向翻成 back（hub→detail 是前进）', async () => {
     renderPage();
-    await copyViaCardMenu('甲工程');
+    const dialog = await copyViaCardMenu('甲工程');
+    confirmCopy(dialog);
     await waitFor(() => expect(document.querySelector('.pc-detail__head h2')?.textContent).toContain('（副本）'));
 
     // 落点是详情视图：hub→detail 的前进导航。goDetailKeepAnimation 不置 navDir，
@@ -162,6 +170,33 @@ describe('issue 23 #3 · 复制工程后的落点（bug）', () => {
     const view = document.querySelector('.pm-view') as HTMLElement;
     expect(view.className).toContain('pm-view--forward');
     expect(view.className).not.toContain('pm-view--back');
+  });
+});
+
+// chart-projects 票 47：卡片 ⋯ 不再一步直连——打开选源、预选该卡、确认才落盘。
+describe('chart-projects 票 47 · 复制选源', () => {
+  it('预选入口那张卡（不是列表第一张），确认前不落盘', async () => {
+    const { backend } = renderPage();
+    const dialog = await copyViaCardMenu('乙工程');
+
+    expect(dialog.querySelector('[data-project-id="p2"]')).toHaveAttribute('aria-pressed', 'true');
+    expect(dialog.querySelector('[data-project-id="p1"]')).toHaveAttribute('aria-pressed', 'false');
+    expect(backend.disk.size).toBe(2);
+
+    confirmCopy(dialog);
+
+    await waitFor(() => expect(backend.disk.size).toBe(3));
+    const copy = [...backend.disk.values()].find((p) => p.id !== 'p1' && p.id !== 'p2')!;
+    expect(copy.name).toBe('乙工程（副本）');
+    await waitFor(() => expect(detailTitle()).toBe('乙工程（副本）'));
+  });
+
+  it('主按钮带焦点，弹窗里不再有原生 select', async () => {
+    renderPage();
+    const dialog = await copyViaCardMenu('甲工程');
+
+    expect(within(dialog).getByRole('button', { name: /^复制$/ })).toHaveFocus();
+    expect(within(dialog).queryByRole('combobox')).toBeNull();
   });
 });
 

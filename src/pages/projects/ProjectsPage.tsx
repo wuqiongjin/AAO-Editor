@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppNav } from '../../layouts/AppNav';
 import { useConfig } from '../../app/ProviderTree';
 import { useCommunitySessionStart } from './useCommunitySessionStart';
-import { createCommunityTransport, hasCommunityNet } from '../../community/electronTransport';
 import { useCurrentProject } from '../../app/providers/CurrentProjectProvider';
 import { newChartId, newProjectId, type ChartDifficulty, type ChartProject, type ChartSummary, type ProjectSummary } from '../../project/ChartProject';
 import { mutateProject } from '../../project/ChartProjectRecord';
@@ -23,14 +22,10 @@ import ConfirmDialog from '../../ui/ConfirmDialog';
 import { showToast } from '../../ui/Toast';
 import { deleteProjectNotice } from './projectFormat';
 import { moveGridSelection } from './projectGridSelection';
-import { EditInfoDialog, NewProjectDialog, type NewSource, type OfficialImportReply } from './components/ProjectDialogs';
+import { EditInfoDialog, NewProjectDialog, type NewSource } from './components/ProjectDialogs';
 import { PublishDialog } from './components/PublishDialog';
 import { usePublishEntry } from './usePublishEntry';
-import type { OfficialSongSelection } from './components/OfficialSongPanel';
-import type { CommunityPostSelection } from './components/CommunityPostPanel';
-import { createOfficialImportSource, officialApplyErrorText, officialErrorText } from './officialImport';
-import { communityApplyErrorText, communityErrorText, createCommunityImportSource } from './communityImport';
-import { importChart, isImportCancelled, type ImportResult, type ImportStage } from './chartImport';
+import { useProjectImports } from './useProjectImports';
 import { ProjectStartView } from './components/ProjectHub';
 import { NewProjectButton } from './components/NewProjectButton';
 import { ProjectDetail } from './components/ProjectDetail';
@@ -48,7 +43,7 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
   // 混用同一个值会让首帧把"未就绪"渲染成 0 工程空态，列表到达后再闪一下换掉。
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
-  const [newSource, setNewSource] = useState<NewSource | null>(null);
+  const [newProject, setNewProject] = useState<{ source: NewSource; copyFrom?: string } | null>(null);
   const [editing, setEditing] = useState<ProjectSummary | null>(null);
   const [chartForm, setChartForm] = useState<{ project: ProjectSummary; chart: ChartSummary | null } | null>(null);
   // 删除要等用户点头（弹窗是异步的）：待确认的目标先存下，确认键按了才动手
@@ -56,14 +51,6 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
   const [askDeleteChart, setAskDeleteChart] = useState<{ project: ProjectSummary; chart: ChartSummary } | null>(null);
   // 视图切换方向（issue 19 #1）：进详情从右滑入、回主页从左滑入；详情内换工程不重放动画（见视图包裹层 key）
   const [navDir, setNavDir] = useState<'forward' | 'back'>('forward');
-  // 社区平台出口（票 07）：静态演示版没有 → 官方 / 社区两支入口整体隐藏（ADR-0011 §1 / 票 12）
-  const communityTransport = useMemo(() => createCommunityTransport(), []); // 导入序列在 chartImport；源工厂只闭包 transport
-  const officialImportSource = useMemo(() => createOfficialImportSource(communityTransport), [communityTransport]);
-  const communityImportSource = useMemo(() => createCommunityImportSource(communityTransport), [communityTransport]);
-  const importSources = hasCommunityNet();
-
-  // 社区会话的启动校验（票 10）：有出口才还原加密会话并查一次 me（细节见 hook）
-  useCommunitySessionStart(importSources);
 
   const goDetail = useCallback((id: string) => {
     setNavDir('forward');
@@ -179,6 +166,15 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
   // 视图切到它，都不跳工作台。视图切换直接改 detailId 而不走 goDetail —— goDetail 会置
   // navDir='forward' 播一次滑入，而"详情内换工程"本就不该重放动画（票 19 #1 的锁测）。
   const goDetailKeepAnimation = useCallback((id: string) => { setDetailId(id); }, []);
+  // 新建弹窗的唯一入口（票 47）：复制要带源工程 id；tile / 新建菜单没有卡片上下文，
+  // 默认选当前工程（指针失效就不预选，不按排序偷偷选第一张）。
+  const openNewProject = useCallback((source: NewSource, copyFrom?: string) => {
+    setNewProject({
+      source,
+      copyFrom: copyFrom ?? (source === 'copy' ? projectId ?? undefined : undefined),
+    });
+  }, [projectId]);
+  const openCopyOf = useCallback((id: string) => openNewProject('copy', id), [openNewProject]);
   const createBlank = useCallback(async (input: { name: string; artist: string; diff: ChartDifficulty }) => {
     await flushPersist();
     const now = Date.now();
@@ -192,7 +188,7 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
     });
     await store.save(project);
     trail.record({ module: 'project', action: 'save', result: 'ok', meta: { projectId: project.id } }); notifyCatalogChanged();
-    setNewSource(null);
+    setNewProject(null);
     goDetailKeepAnimation(project.id);
     await setCurrent(project.id, project.charts[0].id);
   }, [flushPersist, store, notifyCatalogChanged, goDetailKeepAnimation, setCurrent]);
@@ -211,7 +207,7 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
     }, untitledProjectLabel(), taken);
     await store.save(copy, src.liveBgName?.trim() ? { liveBgCopyFrom: src.id } : undefined);
     trail.record({ module: 'project', action: 'save', result: 'ok', meta: { projectId: copy.id } }); notifyCatalogChanged();
-    setNewSource(null);
+    setNewProject(null);
     goDetailKeepAnimation(copy.id);
     // 与创建同口径：切视图 + 改当前工程都做，但不跳工作台。
     // reload() 只为让左栏出现副本 —— 少了它副本会静默出现在下次刷新后。
@@ -219,75 +215,24 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
     await setCurrent(copy.id, copy.charts[0]?.id);
   }, [flushPersist, store, notifyCatalogChanged, goDetailKeepAnimation, reload, setCurrent]);
 
-  const finishImportedProject = useCallback(async (projectId: string, chartId: string): Promise<void> => {
-    setNewSource(null);
-    goDetailKeepAnimation(projectId);
-    await reload();
-    await setCurrent(projectId, chartId);
-  }, [goDetailKeepAnimation, reload, setCurrent]);
+  // 导入成功后的落点（票 08 / 09）：关新建弹窗、切到新工程详情，不跳工作台。
+  const landImportedProject = useCallback((id: string) => {
+    setNewProject(null);
+    goDetailKeepAnimation(id);
+  }, [goDetailKeepAnimation]);
+  // 社区平台出口与两支导入（票 07）：静态演示版没有出口 → 官方 / 社区入口整体隐藏（ADR-0011 §1 / 票 12）。
+  // 编排在 useProjectImports（页面 500 行纪律，与 usePublishEntry 同构），这里只接线。
+  const { transport: communityTransport, importSources, importOfficial, importCommunity } = useProjectImports({
+    store,
+    flush: flushPersist,
+    notify: notifyCatalogChanged,
+    reload,
+    setCurrent,
+    onImported: landImportedProject,
+  });
 
-  // 「从官方谱面导入」（票 08 + 14）：留在工程管理页、新工程成为当前工程、不跳工作台。
-  const importOfficial = useCallback(async (
-    selection: OfficialSongSelection,
-    onStage: (stage: ImportStage) => void,
-    signal?: AbortSignal,
-  ): Promise<OfficialImportReply> => {
-    await flushPersist();
-    let result: ImportResult;
-    try {
-      result = await importChart(
-        officialImportSource,
-        { store, notifyCatalogChanged, onStage, signal },
-        { song: selection.song, detail: selection.detail, withChart: selection.withChart, diff: selection.diff },
-      );
-    } catch (error) {
-      if (isImportCancelled(error)) return { ok: false, message: '', cancelled: true };
-      return { ok: false, message: officialErrorText(error) };
-    }
-    if (!result.ok) {
-      if (result.reason === 'cancelled') return { ok: false, message: '', cancelled: true };
-      return { ok: false, message: result.reason === 'apply' ? officialApplyErrorText(result.errors) : officialErrorText(result.error) };
-    }
-    const warnings: string[] = [];
-    if (result.chartDegraded) warnings.push(t('projects.official.warn.chartFallback'));
-    if (result.audioDegraded) warnings.push(t('projects.official.warn.audioFallback'));
-    if (result.coverStatus === 'missing') warnings.push(t('projects.official.warn.coverMissing'));
-    else if (result.coverStatus === 'failed') warnings.push(t('projects.official.warn.coverFailed'));
-    await finishImportedProject(result.project.id, result.chartId);
-    if (warnings.length > 0) showToast(warnings.join('\n'), 'warn');
-    return { ok: true, warnings };
-  }, [flushPersist, store, officialImportSource, notifyCatalogChanged, finishImportedProject]);
-
-  // 「从社区谱面导入」（票 09）：落盘 → 切到新工程详情（落点与官方同口径）。
-  const importCommunity = useCallback(async (
-    selection: CommunityPostSelection,
-    onStage: (stage: ImportStage) => void,
-    signal?: AbortSignal,
-  ): Promise<OfficialImportReply> => {
-    await flushPersist();
-    let result: ImportResult;
-    try {
-      result = await importChart(
-        communityImportSource,
-        { store, notifyCatalogChanged, onStage, signal },
-        { post: selection.post, song: selection.song, detail: selection.detail, withChart: selection.withChart },
-      );
-    } catch (error) {
-      if (isImportCancelled(error)) return { ok: false, message: '', cancelled: true };
-      return { ok: false, message: communityErrorText(error) };
-    }
-    if (!result.ok) {
-      if (result.reason === 'cancelled') return { ok: false, message: '', cancelled: true };
-      return { ok: false, message: result.reason === 'apply' ? communityApplyErrorText(result.errors) : communityErrorText(result.error) };
-    }
-    const warnings: string[] = [];
-    if (result.audioDegraded) warnings.push(t('projects.community.warn.audioFallback'));
-    if (result.coverStatus === 'missing') warnings.push(t('projects.community.warn.coverMissing'));
-    else if (result.coverStatus === 'failed') warnings.push(t('projects.community.warn.coverFailed'));
-    await finishImportedProject(result.project.id, result.chartId);
-    if (warnings.length > 0) showToast(warnings.join('\n'), 'warn');
-    return { ok: true, warnings };
-  }, [flushPersist, store, communityImportSource, notifyCatalogChanged, finishImportedProject]);
+  // 社区会话的启动校验（票 10）：有出口才还原加密会话并查一次 me（细节见 hook）
+  useCommunitySessionStart(importSources);
 
   // 发布（票 11/42）：入口状态与编排在 usePublishEntry（页面 500 行纪律），这里只挂 hook
   const publish = usePublishEntry({
@@ -336,13 +281,15 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
 
   const dialogs = (
     <>
-      {newSource && (
+      {newProject && (
         <NewProjectDialog
-          initialSource={newSource}
+          initialSource={newProject.source}
+          initialCopyFrom={newProject.copyFrom}
           projects={list}
-          onClose={() => setNewSource(null)}
+          currentId={projectId}
+          onClose={() => setNewProject(null)}
           onCreate={(input) => void createBlank(input)}
-          onCopy={(id) => void copyProject(id)}
+          onCopy={copyProject}
           onImportOfficial={importOfficial}
           onImportCommunity={importCommunity}
           transport={communityTransport}
@@ -436,8 +383,7 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
     </>
   );
 
-  const newButton = <NewProjectButton onNew={setNewSource} canCopy={list.length > 0} importSources={importSources} />;
-  const handleCopyProject = useCallback((id: string) => { void copyProject(id); }, [copyProject]);
+  const newButton = <NewProjectButton onNew={openNewProject} canCopy={list.length > 0} importSources={importSources} />;
 
   const hub = (
     <ProjectStartView
@@ -448,9 +394,9 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
       onSort={setProjectSort}
       onDetail={goDetail}
       onOpen={enterWorkspace}
-      onNew={setNewSource}
+      onNew={openNewProject}
       onEdit={setEditing}
-      onCopy={handleCopyProject}
+      onCopyRequest={openCopyOf}
       onDelete={setAskDelete}
       importSources={importSources}
     />

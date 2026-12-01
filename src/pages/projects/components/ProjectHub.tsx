@@ -62,7 +62,7 @@ function PendingGrid({ shimmer }: { shimmer: boolean }) {
 }
 
 const ProjectCard = memo(function ProjectCard({
-  p, isCurrent, isSelected, sort, now, onDetail, onOpen, onEdit, onCopy, onDelete,
+  p, isCurrent, isSelected, sort, now, onDetail, onOpen, onEdit, onCopyRequest, onDelete,
 }: {
   p: ProjectSummary;
   isCurrent: boolean;
@@ -72,7 +72,7 @@ const ProjectCard = memo(function ProjectCard({
   onDetail: (id: string) => void;
   onOpen: (id: string) => void;
   onEdit: (p: ProjectSummary) => void;
-  onCopy: (id: string) => void;
+  onCopyRequest: (id: string) => void;
   onDelete: (p: ProjectSummary) => void;
 }) {
   return (
@@ -91,7 +91,7 @@ const ProjectCard = memo(function ProjectCard({
               {() => (
                 <>
                   <ProjectMenuItem icon={<Pencil size={14} />} label={t('projects.editInfo')} onClick={() => onEdit(p)} />
-                  <ProjectMenuItem icon={<Copy size={14} />} label={t('projects.duplicate')} onClick={() => onCopy(p.id)} />
+                  <ProjectMenuItem icon={<Copy size={14} />} label={t('projects.duplicate')} onClick={() => onCopyRequest(p.id)} />
                   <ProjectMenuItem icon={<Trash2 size={14} />} label={t('projects.delete')} danger onClick={() => onDelete(p)} />
                 </>
               )}
@@ -126,7 +126,7 @@ const ProjectCard = memo(function ProjectCard({
 });
 
 export function ProjectStartView({
-  list, ready, currentId, sort, onSort, onDetail, onOpen, onNew, onEdit, onCopy, onDelete, importSources = false,
+  list, ready, currentId, sort, onSort, onDetail, onOpen, onNew, onEdit, onCopyRequest, onDelete, importSources = false,
 }: {
   list: ProjectSummary[];
   /** 目录是否已读回来（issue 29）：未就绪 ≠ 0 工程 —— 未就绪不渲染空态，也不显示 0 计数 */
@@ -136,9 +136,10 @@ export function ProjectStartView({
   onSort: (key: ProjectSortKey) => void;
   onDetail: (id: string) => void;
   onOpen: (id: string, chartId?: string) => void;
-  onNew: (src: NewSource) => void;
+  /** 打开发起弹窗；复制要带源工程 id（票 47：卡片 ⋯ 预选该卡，不再一步直连） */
+  onNew: (src: NewSource, copyFrom?: string) => void;
   onEdit: (p: ProjectSummary) => void;
-  onCopy: (id: string) => void;
+  onCopyRequest: (id: string) => void;
   onDelete: (p: ProjectSummary) => void;
   /** 有没有社区平台出口（静态演示版没有）：决定官方 / 社区两格露不露 */
   importSources?: boolean;
@@ -340,7 +341,7 @@ export function ProjectStartView({
               onDetail={onDetail}
               onOpen={openProject}
               onEdit={onEdit}
-              onCopy={onCopy}
+              onCopyRequest={onCopyRequest}
               onDelete={onDelete}
             />
           ))}

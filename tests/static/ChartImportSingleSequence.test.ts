@@ -43,13 +43,16 @@ describe('11 · 导入编排只有一个序列', () => {
     expect(readStripped(SOURCES[1]!)).toMatch(/export function communityErrorText/);
   });
 
-  it('ProjectsPage 从 core 取 importChart，从两个源模块取工厂', () => {
+  it('ProjectsPage 侧从 core 取 importChart，从两个源模块取工厂（随编排住在 useProjectImports）', () => {
+    const entry = readStripped('src/pages/projects/useProjectImports.ts');
+    expect(entry).toMatch(/from '\.\/chartImport'/);
+    expect(entry).toMatch(/\bimportChart\b/);
+    expect(entry).toMatch(/createOfficialImportSource/);
+    expect(entry).toMatch(/createCommunityImportSource/);
+    expect(entry).not.toMatch(/importOfficialSong|importCommunityPost/);
+    // 页面主组件只接线：不许自己再摸 importChart / 源工厂
     const page = readStripped('src/pages/projects/ProjectsPage.tsx');
-    expect(page).toMatch(/from '\.\/chartImport'/);
-    expect(page).toMatch(/\bimportChart\b/);
-    expect(page).toMatch(/createOfficialImportSource/);
-    expect(page).toMatch(/createCommunityImportSource/);
-    expect(page).not.toMatch(/importOfficialSong|importCommunityPost/);
+    expect(page).not.toMatch(/importChart|createOfficialImportSource|createCommunityImportSource/);
   });
 
   it('ProjectDialogs 只走统一的 ImportStage', () => {

@@ -463,11 +463,11 @@ describe('票 26 · 素材失败时的降级语义', () => {
   });
 
   it('降级 / 缺封面 / 音频失效的警告文案接进了 Toast 与错误映射（票 56）', () => {
-    const page = readStripped('src/pages/projects/ProjectsPage.tsx');
-    expect(page).toContain("if (result.chartDegraded) warnings.push(t('projects.official.warn.chartFallback'))");
-    expect(page).toContain("if (result.audioDegraded) warnings.push(t('projects.official.warn.audioFallback'))");
-    expect(page).toContain("if (result.coverStatus === 'missing') warnings.push(t('projects.official.warn.coverMissing'))");
-    expect(page).toContain("else if (result.coverStatus === 'failed') warnings.push(t('projects.official.warn.coverFailed'))");
+    const entry = readStripped('src/pages/projects/useProjectImports.ts');
+    expect(entry).toContain("if (result.chartDegraded) warnings.push(t('projects.official.warn.chartFallback'))");
+    expect(entry).toContain("if (result.audioDegraded) warnings.push(t('projects.official.warn.audioFallback'))");
+    expect(entry).toContain("if (result.coverStatus === 'missing') warnings.push(t('projects.official.warn.coverMissing'))");
+    expect(entry).toContain("else if (result.coverStatus === 'failed') warnings.push(t('projects.official.warn.coverFailed'))");
     expect(zhCN['projects.official.warn.chartFallback']).toBe('官方谱面获取失败，已按空白谱面创建，可稍后在谱面代码导入中补。');
     expect(zhCN['projects.official.warn.coverMissing']).toBe('该曲目未提供官方封面，工程未包含封面。');
     expect(zhCN['projects.official.warn.audioFallback']).toBeTruthy();

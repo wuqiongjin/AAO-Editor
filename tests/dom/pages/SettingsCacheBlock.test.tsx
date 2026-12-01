@@ -205,18 +205,43 @@ describe('票 14 + 18 + 19 + 48 · 设置页社区素材缓存与数据目录块
 
     const days = await screen.findByLabelText('缓存闲置天数');
     fireEvent.change(days, { target: { value: '7' } });
+    fireEvent.blur(days);
     await waitFor(() =>
       expect(configureFn).toHaveBeenLastCalledWith({ maxAgeMs: 7 * DAY, maxBytes: 1024 * MB }),
     );
 
     const size = screen.getByLabelText('缓存上限（MB）');
     fireEvent.change(size, { target: { value: '256' } });
+    fireEvent.blur(size);
     await waitFor(() =>
       expect(configureFn).toHaveBeenLastCalledWith({ maxAgeMs: 7 * DAY, maxBytes: 256 * MB }),
     );
     // 持久化：不读桥，只认 settings 里那两个字段
     const persisted = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
     expect(persisted.cachePolicy).toEqual({ maxIdleDays: 7, maxMegabytes: 256 });
+  });
+
+  it('删空不写 0：失焦回退旧值；越界钳到边界（票 69 NumberField）', async () => {
+    const { configureFn } = installCacheBridge();
+    renderSettings();
+    await openDataSection();
+
+    const days = (await screen.findByLabelText('缓存闲置天数')) as HTMLInputElement;
+    fireEvent.change(days, { target: { value: '' } });
+    fireEvent.blur(days);
+    expect(days.value).toBe('30');
+    expect(configureFn).not.toHaveBeenCalledWith(expect.objectContaining({ maxAgeMs: 0 }));
+
+    fireEvent.change(days, { target: { value: '0' } });
+    fireEvent.blur(days);
+    expect(days.value).toBe('1');
+    await waitFor(() =>
+      expect(configureFn).toHaveBeenLastCalledWith({ maxAgeMs: 1 * DAY, maxBytes: 1024 * MB }),
+    );
+
+    fireEvent.change(days, { target: { value: '999' } });
+    fireEvent.blur(days);
+    expect(days.value).toBe('365');
   });
 
   it('空缓存显示「还没有缓存内容」，清除按钮可点', async () => {

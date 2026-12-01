@@ -14,7 +14,7 @@ import { getActiveUiLanguage, type UiLanguage } from '../../i18n';
 import { trail } from '../../diagnostics/trail';
 import { assetRawUrl, assetThumbUrl } from '../assetUrls';
 import { dedupInflight, forwardAbortSignal } from '../inflight';
-import { normalizeLevelWindow } from '../levelWindow';
+import { isLevelWindowActive, levelInWindow, normalizeLevelWindow } from '../levelWindow';
 import { withRetry, type RetryNotice } from '../rateLimit';
 import { abortedRequest, invalidResponse, isJsonFromCache, markJsonFromCache, type CommunityTransport, type StagedBinary } from '../transport';
 import { officialAssetName } from './assetNames';
@@ -409,19 +409,16 @@ export function searchSongCandidates(
   return filterSongCandidates(candidates, { query });
 }
 
-/** 选曲台筛选（票 13 #9）：本地、与搜索叠加。等级左右填反按数值 min/max，不硬夹。 */
+/** 选曲台筛选（票 13 #9 / 票 69）：本地、与搜索叠加。等级为可空单边区间（见 levelWindow.ts）。 */
 export interface SongCatalogFilter {
   query?: string;
   /** 按乐队身份；null / 省略 = 全部 */
   bandId?: number | null;
   /** 必须已实装该难度；省略 = 不限 */
   difficulty?: OfficialDifficulty | null;
-  levelMin?: number;
-  levelMax?: number;
+  levelMin?: number | null;
+  levelMax?: number | null;
 }
-
-/** 筛选条默认等级窗；填了别的才算「等级筛选生效」（摘要 / 清除点） */
-export const SONG_LEVEL_FILTER_DEFAULT = { min: 1, max: 35 } as const;
 
 /**
  * 纯数字查询串（trim 后全是数字）—— 票 33 的「按曲库 id 搜」开关。
@@ -438,7 +435,7 @@ export function filterSongCandidates(
 ): SongCandidate[] {
   const needle = (filter.query ?? '').trim().toLowerCase();
   const idNeedle = digitQuery(filter.query ?? '');
-  const { lo, hi } = normalizeLevelWindow(filter);
+  const levelWindow = normalizeLevelWindow(filter);
   const needDiff = filter.difficulty ?? null;
   const bandId = filter.bandId ?? null;
   return candidates.filter((song) => {
@@ -452,7 +449,7 @@ export function filterSongCandidates(
     if (bandId != null && song.bandId !== bandId) return false;
     const pool = needDiff ? song.difficulties.filter((entry) => entry.diff === needDiff) : song.difficulties;
     if (needDiff && pool.length === 0) return false;
-    if (lo != null && hi != null && !pool.some((entry) => entry.level >= lo && entry.level <= hi)) return false;
+    if (isLevelWindowActive(levelWindow) && !pool.some((entry) => levelInWindow(entry.level, levelWindow))) return false;
     return true;
   });
 }

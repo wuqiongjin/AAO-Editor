@@ -33,8 +33,8 @@ function Root() {
 }
 
 // 历史口径：界面原型一律「随定案落进正式代码后删除，原型不进提交」
-// （dialog-shell / picker-status / opening-screen / account-bar / publish-confirm 均已如是处理；
-//   page-shell 于 2026-10 发布前清理时移除）。
+// （dialog-shell / picker-status / opening-screen / account-bar / publish-confirm / copy-picker
+//   均已如是处理；page-shell 于 2026-10 发布前清理时移除）。
 function App() {
   return <Root />;
 }

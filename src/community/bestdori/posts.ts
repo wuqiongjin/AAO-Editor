@@ -26,7 +26,7 @@
 import { trail } from '../../diagnostics/trail';
 import { assetRawUrl, assetThumbUrl } from '../assetUrls';
 import { dedupInflight, forwardAbortSignal } from '../inflight';
-import { normalizeLevelWindow } from '../levelWindow';
+import { isLevelWindowActive, levelInWindow, normalizeLevelWindow } from '../levelWindow';
 import { withRetry, type RetryNotice } from '../rateLimit';
 import { abortedRequest, invalidResponse, isJsonFromCache, markJsonFromCache, type CommunityTransport, type StagedBinary } from '../transport';
 import { communityAssetName } from './assetNames';
@@ -613,20 +613,21 @@ export function ensureCustomCoverCached(
 export interface PostFilter {
   /** 必须是这个难度（0..4）；null / 省略 = 不限 */
   diff?: number | null;
-  levelMin?: number;
-  levelMax?: number;
+  levelMin?: number | null;
+  levelMax?: number | null;
 }
 
 export function filterPostCandidates(
   posts: readonly PostCandidate[],
   filter: PostFilter,
 ): PostCandidate[] {
-  const { lo, hi } = normalizeLevelWindow(filter);
+  const levelWindow = normalizeLevelWindow(filter);
+  const levelActive = isLevelWindowActive(levelWindow);
   const needDiff = filter.diff ?? null;
   return posts.filter((post) => {
     if (needDiff != null && post.diff !== needDiff) return false;
     // 帖子没填等级时：窗口筛选无从判断，按「不命中」处理（与官方曲库那张等级表的读法一致）
-    if (lo != null && hi != null && (post.level == null || post.level < lo || post.level > hi)) return false;
+    if (levelActive && (post.level == null || !levelInWindow(post.level, levelWindow))) return false;
     return true;
   });
 }
