@@ -3,6 +3,7 @@
 // 单击选区内走曲线框选行（组合 + 刷缓动）；框选/执行键选区≥2 同 `curveBoxOps`。
 import type { ChartNote, ConnectionNote, SelectionItem, SlideNote, LongNote, SpanParam, TemplateExtraValue } from '../types';
 import { removeOverlappedNotes } from './NoteReplacementRules';
+import { noteEqual } from './NotesEqual';
 import { combineSelectionIntoSlide, compareAbsorbable, mergeChainWithSlides } from './SlideCombination';
 import { slideSpans, regionIdentity } from './SlideSegments';
 import {
@@ -404,7 +405,12 @@ export function curveBoxOps(
   return [{ t: 'setNotes', notes: newNotes }, clearSel];
 }
 
-/** ADR-0008 单击矩阵曲线行本体（命中 ∈ 选区 = 框选行）。 */
+/**
+ * ADR-0008 单击矩阵曲线行本体（命中 ∈ 选区 = 框选行）。
+ * issue 275：点段重应用只在**无挂起首击锚点**时成立——已挂草稿的第二击一律走两击成条，
+ * 不能因下方路过既有滑条段就改写它并残留草稿（与滑条工具两击直放同口径）；
+ * 重烘焙结果与原段 `noteEqual` 时只清选区，不发 `setNotes`（保 `chartCodeFidelity.pristine`）。
+ */
 export function curveToolClickOps(
   input: {
     notes: ChartNote[];
@@ -426,13 +432,14 @@ export function curveToolClickOps(
       : combineOps(notes, actionItems);
     if (ops.length > 0) return ops;
   }
-  if (hit && hit.kind === 'slideRegion' && input.curveConfig) {
+  if (!input.curveDraft && hit && hit.kind === 'slideRegion' && input.curveConfig) {
     const target = notes[hit.noteIndex];
     if (target && (target.type === 'Slide' || target.type === 'Long')) {
       const id = regionIdentity((target as SlideNote | LongNote).connections, hit.connIndex);
       if (id) {
         const param = spanParamFromCurveConfig(input.curveConfig);
         const next = regenerateSpan(target as SlideNote | LongNote, id.ordinal, param, beatDisplay);
+        if (noteEqual(next, target)) return [clearSel];
         return [{ t: 'setNotes', notes: notes.map((n, i) => (i === hit.noteIndex ? next : n)) }, clearSel];
       }
     }
@@ -446,7 +453,8 @@ export function curveToolClickOps(
 
 /**
  * §3 执行-曲线（Shift+W，验收反馈 #9）：执行键语义按光标分发（对齐 Ctrl+E 双语义先例）——
- * 选区 ≥2 → 组合 + 全部段应用（与框选同源 `curveBoxOps`）；否则光标不在画布/越末端 → 无事发生；
+ * 选区 ≥2 → 组合 + 全部段应用（与框选同源 `curveBoxOps`）；否则光标不在画布/越末端 → 无事发生
+ * （issue 275 例外：无草稿锚点且命中合法 `slideRegion` 时，轨外大弧段 `cursor === null` 也按点段重应用）；
  * 否则与曲线工具**单击**完全同源（`clickOps` curve 行）。
  */
 export function execCurveOps(input: ExecInput & {
@@ -460,10 +468,14 @@ export function execCurveOps(input: ExecInput & {
   if (selectedItems.length >= 2 && curveConfig) {
     return curveBoxOps(notes, selectedItems, curveConfig, beatDisplay);
   }
-  if (!cursor || !curveConfig || cursor.beat > chartEndBeat + 1e-6) return [];
+  // issue 275：无挂起草稿时命中合法 `slideRegion`（大弧鼓出 0..6 轨外 → `cursor === null`）
+  // 与左键单击「点段重应用」同口径放行；其余光标越界 / 不在画布仍按 §3 惯例无事发生。
+  const regionRecast = !curveDraft && hit?.kind === 'slideRegion';
+  if (!curveConfig || (!cursor && !regionRecast)) return [];
+  if (cursor && cursor.beat > chartEndBeat + 1e-6) return [];
   return clickOps({
     tool: 'curve', notes, hit,
-    pos: { beat: cursor.beat, lane: cursor.lane },
+    pos: cursor ? { beat: cursor.beat, lane: cursor.lane } : null,
     slideBuffer: null, lastBpm: input.lastBpm, clipboard: input.clipboard,
     chartEndBeat, beatDisplay, selectedItems, curveDraft, curveConfig,
   });

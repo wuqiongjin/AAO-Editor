@@ -14,7 +14,8 @@ import { perf } from '../chart/perf';
 import { formatInMinuteTime, formatTimeCompact } from '../chart/geometry/TimeFormat';
 import { makeCoords, type Coords } from './coords';
 import { computeItemsInBox, computeBpmLinesInBox, findItemAt } from './hitTest/hitTest';
-import { slideUsesSpBand, displayConnections, visibleEnds, projectedSlideSpans } from '../chart/editing/SlideSegments';
+import { slideUsesSpBand, displayConnections, visibleEnds, projectedSlideSpans, regionIdentity } from '../chart/editing/SlideSegments';
+import { selectionCoversHit } from '../chart/editing/SelectionPredicates';
 import { freezeGestureCursor } from '../chart/editing/CanvasGesture';
 import { bandPolygonAt, rasterBandRuns, splitBandAtFolds, type BandRasterClipCss } from './slideBandGeometry';
 import { previewSpanConnections } from '../chart/editing/SpanCurve';
@@ -1314,6 +1315,21 @@ function drawTimeMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: Rend
 }
 
 /**
+ * 悬停命中项（渲染层兜底口径）：优先复用组件注入的 `rc.hoverItem`（issue 56 C6：热路径不重跑命中），
+ * 仅旧调用方未传（`undefined`）时按 `hoverPos` 现算；显式 `null` = 已算过且无命中。
+ * 镜像 / 曲线段幽灵共用同一份口径（issue 275），避免两处手写时漂移。
+ */
+function previewHoverHit(rc: RenderCtx): SelectionItem | null {
+  if (rc.hoverItem !== undefined) return rc.hoverItem;
+  if (!rc.hoverPos) return null;
+  // noteSize 必须与画布七处命中同口径（issue 82：命中盒随节奏图示大小缩放）
+  return findItemAt(rc.hoverPos.cx, rc.hoverPos.cy, {
+    geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay,
+    notes: rc.notes, noteSize: rc.display?.noteSize,
+  });
+}
+
+/**
  * 镜像工具态幽灵（issue 272）：框选与悬停都只读**对象**信息，不消费栅格落点 `pos`。
  * - 框选：直接用 `rc.selectionBox` 现算框内条目（松手前即预览实际执行结果）；
  * - 悬停：优先复用画布在 `hoverPos` 变更时算好的 `rc.hoverItem`（issue 56 C6，热路径不重跑命中），
@@ -1330,15 +1346,7 @@ function drawMirrorPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderC
     else drawHorizontalMirrorGhosts(ctx, c, rc, boxItems);
     return;
   }
-  const hit: SelectionItem | null = rc.hoverItem !== undefined
-    ? rc.hoverItem
-    : rc.hoverPos
-      // noteSize 必须与画布七处命中同口径（issue 82：命中盒随节奏图示大小缩放）
-      ? findItemAt(rc.hoverPos.cx, rc.hoverPos.cy, {
-          geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay,
-          notes: rc.notes, noteSize: rc.display?.noteSize,
-        })
-      : null;
+  const hit = previewHoverHit(rc);
   if (!hit) return;
   if (vertical) {
     const targets = verticalMirrorTargets(rc.notes, hit, rc.selectedItems);
@@ -1377,6 +1385,33 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
     drawMirrorPreview(ctx, c, rc);
     ctx.restore();
     return;
+  }
+
+  // issue 275：曲线工具态、**无挂起首击锚点**时悬停选区外既有滑条段 = 点击语义是「按当前配置
+  // 就地重烘焙该段」（`CurveTool.curveToolClickOps` 的 slideRegion 分支）——预览必须画那一段的
+  // 曲线幽灵，而不是光标格处的孤立端点。命中读 `rc.hoverItem`（组件按 hoverPos 现算注入，含
+  // 大弧鼓出 0..6 轨外的带体命中），仅旧调用方未传时兜底 `findItemAt`；对象预览不依赖栅格落点
+  // `pos` → 放在前半段。已挂草稿时走后半段既有「锚点→光标」待落子预览（两击成条优先）。
+  if (rc.armedTool === 'curve' && !rc.penActive && !(rc.curveDraft?.points.length) && rc.curveConfig) {
+    const hit = previewHoverHit(rc);
+    if (hit?.kind === 'slideRegion' && !selectionCoversHit(hit, rc.selectedItems)) {
+      const target = rc.notes[hit.noteIndex];
+      if (target && (target.type === 'Slide' || target.type === 'Long')) {
+        const id = regionIdentity(target.connections, hit.connIndex);
+        if (id) {
+          ctx.save();
+          ctx.globalAlpha = 0.35;
+          renderSlideGhost(ctx, c, rc, {
+            connections: previewSpanConnections(
+              target.connections[id.span.start]!, target.connections[id.span.end]!,
+              spanParamFromCurveConfig(rc.curveConfig), rc.beatDisplay,
+            ),
+          });
+          ctx.restore();
+          return;
+        }
+      }
+    }
   }
 
   // ── 后半段：需要往 `(lane, beat)` 网格落子的放置 / 链式 / 粘贴工具 ─────────────────

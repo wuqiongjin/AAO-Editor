@@ -28,7 +28,7 @@ import {
   curveChainClickOps, execCurveOps, normalizeCurveConfig, placeSpanWithCombination,
   resolveLastTemplateId, spanParamFromCurveConfig, type CurveConfig, type CurveDraft,
 } from '@/src/chart/editing/CurveTool';
-import { effectiveSpanParams, countVisibleNodes } from '@/src/chart/editing/SpanCurve';
+import { effectiveSpanParams, countVisibleNodes, regenerateSpan } from '@/src/chart/editing/SpanCurve';
 import { shapeTemplateById } from '@/src/chart/editing/ShapeTemplates';
 import { mirrorNote } from '@/src/chart/editing/NoteEditing';
 import { mirrorLane } from '@/src/chart/editing/NoteEditing';
@@ -814,6 +814,48 @@ describe('issue 09 验收 #9 · 执行-曲线（execCurveOps，Shift+W）', () =
       notes: [bpmAt0], selectedItems: [], cursor: null, chartEndBeat: 16, beatDisplay: 4,
       lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG, hit: null,
     })).toEqual([]);
+  });
+});
+
+describe('issue 275 · 点/悬停既有滑条段（草稿优先、无变化不发 setNotes、轨外段执行键）', () => {
+  const target: SlideNote = { type: 'Slide', connections: [{ beat: 1, lane: 0 }, { beat: 2, lane: 4 }] };
+  const regionHit = { kind: 'slideRegion' as const, noteIndex: 1, connIndex: 0 };
+
+  it('已挂首击锚点时第二击落在既有滑条段上 = 两击成条并清草稿，不改写下方既有段', () => {
+    const draft: CurveDraft = { points: [{ beat: 4, lane: 2, subBeat: 0 }], params: {}, noteIndex: null };
+    const ops = input({
+      notes: [bpmAt0, target], hit: regionHit, pos: { beat: 6, lane: 5 }, curveDraft: draft,
+    });
+    const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
+    const slides = setNotes.notes.filter((n) => n.type === 'Slide') as SlideNote[];
+    expect(slides).toHaveLength(2);
+    // 下方的既有滑条原样保留（没有被按当前配置重烘焙）
+    expect(slides[0]).toEqual(target);
+    // 第二击 = 草稿锚点 → 光标落点成条，参数 = 当前配置
+    const made = slides[1]!;
+    expect(made.connections[0]).toMatchObject({ beat: 4, lane: 2 });
+    expect(made.connections.at(-1)).toMatchObject({ beat: 6, lane: 5 });
+    expect(effectiveSpanParams(made)[0]).toEqual({ kind: 'easing', ...CFG });
+    expect(ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('无草稿锚点时对已具相同参数的段重复点击 = 只清选区、不发 setNotes（保 pristine）', () => {
+    const seeded = regenerateSpan(target, 0, spanParamFromCurveConfig(CFG), 4);
+    const ops = input({
+      notes: [bpmAt0, seeded], hit: regionHit, pos: { beat: 9, lane: 0 }, curveDraft: null,
+    });
+    expect(ops).toEqual([{ t: 'setSelection', items: [] }]);
+  });
+
+  it('Shift+W 在轨外大弧段上（cursor=null）但命中合法 slideRegion = 照常重应用', () => {
+    const ops = execCurveOps({
+      notes: [bpmAt0, target], selectedItems: [], cursor: null, slideBuffer: null,
+      chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG, hit: regionHit,
+    });
+    const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
+    const edited = setNotes.notes[1] as SlideNote;
+    expect(effectiveSpanParams(edited)[0]).toEqual({ kind: 'easing', ...CFG });
   });
 });
 

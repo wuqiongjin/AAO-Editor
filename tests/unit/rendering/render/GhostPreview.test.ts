@@ -6,7 +6,8 @@ import { makeCoords } from '@/src/rendering/coords';
 import { renderToolPreview, renderDragGhost, renderSlideBuffer, renderNotes } from '@/src/rendering/render';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
 import type { RenderCtx } from '@/src/rendering/types';
-import type { ChartNote } from '@/src/chart/types';
+import type { ChartNote, SelectionItem } from '@/src/chart/types';
+import type { CurveConfig, CurveDraft } from '@/src/chart/editing/CurveTool';
 import { makeNoopCtx } from '@/tests/support/canvas';
 
 const bpm120 = [{ beat: 0, bpm: 120 }];
@@ -27,6 +28,10 @@ interface SceneOpts {
   /** hover 位置所在的 lane/beat（不传 = 无 hoverPos） */
   hover?: { lane: number; beat: number } | null;
   noteSize?: number;
+  /** 悬停命中项（issue 275：曲线预览读它；不传 = 维持旧行为 null） */
+  hoverItem?: SelectionItem | null;
+  curveDraft?: CurveDraft | null;
+  curveConfig?: CurveConfig | null;
 }
 
 /** 搭一个最小渲染上下文并捕获 spriteIcon 的 render / renderDecorator 调用 */
@@ -51,11 +56,13 @@ function scene(opts: SceneOpts) {
     selectionBox: null,
     slideBuffer: opts.slideBuffer ?? null,
     hoverPos: at && opts.hover !== null ? { cx: at.x, cy: at.y } : null,
-    hoverItem: null,
+    hoverItem: opts.hoverItem ?? null,
     clipboard: [],
     markerSeconds: null,
     dragGhost: opts.dragGhost ?? null,
     armedTool: opts.tool ?? 'mouse',
+    curveDraft: opts.curveDraft ?? null,
+    curveConfig: opts.curveConfig ?? null,
     spriteIcon: {
       render: (_ctx: unknown, cfg: unknown) => cap.renders.push(cfg),
       renderDecorator: (_ctx: unknown, _anchor: unknown, dec: unknown, scale?: number) => {
@@ -246,5 +253,82 @@ describe('幽灵尺寸随节奏图示大小（issue 252）', () => {
     const nodes2 = s2.cap.renders.filter((r) => srcOf(r) !== ICONS.slideBand.src);
     expect(nodes1.map(scaleOf)).toEqual(nodes1.map(() => 1));
     expect(nodes2.map(scaleOf)).toEqual(nodes2.map(() => 2));
+  });
+});
+
+describe('曲线工具态悬停既有滑条段（issue 275）', () => {
+  const CFG: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
+  const bpmNote: ChartNote = { type: 'BPM', beat: 0, bpm: 120 };
+  const segment: ChartNote = {
+    type: 'Slide',
+    connections: [
+      { beat: 48, lane: 0, subBeat: 0 },
+      { beat: 52, lane: 6, subBeat: 0 },
+    ],
+  };
+  const regionHit: SelectionItem = { kind: 'slideRegion', noteIndex: 1, connIndex: 0 };
+
+  /** 结点幽灵的位置断言：端点款图标 + 该 lane/beat 的画布坐标（图标 cfg 的 x/y 与 lane 无关） */
+  const expectNode = (render: unknown, s: ReturnType<typeof scene>, lane: number, beat: number) => {
+    const p = s.c.virtualToCanvas(s.c.getNoteVirtualX(lane), s.c.getNoteVirtualY(beat, 0));
+    expect(render).toMatchObject({ src: ICONS.slideEndpointFor(lane).src, canvasX: p.x, canvasY: p.y });
+  };
+
+  it('无锚点悬停选区外 slideRegion → 画该段按当前配置烘焙的曲线幽灵，不画光标处孤立端点', () => {
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpmNote, segment],
+      hoverItem: regionHit, curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    // SP 带在 node 环境不落 sprite（renderBandStrip 无 DOM 跳过）→ 只剩该段两端结点。
+    // 「没有普通带 sprite」同时锁住预览用的是**按当前配置重新烘焙**的含 hidden 点集：
+    // 若误画原段（2 个可见结点、无 hidden）会多出一枚 slideBand sprite。
+    expect(s.cap.renders).toHaveLength(2);
+    expect(s.cap.renders.some((r) => srcOf(r) === ICONS.slideBand.src)).toBe(false);
+    expectNode(s.cap.renders[0], s, 0, 48);
+    expectNode(s.cap.renders[1], s, 6, 52);
+  });
+
+  it('多逻辑段滑条：只预览命中的那一段（起终可见结点 = regionIdentity 的逻辑段）', () => {
+    const multi: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 48, lane: 0, subBeat: 0 },
+        { beat: 50, lane: 2, subBeat: 0 },
+        { beat: 54, lane: 6, subBeat: 0 },
+      ],
+    };
+    const s = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 }, notes: [bpmNote, multi],
+      hoverItem: { kind: 'slideRegion', noteIndex: 1, connIndex: 1 }, curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(2);
+    expectNode(s.cap.renders[0], s, 2, 50);
+    expectNode(s.cap.renders[1], s, 6, 54);
+  });
+
+  it('hoverPos 在轨外（lane 超出 0..6 的大弧带体）→ 同样按段幽灵预览', () => {
+    const s = scene({
+      tool: 'curve', hover: { lane: 12, beat: 50 }, notes: [bpmNote, segment],
+      hoverItem: regionHit, curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders).toHaveLength(2);
+    expectNode(s.cap.renders[0], s, 0, 48);
+  });
+
+  it('已挂首击锚点时悬停 slideRegion → 仍画锚点→光标的待落子曲线幽灵', () => {
+    const s = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 }, notes: [bpmNote, segment],
+      hoverItem: regionHit, curveConfig: CFG,
+      curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    // 落点端点幽灵 + live 曲线的两端结点
+    expect(s.cap.renders).toHaveLength(3);
+    expectNode(s.cap.renders[0], s, 4, 52);
+    expectNode(s.cap.renders[1], s, 2, 48);
+    expectNode(s.cap.renders[2], s, 4, 52);
   });
 });
