@@ -13,6 +13,7 @@ import {
 import { DEFAULT_CURVE_CONFIG } from '@/src/chart/editing/CurveTool';
 import { buildChainedSlide } from '@/src/chart/editing/SpanCurve';
 import { actionOnTargetsOps, resolveActionTargets } from '@/src/chart/editing/ToolActionMatrix';
+import { createChartEditingState, commitNotes } from '@/src/chart/editing/ChartEditingState';
 import { findItemAt } from '@/src/rendering/hitTest/hitTest';
 import type { ChartNote, SlideNote } from '@/src/chart/types';
 import type { ViewportState } from '@/src/rendering/types';
@@ -947,14 +948,223 @@ describe('issue 203 · 拖段捏形与 Alt 实时切换', () => {
     if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
     expect(setNotes.notes[1]).toMatchObject({ type: 'Single', beat: -3, lane: 3 });
 
-    // 2. 拖越时间原点进负秒 (beat -2 → beat +1, t = -0.5s) → 回弹（无 setNotes）
+    // 2. 拖越时间原点进负秒 (beat -2 → beat +1, t = -0.5s) → 刚体贴在时间原点 beat 0（issue 277 Q4=A2）
     const s2 = new GestureSession(host);
     s2.bindWorld(world);
     const pInvalid = at(2, 1);
     press(s2, pStart, virt);
     s2.move(pInvalid);
+    expect(s2.getSnapshot().dragGhost).not.toBeNull(); // 幽灵贴边保持可见（所见即所得）
     const invalidEnd = s2.end(up(pInvalid));
-    expect(invalidEnd.ops.find((op) => op.t === 'setNotes')).toBeUndefined();
+    const clamped = invalidEnd.ops.find((op) => op.t === 'setNotes');
+    expect(clamped).toBeDefined();
+    if (clamped?.t !== 'setNotes') throw new Error('expected setNotes');
+    expect(clamped.notes[1]).toMatchObject({ type: 'Single', beat: 0, lane: 2 });
+
+    // 3. 已在 beat 0 继续往负秒侧拖 → 净位移 0，无 setNotes（不污染 pristine）
+    const atZero = new ChartGeometry([{ beat: 0, bpm: -120 }], { seconds: 10 }, SURFACE);
+    const zeroViewport: ViewportState = { scrollX: 0, scrollY: atZero.chartEndVirtualY, scale: 1, virtualWidth: 0, virtualHeight: 0 };
+    const { world: zeroWorld } = worldOf([bpmNote(0, -120), single(2, 0)], {
+      geometry: atZero,
+      viewport: zeroViewport,
+      chartEndBeat: atZero.chartEndBeat,
+      lastBpm: -120,
+    });
+    const s3 = new GestureSession(host);
+    s3.bindWorld(zeroWorld);
+    const zAt = (lane: number, beat: number) => atZero.virtualToCanvas(
+      atZero.noteVirtualX(lane),
+      atZero.noteVirtualY(beat, 0, 1, BEAT_DISPLAY),
+      zeroViewport,
+    );
+    const zVirt = (cx: number, cy: number) => atZero.canvasToVirtual(cx, cy, zeroViewport);
+    const z0 = zAt(2, 0);
+    const z1 = zAt(2, 1);
+    press(s3, z0, zVirt);
+    s3.move(z1);
+    expect(s3.getSnapshot().dragGhost).toBeNull(); // 贴边净位移 0 → 无幽灵
+    const zeroEnd = s3.end(up(z1));
+    expect(zeroEnd.ops.find((op) => op.t === 'setNotes')).toBeUndefined();
+  });
+});
+
+// issue 277：归位幽灵残留、所见即所得与四向刚体贴边
+describe('GestureSession · 归位与四向刚体贴边（issue 277）', () => {
+  it('拖出邻格再移回原位：幽灵立即清空，松手无任何 op（不改按下前选区）', () => {
+    const notes = [bpmNote(0, 120), single(2, 50), single(5, 60)];
+    const { world, at, virt } = worldOf(notes, {
+      selectedItems: [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }],
+    });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p0 = at(2, 50);
+    const p1 = at(2, 51);
+    press(s, p0, virt);
+    s.move(p1);
+    expect(s.getSnapshot().dragGhost).not.toBeNull();
+    s.move(p0); // 回到原格（dBeat === 0 && dLane === 0）
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    const r = s.end(up(p0));
+    expect(r.ops).toEqual([]);
+  });
+
+  it('beat 0 音符拖出再拖回、继续越过时间原点松手：绝不瞬移到此前邻格（旧 dragFrozen 幽灵提交 bug）', () => {
+    const notes = [bpmNote(0, 120), single(2, 0)];
+    const { world, at, virt } = worldOf(notes);
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p0 = at(2, 0);
+    const p1 = at(2, 0.25);
+    press(s, p0, virt);
+    s.move(p1);
+    expect(s.getSnapshot().dragGhost).not.toBeNull();
+    s.move(p0);
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    // 继续往下越过时间原点（pos < 0）：贴边净位移 0 → 幽灵仍空，松手绝不提交此前邻格
+    const below = { x: p0.x, y: p0.y + 30 };
+    s.move(below);
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    const r = s.end(up(below));
+    expect(r.ops).toEqual([]);
+  });
+
+  it('滑条段捏形拉弯再移回按下点：幽灵清空，松手返回 []', () => {
+    const notes: ChartNote[] = [
+      bpmNote(0, 120),
+      { type: 'Slide', connections: [{ beat: 50, lane: 2 }, { beat: 52, lane: 2 }] },
+    ];
+    const { world, at, virt } = worldOf(notes);
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p0 = at(2, 51);
+    const p1 = at(4, 51);
+    press(s, p0, virt);
+    s.move(p1);
+    expect(s.getSnapshot().dragGhost).not.toBeNull();
+    s.move(p0);
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    const r = s.end(up(p0));
+    expect(r.ops).toEqual([]);
+  });
+
+  it('拖到不可裁决碰撞格：幽灵隐藏；继续拖到合法空位幽灵恢复；碰撞格松手回弹', () => {
+    const notes: ChartNote[] = [
+      bpmNote(0, 120),
+      single(2, 50),
+      { type: 'Slide', connections: [{ beat: 52, lane: 5 }, { beat: 54, lane: 5 }] },
+    ];
+    const { world, at, virt } = worldOf(notes);
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    press(s, at(2, 50), virt);
+    // 单键拖到既有滑条端点 → 放置规则忽略 → collision
+    s.move(at(5, 52));
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    expect(s.getSnapshot().cursorStyle).toBe('not-allowed'); // 不可放置的原因反馈
+    // 继续拖过碰撞格到合法空位 → 幽灵恢复（所见即所得）
+    s.move(at(5, 56));
+    expect(s.getSnapshot().dragGhost).not.toBeNull();
+    expect(s.getSnapshot().cursorStyle).toBe('grabbing');
+    // 回到碰撞格松手 → 回弹原位（无 setNotes）
+    s.move(at(5, 52));
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    expect(s.getSnapshot().cursorStyle).toBe('not-allowed');
+    const r = s.end(up(at(5, 52)));
+    expect(r.ops.find((op) => op.t === 'setNotes')).toBeUndefined();
+  });
+
+  it('纵向拖过谱面末端：幽灵贴边保持可见，松手提交到贴边格', () => {
+    const notes = [bpmNote(0, 120), single(2, 99)];
+    const { world, at, virt } = worldOf(notes); // chartEndBeat = 100
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const past = at(2, 103);
+    press(s, at(2, 99), virt);
+    s.move(past);
+    const ghost = s.getSnapshot().dragGhost;
+    expect(ghost).not.toBeNull();
+    expect(ghost![0]).toMatchObject({ type: 'Single', beat: 100, lane: 2 });
+    const r = s.end(up(past));
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    expect(setNotes).toBeDefined();
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    expect(setNotes.notes[1]).toMatchObject({ type: 'Single', beat: 100, lane: 2 });
+  });
+
+  it('非整格 chartEndBeat（16.3）：幽灵停在界内最后一根吸附线 16.25，松手即落该格', () => {
+    const notes = [bpmNote(0, 120), single(2, 15)];
+    const { world, at, virt } = worldOf(notes, { chartEndBeat: 16.3 });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    press(s, at(2, 15), virt);
+    const past = at(2, 17);
+    s.move(past);
+    const ghost = s.getSnapshot().dragGhost;
+    expect(ghost).not.toBeNull();
+    expect(ghost![0]).toMatchObject({ type: 'Single', beat: 16.25, lane: 2 });
+    const r = s.end(up(past));
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    expect(setNotes).toBeDefined();
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    expect(setNotes.notes[1]).toMatchObject({ type: 'Single', beat: 16.25, lane: 2 });
+  });
+
+  it('贴在 beat 0 的音符按在图标下半截（pos < 0）起拖：正常拖拽而非退化为框选', () => {
+    const notes = [bpmNote(0, 120), single(2, 0)];
+    const { world, at, virt } = worldOf(notes);
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p0 = at(2, 0);
+    const lowerHalf = { x: p0.x, y: p0.y + 8 }; // 图标下半截：pos < 0
+    press(s, lowerHalf, virt);
+    expect(s.isDragging()).toBe(true);
+    s.move(at(2, 1));
+    expect(s.getSnapshot().dragGhost).not.toBeNull();
+    const r = s.end(up(at(2, 1)));
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    expect(setNotes).toBeDefined();
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    expect(setNotes.notes[1]).toMatchObject({ type: 'Single', beat: 1, lane: 2 });
+  });
+
+  it('贴墙音符向墙外拖 / 拖出再归位：pristine 保持（零净改动不发空 setNotes）', () => {
+    const notes = [bpmNote(0, 120), single(0, 50)];
+    const { world, at, virt } = worldOf(notes);
+    const { host } = makeHost();
+
+    const applyOps = (ops: ReturnType<GestureSession['end']>['ops']) => {
+      let state = { ...createChartEditingState(notes), fidelity: { text: '[]', pristine: true } };
+      for (const op of ops) {
+        if (op.t === 'setNotes') state = commitNotes(state, op.notes);
+      }
+      return state;
+    };
+
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    press(s, at(0, 50), virt);
+    s.move(at(-1, 50)); // 横向夹取后净位移 0
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    const r = s.end(up(at(-1, 50)));
+    expect(r.ops.find((op) => op.t === 'setNotes')).toBeUndefined();
+    expect(applyOps(r.ops).fidelity.pristine).toBe(true);
+
+    // 拖出邻格再移回 → 零净改动，同样不破 pristine
+    const s2 = new GestureSession(host);
+    s2.bindWorld(world);
+    press(s2, at(0, 50), virt);
+    s2.move(at(1, 51));
+    expect(s2.getSnapshot().dragGhost).not.toBeNull();
+    s2.move(at(0, 50));
+    const r2 = s2.end(up(at(0, 50)));
+    expect(applyOps(r2.ops).fidelity.pristine).toBe(true);
   });
 });
 

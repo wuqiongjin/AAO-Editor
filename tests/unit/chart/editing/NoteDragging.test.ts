@@ -202,12 +202,15 @@ describe('planDragMove（ADR-0008 §6）', () => {
     expect(r.notes).toBe(notes);
   });
 
-  it('越过 lane 边界夹进 0..6；谱面末端仍回弹（ADR-0014）', () => {
+  it('越过 lane 边界夹进 0..6；纵向越过谱面末端刚体贴边（issue 277 Q4=A2）', () => {
     const notes: ChartNote[] = [single(1, 0)];
     const clamped = planDragMove(notes, noteSel(0), { dBeat: 0, dLane: -1 }, B);
     expect(clamped.ok).toBe(true);
     expect((clamped.notes[0] as { lane: number }).lane).toBe(0);
-    expect(planDragMove(notes, noteSel(0), { dBeat: 16, dLane: 0 }, B).reason).toBe('out-of-bounds');
+    // 纵向与横向同构：贴边停在最后一根合法吸附线（16），不再整组回弹
+    const endClamped = planDragMove(notes, noteSel(0), { dBeat: 16, dLane: 0 }, B);
+    expect(endClamped.ok).toBe(true);
+    expect((endClamped.notes[0] as { beat: number }).beat).toBe(16);
   });
 
   it('多选组移动：整体位移，组内互撞豁免', () => {
@@ -422,13 +425,16 @@ describe('planDragMove 占位表窗口裁剪（issue 70 候选 2，行为等价�
 });
 
 describe('planDragMove - subBeat 单位（1/beatDisplay）', () => {
-  it('越界判定按真实拍位：subBeat 不再是"整拍小数"', () => {
+  it('越界判定按真实拍位：subBeat 不再是"整拍小数"；越界刚体停在 1/4 网格', () => {
     // beat 15、subBeat 1（beatDisplay=4 → 真实 15.25）
     const notes: ChartNote[] = [{ type: 'Single', beat: 15, lane: 0, subBeat: 1 } as ChartNote];
     // 右移 0.5 → 真实 15.75 ≤ 16 → 合法（旧实现按 15.5+1=16.5 判越界，误杀）
     expect(planDragMove(notes, noteSel(0), { dBeat: 0.5, dLane: 0 }, B).ok).toBe(true);
-    // 右移 1 → 真实 16.25 > 16 → 越界
-    expect(planDragMove(notes, noteSel(0), { dBeat: 1, dLane: 0 }, B).reason).toBe('out-of-bounds');
+    // 右移 1 → 真实 16.25 > 16 → 按 1/4 步长刚体贴在等价真拍 16（不落野生小数拍）
+    const r = planDragMove(notes, noteSel(0), { dBeat: 1, dLane: 0 }, B);
+    expect(r.ok).toBe(true);
+    const n = r.notes[0] as { beat: number; subBeat?: number };
+    expect(n.beat + (n.subBeat ?? 0) / 4).toBeCloseTo(16, 9);
   });
 });
 
@@ -1192,17 +1198,17 @@ describe('issue 220 · Slide 结点拖拽跨越邻居与自动重排', () => {
     });
   });
 
-  it('超出谱面起止时间：out-of-bounds 回弹', () => {
+  it('超出谱面起止时间：刚体贴边停在 beat 0 / beat 16（issue 277 Q4=A2）', () => {
     const notes = [issueSlide()];
-    // 拖至负拍位
+    // 首结点拖至负拍位 → 刚体贴在 beat 0
     const rNeg = planDragMove(notes, [nodeItem(0)], { dBeat: -5, dLane: 0 }, B);
-    expect(rNeg.ok).toBe(false);
-    expect(rNeg.reason).toBe('out-of-bounds');
+    expect(rNeg.ok).toBe(true);
+    expect((rNeg.notes[0] as SlideNote).connections[0]!.beat).toBe(0);
 
-    // 拖至超出 chartEndBeat (16)
+    // 尾结点拖至超出 chartEndBeat (16) → 刚体贴在 beat 16
     const rOver = planDragMove(notes, [nodeItem(2)], { dBeat: 11, dLane: 0 }, B);
-    expect(rOver.ok).toBe(false);
-    expect(rOver.reason).toBe('out-of-bounds');
+    expect(rOver.ok).toBe(true);
+    expect((rOver.notes[0] as SlideNote).connections[2]!.beat).toBe(16);
   });
 });
 
@@ -1542,11 +1548,11 @@ describe('planDragMove · 首条 BPM 之前的边界（issue 63）', () => {
     expect(r.notes[0]).toMatchObject({ type: 'Single', beat: -3, lane: 2 });
   });
 
-  it('拖到首条 BPM 之前 → 回弹（out-of-bounds）', () => {
+  it('拖到首条 BPM 之前 → 刚体贴在 startBeat（issue 277 Q4=A2）', () => {
     const notes: ChartNote[] = [single(-2, 2)];
     const r = planDragMove(notes, noteSel(0), { dBeat: -3, dLane: 0 }, { ...B, startBeat: -4 });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toBe('out-of-bounds');
+    expect(r.ok).toBe(true);
+    expect(r.notes[0]).toMatchObject({ type: 'Single', beat: -4, lane: 2 });
   });
 
   it('未传 startBeat（旧口径）：负拍落点仍拒绝', () => {
@@ -1593,13 +1599,98 @@ describe('planDragMove · 首尾悬空 hidden 越界（issue 271）', () => {
     expect(slideUsesSpBand(s.connections)).toBe(true);
   });
 
-  it('可见端点自身拖入 < 0 或越过谱面末端仍回弹（越界判据只放过悬空 hidden）', () => {
+  it('可见端点自身拖入 < 0 或越过谱面末端：刚体贴边，悬空 hidden 随组继续越界', () => {
     const notes: ChartNote[] = [hornSlide()];
-    const low = planDragMove(notes, noteSel(0), { dBeat: -2, dLane: 0 }, B); // 可见头 1 → -1
-    expect(low.ok).toBe(false);
-    expect(low.reason).toBe('out-of-bounds');
-    const high = planDragMove(notes, noteSel(0), { dBeat: 14, dLane: 0 }, B); // 可见尾 3 → 17 > 16
-    expect(high.ok).toBe(false);
-    expect(high.reason).toBe('out-of-bounds');
+    const low = planDragMove(notes, noteSel(0), { dBeat: -2, dLane: 0 }, B); // 可见头 1 → 贴 0
+    expect(low.ok).toBe(true);
+    expect((low.notes[0] as SlideNote).connections.map(c => c.beat)).toEqual([-3, 0, 2]);
+    const high = planDragMove(notes, noteSel(0), { dBeat: 14, dLane: 0 }, B); // 可见尾 3 → 贴 16
+    expect(high.ok).toBe(true);
+    expect((high.notes[0] as SlideNote).connections.map(c => c.beat)).toEqual([11, 14, 16]);
+    const far = planDragMove(notes, noteSel(0), { dBeat: -10, dLane: 0 }, B); // 继续往界外拖
+    expect(far.ok).toBe(true);
+    expect((far.notes[0] as SlideNote).connections.map(c => c.beat)).toEqual([-3, 0, 2]);
+  });
+});
+
+// issue 277 Q4=A2：纵向时间边界与横向 0..6 同构 —— 可见包围盒刚体贴边，
+// 只有碰撞 / 跨度放不进整张合法区 / 存量越界继续往界外拖才回弹
+describe('planDragMove · 纵向刚体贴边（issue 277）', () => {
+  it('多选组纵向贴边：组内拍差不变，非整格 chartEndBeat 停在最后一根吸附线', () => {
+    const notes: ChartNote[] = [single(1, 1), single(3, 2)];
+    const r = planDragMove(notes, noteSel(0, 1), { dBeat: 20, dLane: 0 }, { chartEndBeat: 16.37, beatDisplay: 4 });
+    expect(r.ok).toBe(true);
+    expect((r.notes[0] as { beat: number }).beat).toBe(14.25);
+    expect((r.notes[1] as { beat: number }).beat).toBe(16.25); // 16.25 ≤ 16.37 < 16.50
+  });
+
+  it('贴 END 继续往界外拖：落点恒停在同一贴边格（不跳去野生小数拍）', () => {
+    const notes: ChartNote[] = [single(15.5, 2)];
+    const first = planDragMove(notes, noteSel(0), { dBeat: 5, dLane: 0 }, B);
+    expect(first.ok).toBe(true);
+    expect((first.notes[0] as { beat: number }).beat).toBe(16);
+    const far = planDragMove(notes, noteSel(0), { dBeat: 9, dLane: 0 }, B);
+    expect((far.notes[0] as { beat: number }).beat).toBe(16);
+  });
+
+  it('已贴 beat 0 继续向下拖：净位移 0（ok、原引用、无幽灵）', () => {
+    const notes: ChartNote[] = [single(0, 2)];
+    const r = planDragMove(notes, noteSel(0), { dBeat: -1, dLane: 0 }, B);
+    expect(r.ok).toBe(true);
+    expect(r.notes).toBe(notes);
+    expect(r.ghost).toBeUndefined();
+  });
+
+  it('可见拍跨度大于整张谱面合法跨度：纵向拖拽 out-of-bounds 回弹', () => {
+    const notes: ChartNote[] = [single(1, 0), single(20, 1)];
+    const r = planDragMove(notes, noteSel(0, 1), { dBeat: 1, dLane: 0 }, B);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('out-of-bounds');
+    expect(r.notes).toBe(notes);
+  });
+
+  it('isBeatInBounds（负首条 BPM：正秒区间 = beat ≤ 0）向负秒侧拖刚体停在时间原点', () => {
+    const notes: ChartNote[] = [single(-2, 2)];
+    const isBeatInBounds = (b: number) => b <= 1e-6;
+    const r = planDragMove(notes, noteSel(0), { dBeat: 3, dLane: 0 }, {
+      chartEndBeat: -20, beatDisplay: 4, startBeat: 0, isBeatInBounds,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.notes[0]).toMatchObject({ type: 'Single', beat: 0, lane: 2 });
+  });
+
+  it('滑条中间结点纵向贴边：刚体夹到边界后按跨越规则重排（issue 277 Q4=A2）', () => {
+    const notes: ChartNote[] = [{
+      type: 'Slide',
+      connections: [{ beat: 2, lane: 1 }, { beat: 4, lane: 3 }, { beat: 10, lane: 5 }],
+    }];
+    const r = planDragMove(notes, [{ kind: 'slideNode', noteIndex: 0, connIndex: 1 }], { dBeat: -10, dLane: 0 }, B);
+    expect(r.ok).toBe(true);
+    expect((r.notes[0] as SlideNote).connections.map(c => c.beat)).toEqual([0, 2, 10]);
+  });
+
+  it('非 2 幂 beatDisplay（3）：贴边回拉的浮点残差归零，不发伪位移', () => {
+    const notes: ChartNote[] = [single(0, 2)];
+    const r = planDragMove(notes, noteSel(0), { dBeat: -5 / 3, dLane: 0 }, { chartEndBeat: 16, beatDisplay: 3 });
+    expect(r.ok).toBe(true);
+    expect(r.notes).toBe(notes);
+    expect(r.ghost).toBeUndefined();
+  });
+
+  it('捏形零净变形：ghost 为空且 notes 引用全等（issue 277 Q3=B）', () => {
+    const notes: ChartNote[] = [slide(1, 1, 3, 3)];
+    const item: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
+    const tri = planDragMove(notes, [item], { dBeat: 0, dLane: 0, exactDLane: 0, pinchMode: 'triangle' }, B);
+    expect(tri.ok).toBe(true);
+    expect(tri.ghost).toBeUndefined();
+    expect(tri.notes).toBe(notes);
+    // 圆滑捏形：光标回到按下点（零净变形）→ 原引用
+    const smooth = planDragMove(notes, [item], {
+      dBeat: 0, dLane: 0, grabBeat: 1, pinchMode: 'smooth',
+      pinchCursor: { pressBeat: 2, pressLane: 2, curBeat: 2, curLane: 2 },
+    }, B);
+    expect(smooth.ok).toBe(true);
+    expect(smooth.ghost).toBeUndefined();
+    expect(smooth.notes).toBe(notes);
   });
 });

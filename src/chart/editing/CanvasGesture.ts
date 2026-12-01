@@ -37,10 +37,9 @@ type GeometryView = Pick<HitTestDeps, 'geometry' | 'viewport'>;
 /**
  * 放置/执行的合法落点：轨道内 ∧ beat ≥ startBeat（时间原点，issue 63）∧ 不超谱面末端（ADR-0005 §5）；非法 → null（§1「该位置非法则无事发生」）。
  *
- * @param allowOutsideLane 仅**拖拽**路径传 true（issue 66 §4a）：方向滑键组尾可合法溢出到轨道外，
- *   按在那截上也要能起拖 —— 否则 lane 越界 → null → 建不了拖拽锚点 → 手势退化成框选。
- *   越界 lane 只参与 `dLane = cur.lane − pressLane` 的相对位移，落点是否合法由
- *   `planDragMove` 按"根轨在界内即合法"（§4b）裁决；beat 范围校验始终保留。
+ * @param allowOutsideLane 轨道外 lane 是否照实放行（放置语义默认 false：不能往轨道外落子）。
+ *   issue 66 §4a 曾由拖拽起手传 true；issue 277 起拖拽起手已改走 `geometry.laneFromCanvas`
+ *   （不经放置闸门），本参数仅保留给仍需要"轨外也读数"的调用方。
  */
 export function snapChartPos(
     deps: Pick<HitTestDeps, 'geometry' | 'viewport' | 'beatDisplay'>,
@@ -59,15 +58,15 @@ export function snapChartPos(
 }
 
 /**
- * 越界冻结策略（issue 09 验收反馈九轮，**手势预览的唯一口径**）：
+ * 越界冻结策略（issue 09 验收反馈九轮，**放置预览的唯一口径**）：
  *
- * 光标移出轨道（轨外 lane / 越过谱面末端 / 移出画布）时，**进行中的手势**（有已确认锚点、
- * 拖拽中、画笔中）的预览应**冻结在最后合法落点**、保持可见，而不是整条消失——消失会让用户
- * 以为"画丢了"（八轮 #2 的画笔即此病）。反之，**纯 hover**（未起手、无锚点）越界 → null，
- * 幽灵隐藏，作为"这里不能放"的诚实信号（不能让用户以为空白处也能落子）。
+ * 光标移出轨道（轨外 lane / 越过谱面末端 / 移出画布）时，**进行中的手势**（有已确认锚点）
+ * 的预览应**冻结在最后合法落点**、保持可见，而不是整条消失——消失会让用户以为"画丢了"。
+ * 反之，**纯 hover**（未起手、无锚点）越界 → null，幽灵隐藏，作为"这里不能放"的诚实信号。
  *
- * 三侧共用此函数：① 画笔草稿（组件冻结采样、`renderToolPreview` 越界仍画）② 链式/两击放置的
- * live 预览 ③ 拖拽幽灵。未来若要改成"钳到边缘跟随"等其它口径，**只改这一处**。
+ * 两个消费点（均在 `render.ts` 的工具幽灵层）：① 画笔草稿（组件冻结采样、越界仍画）
+ * ② 链式/两击放置的 live 预览。issue 277 起**拖拽幽灵不再走本函数**——它改由
+ * `planDragMove` 四向刚体夹取直接给出贴边落点（有幽灵 = 松手必落幽灵位，无幽灵 = 回弹原位）。
  */
 export function freezeGestureCursor<T>(
     live: T | null,
@@ -269,9 +268,11 @@ export function resolvePressIntent(input: {
     const items = draggableFromItems(input.deps.notes, source);
     if (items.length === 0) return marquee; // BPM/System/区域等非可拖对象 → 退回框选
 
-    // issue 66 §4a：允许轨道外起手（方向滑键组尾溢出那截）
-    const p = snapChartPos(input.deps, input.chartEndBeat, input.cx, input.cy, true);
-    if (!p) return marquee;
+    // issue 66 §4a：允许轨道外起手（方向滑键组尾溢出那截）。
+    // issue 277：起手只取**离散轨号**（`laneFromCanvas` 在任意画布坐标连续有定义），不再经放置闸门
+    // `snapChartPos`——它会因 `pos < 0` / 越过 END 返回 null，让贴在 `beat 0` / END 线上的音符
+    // 按在图标边缘时误退化为框选。落点是否合法仍由 `planDragMove` 统一裁决。
+    const pressLane = input.deps.geometry.laneFromCanvas(input.cx, input.deps.viewport);
 
     // issue 61：量化基准取**被按住那件对象**的真实拍位（按到滑条区域等不可拖条目时回退集合首件）。
     // issue 229：整条选中态下 source 是 {kind:'note'}、hit 不在 items 里，但量化基准仍要取
@@ -288,7 +289,7 @@ export function resolvePressIntent(input: {
 
     return {
         kind: 'drag',
-        anchor: { items, pressLane: p.lane, anchorBeat, rawPressBeat, layerSegment, rawPressLane },
+        anchor: { items, pressLane, anchorBeat, rawPressBeat, layerSegment, rawPressLane },
     };
 }
 

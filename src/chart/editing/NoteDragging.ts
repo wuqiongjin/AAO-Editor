@@ -195,14 +195,15 @@ export function planDragMove(
     if (!n || !isSlideish(n)) return noChange;
     const mode = delta.pinch ?? delta.pinchMode ?? (delta.pinchCursor ? 'smooth' : 'triangle');
     const effectiveDLane = delta.exactDLane ?? delta.dLane;
+    // issue 277 Q3=B：捏形零净变形 → 归一为"无位移"，不发空 setNotes、不残留幽灵
     if (mode === 'triangle' && effectiveDLane === 0) {
-      return { ok: true, notes, items: [it], ghost: undefined };
+      return { ok: true, notes, items, ghost: undefined };
     }
     const bent = mode === 'smooth' && delta.pinchCursor
       ? smoothBendSpan(n as SlideNote | LongNote, it.connIndex, delta.pinchCursor, beatDisplay, bounds.bendPrecision ?? 16)
       : bendSpan(n as SlideNote | LongNote, it.connIndex, effectiveDLane, beatDisplay, bounds.bendPrecision ?? 16, delta.grabBeat);
     if (bent === (n as SlideNote | LongNote)) {
-      return { ok: true, notes, items: [it], ghost: undefined };
+      return { ok: true, notes, items, ghost: undefined };
     }
     const newNotes = notes.map((x, i) => (i === it.noteIndex ? (bent as ChartNote) : x));
     return { ok: true, notes: newNotes, items: [it], ghost: [bent as ChartNote] };
@@ -236,12 +237,13 @@ export function planDragMove(
 
   const dragItems = items.filter(it => plans.has(it.noteIndex));
 
-  const inBeat = (beat: number, sub: number) => {
-    const b = sumBeat(beat, sub, beatDisplay);
+  /** 真拍位是否在合法时间区间内（`isBeatInBounds` 优先：负首条 BPM / 倒流区按时间判；否则闭区间拍域） */
+  const trueBeatIn = (b: number): boolean => {
     if (bounds.isBeatInBounds) return bounds.isBeatInBounds(b);
     // issue 63：下界 = 时间原点（首条 BPM）；缺省 0 保持旧口径
     return b >= (bounds.startBeat ?? 0) - EPS && b <= bounds.chartEndBeat + EPS;
   };
+  const inBeat = (beat: number, sub: number) => trueBeatIn(sumBeat(beat, sub, beatDisplay));
 
   // 整组 / 整条滑条与粘贴同口径：可见包围盒共用一个 dLane，贴墙刚体停下，不夹扁相对位置。
   // 只拖部分结点时包围盒 = 那些可见结点，允许单独改形。hidden 结点不进包围盒，随组平移可继续越界。
@@ -268,7 +270,86 @@ export function planDragMove(
   const dLane = visMin === Infinity || cannotFit
     ? delta.dLane
     : Math.max(-visMin, Math.min(TOTAL_LANES - 1 - visMax, delta.dLane));
-  if (delta.dBeat === 0 && dLane === 0) return { ok: true, notes, items, ghost: undefined };
+
+  // ── 纵向刚体拍位夹取（issue 277 Q4=A2）：与横向 0..6 同构的时间边界 ─────────────────────
+  // 受检成员 = 参与越界判据的可见成员（整条滑条走显示投影，首尾悬空 hidden 不参与，issue 271）。
+  const checkedBeats: number[] = [];
+  for (const [i, plan] of plans) {
+    const n = notes[i]!;
+    if (isKey(n)) {
+      checkedBeats.push(sumBeat(n.beat, n.subBeat || 0, beatDisplay));
+    } else if (isSlideish(n)) {
+      const conns = (n as SlideNote | LongNote).connections;
+      let idxs: number[];
+      if (plan.kind === 'whole') {
+        const proj = displayConnections(conns);
+        // 全 hidden 退化滑条投影为空 → 回退原 connections（与下方越界判据同口径）
+        idxs = proj.conns.length > 0 ? proj.src : conns.map((_, ci) => ci);
+      } else {
+        idxs = [...plan.conns];
+      }
+      for (const ci of idxs) {
+        const c = conns[ci];
+        if (c) checkedBeats.push(sumBeat(c.beat, c.subBeat || 0, beatDisplay));
+      }
+    }
+  }
+  const fitsAt = (db: number) => checkedBeats.every((b) => trueBeatIn(b + db));
+  let dBeat = delta.dBeat;
+  if (!fitsAt(dBeat)) {
+    // 候选位移 = `delta.dBeat − sign·m·step`（m ≥ 1）或 0：落点相位恒等于 `anchorBeat` 的吸附相位，
+    // 非整格 `chartEndBeat`（音频秒数折算）与 subBeat / off-grid 锚点都不会被吸到野生小数拍。
+    const step = 1 / beatDisplay;
+    const dir = Math.sign(delta.dBeat);
+    if (dir === 0) return fail('out-of-bounds');
+    const totalSteps = Math.floor(Math.abs(delta.dBeat) / step + 1e-9);
+    const cand = (m: number) => delta.dBeat - dir * m * step;
+    if (bounds.isBeatInBounds) {
+      if (fitsAt(0)) {
+        // 起点合法：二分最靠近 delta.dBeat 的合法网格步（合法域含 0，朝 0 回拉单调）；
+        // 一个网格步内都放不进（合法域比一步还窄）→ 兜底 0（净零位移 = 归位）。
+        let lo = 0;
+        let hi = totalSteps;
+        let hit = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (fitsAt(cand(mid))) { hit = mid; hi = mid - 1; } else { lo = mid + 1; }
+        }
+        dBeat = hit >= 0 ? cand(hit) : 0;
+      } else {
+        // 起点存量越界：仅当拖入合法区时夹到该侧边界，否则回弹（不凭空跳去其它合法区段）
+        let hit = -1;
+        for (let m = 0; m <= totalSteps; m++) {
+          if (fitsAt(cand(m))) { hit = m; break; }
+        }
+        if (hit < 0) return fail('out-of-bounds');
+        dBeat = cand(hit);
+      }
+    } else {
+      // 闭区间 [startBeat ?? 0, chartEndBeat]：O(1) 求最近合法网格步
+      let bMin = Infinity;
+      let bMax = -Infinity;
+      for (const b of checkedBeats) {
+        if (b < bMin) bMin = b;
+        if (b > bMax) bMax = b;
+      }
+      const dMin = (bounds.startBeat ?? 0) - bMin;
+      const dMax = bounds.chartEndBeat - bMax;
+      if (dMin > dMax + EPS) return fail('out-of-bounds');
+      if (dir > 0) {
+        dBeat = cand(Math.max(0, Math.ceil((delta.dBeat - dMax) / step - 1e-9)));
+        if (dBeat < -EPS) dBeat = 0;
+      } else {
+        dBeat = cand(Math.max(0, Math.ceil((dMin - delta.dBeat) / step - 1e-9)));
+        if (dBeat > EPS) dBeat = 0;
+      }
+      if (dBeat < dMin - EPS || dBeat > dMax + EPS) return fail('out-of-bounds');
+    }
+  }
+  // 非 2 幂 `beatDisplay`（3 / 6 / 12…）的步长在二进制里不可精确表示，夹取回拉会留下
+  // `±2.2e-16` 级残差；吸附到 0 才能兑现「贴墙空拖松手零副作用」（不破 `pristine`）。
+  if (Math.abs(dBeat) <= EPS) dBeat = 0;
+  if (dBeat === 0 && dLane === 0) return { ok: true, notes, items, ghost: undefined };
 
   // ① 位移后的音符 + 越界 / 邻居序校验（无就地变异）
   // 顺带累积**落点窗口**（② 占位表的裁剪依据，见下方 ② 的正确性说明）：
@@ -283,7 +364,7 @@ export function planDragMove(
   for (const [i, plan] of plans) {
     const n = notes[i];
     if (isKey(n)) {
-      const beat = n.beat + delta.dBeat;
+      const beat = n.beat + dBeat;
       const lane = n.lane + dLane;
       markWindow(beat, n.subBeat || 0);
       if (!inBeat(beat, n.subBeat || 0)) return fail('out-of-bounds');
@@ -292,7 +373,7 @@ export function planDragMove(
       const conns = n.connections.map((c, ci) => {
         if (!(plan.kind === 'whole' || plan.conns.has(ci))) return { ...c };
         const nextLane = c.lane + dLane;
-        return { ...c, beat: c.beat + delta.dBeat, lane: nextLane };
+        return { ...c, beat: c.beat + dBeat, lane: nextLane };
       });
       // issue 271：整条平移时，显示投影已掐掉的首尾悬空 hidden 只随组平移（可继续落在
       // 时间原点之前 / 谱面末端之外），不参与窗口累积与越界判据；可见段自身仍照常校验。
@@ -378,7 +459,7 @@ export function planDragMove(
             const follow = followSpanCurves(n as SlideNote | LongNote, conns, new Set(movedVisible), {
               beatDisplay,
               stretchCurveOnNodeDrag: bounds.stretchCurveOnNodeDrag,
-              onBothEndsMoved: (cs, sp) => translateSpanHidden(cs, sp, delta.dBeat, dLane, plan.conns),
+              onBothEndsMoved: (cs, sp) => translateSpanHidden(cs, sp, dBeat, dLane, plan.conns),
             });
             const m: SlideNote | LongNote = { ...(moved.get(i) as SlideNote | LongNote), connections: follow.connections };
             if (follow.spanParams) m.spanParams = follow.spanParams;

@@ -6,7 +6,7 @@ import type { ChartGeometry, SurfaceSize } from '../geometry/ChartGeometry';
 import type { HitTestDeps } from '../../rendering/hitTest/hitTest';
 import { computeBpmLinesInBox, computeItemsInBox, findBpmLineAt, findItemAt } from '../../rendering/hitTest/hitTest';
 import type { ViewportState, SelectionBox } from '../../rendering/types';
-import { planDragMove, dragDeltaBeat, type DragDelta } from './NoteDragging';
+import { planDragMove, dragDeltaBeat, type DragDelta, type DragMoveResult } from './NoteDragging';
 import {
   actionOnTargetsOps,
   boxSelectOps,
@@ -158,6 +158,22 @@ type PenState = {
   exitFrozen: boolean;
 };
 
+/**
+ * issue 277：非捏形拖拽的落点结果缓存。同格内高频 `mousemove`（60–240Hz）与紧随其后的
+ * `mouseup` 复用同一份 `planDragMove` 产物，零重复曲线重烘焙与占位表分配。
+ * 命中条件 = 全输入同一（notes 引用 / 离散位移 / 边界参数 / 几何），任一变化即重算。
+ */
+type DragMoveCacheEntry = {
+  notes: ChartNote[];
+  dBeat: number;
+  dLane: number;
+  chartEndBeat: number;
+  beatDisplay: number;
+  geometry: ChartGeometry;
+  stretchCurveOnNodeDrag: boolean | undefined;
+  result: DragMoveResult;
+};
+
 const emptySnapshot = (): GestureSnapshot => ({
   dragGhost: null,
   penPreview: null,
@@ -196,7 +212,7 @@ export class GestureSession {
   private pointerPx: { x: number; y: number } | null = null;
 
   private drag: DragAnchor | null = null;
-  private dragFrozen: { notes: ChartNote[]; items: SelectionItem[] } | null = null;
+  private dragMoveCache: DragMoveCacheEntry | null = null;
   private pen: PenState | null = null;
   private penHoldTimer: number | null = null;
   /** issue 203：拖拽期间是否按住 Alt（用于圆滑捏形 ↔ 三角捏形实时切换） */
@@ -276,16 +292,25 @@ export class GestureSession {
     if (!this.drag) return;
     const w = this.requireWorld();
     const d = this.dragDelta(cx, cy, this.drag, altKey);
-    if (hasDragMovement(d)) {
-      const r = planDragMove(w.notes, this.drag.items, d, this.dragMoveBounds(w));
-      if (r.ok) {
-        const ghost = r.ghost;
-        this.patchSnap({
-          dragGhost: !ghost || ghost.length === 0 ? null : ghost,
-        });
-        this.dragFrozen = { notes: r.notes, items: r.items };
-      }
+    if (!d || !hasDragMovement(d)) {
+      // issue 277 Q1/Q3：光标回到原位（或捏形回到零净变形）→ 立即清幽灵，
+      // 露出底下静止原音符作为明确的「已归位」反馈（松手零副作用）。
+      this.patchSnap({ dragGhost: null });
+      this.setDragCursor('grabbing');
+      return;
     }
+    const r = this.evalDragMove(w, this.drag, d);
+    // 所见即所得：有幽灵 = 松手必落幽灵位；碰撞 / 放不进合法区 → 隐藏幽灵预告回弹
+    this.patchSnap({ dragGhost: r.ok && r.ghost && r.ghost.length > 0 ? r.ghost : null });
+    // 不可放置（碰撞 / 跨度放不进）时用 not-allowed 讲清"为什么松手无事发生"
+    this.setDragCursor(r.ok ? 'grabbing' : 'not-allowed');
+  }
+
+  /** 拖拽光标：仅在变化时写样式与快照（避免同格高频 mousemove 重复写 DOM） */
+  private setDragCursor(style: string): void {
+    if (this.snap.cursorStyle === style) return;
+    this.host.setCursor(style);
+    this.patchSnap({ cursorStyle: style });
   }
 
   destroy(): void {
@@ -306,7 +331,7 @@ export class GestureSession {
       this.moved = false;
       this.pointerPx = { x: input.x, y: input.y };
       this.drag = null;
-      this.dragFrozen = null;
+      this.dragMoveCache = null;
       this.pen = null;
       this.patchSnap({
         rightButtonHeld: true,
@@ -327,7 +352,7 @@ export class GestureSession {
     this.moved = false;
     this.pointerPx = { x: input.x, y: input.y };
     this.drag = null;
-    this.dragFrozen = null;
+    this.dragMoveCache = null;
     const ops = this.beginDragCandidate(input.x, input.y, input.shiftKey);
     this.host.attachWindow();
     return this.result(ops);
@@ -341,8 +366,10 @@ export class GestureSession {
     if (!this.start) return this.result();
     // issue 141：阈值按**按下意图**分档 —— 拖拽 / 画笔 4px（要跟手），框选 8px（防手抖吃掉放置那一击）。
     // `pen` 在 `beginDragCandidate` 里按下即置位，故此处能据此分档（不用等到画笔视觉激活）。
+    // issue 277：阈值只是**起手**闸门——越过一次之后光标再回到按下点附近仍要持续更新手势
+    // （否则拖回原位时幽灵会冻结在最后经过的邻格，见 Q1/Q3）。
     const threshold = this.drag || this.pen ? DRAG_THRESHOLD_PX : MARQUEE_THRESHOLD_PX;
-    if (!hasMovedBeyondThreshold(this.start, { x: input.x, y: input.y }, threshold)) {
+    if (!this.moved && !hasMovedBeyondThreshold(this.start, { x: input.x, y: input.y }, threshold)) {
       return this.result();
     }
     this.moved = true;
@@ -411,18 +438,26 @@ export class GestureSession {
 
     if (intent === 'abort' || !start || !e) return this.result();
 
-    if (intent === 'commitPen' && pen) return this.result(this.commitPen(pen, e));
-    if (intent === 'commitDrag' && drag) return this.result(this.commitDrag(drag, e));
-    if (intent === 'commitBox' && box) return this.result(this.commitBox(box));
-    if (intent === 'click') {
+    let ops: GestureOp[] = [];
+    if (intent === 'commitPen' && pen) {
+      ops = this.commitPen(pen, e);
+    } else if (intent === 'commitDrag' && drag) {
+      ops = this.commitDrag(drag, e);
+    } else if (intent === 'commitBox' && box) {
+      ops = this.commitBox(box);
+    } else if (intent === 'click') {
       // issue 197（方案 1，用户拍板）：按下期间若发生视口变化且未移动（未产生拖拽/选框），
       // 抬手安全作废本次单击（abort click），防止用户缩放视口后误触放置/删除/选区。
-      if (viewportChanged) return this.result();
+      if (viewportChanged) {
+        this.dragMoveCache = null;
+        return this.result();
+      }
       const w = this.requireWorld();
       const p = anchorToCanvas(start, { geometry: w.geometry, viewport: w.viewport });
-      return this.result(this.clickAt(p.x, p.y, e));
+      ops = this.clickAt(p.x, p.y, e);
     }
-    return this.result();
+    this.dragMoveCache = null;
+    return this.result(ops);
   }
 
   cancel(): GestureResult {
@@ -431,7 +466,7 @@ export class GestureSession {
     this.cancelled = true;
     this.pen = null;
     this.drag = null;
-    this.dragFrozen = null;
+    this.dragMoveCache = null;
     this.start = null;
     this.moved = false;
     this.viewportChangedDuringPress = false;
@@ -577,7 +612,7 @@ export class GestureSession {
     const ops: GestureOp[] = [];
     if (intent.kind === 'drag') {
       this.drag = intent.anchor;
-      this.dragFrozen = null;
+      this.dragMoveCache = null;
     }
     if (intent.kind === 'pen') {
       if (w.selectedItems.length > 0) ops.push({ t: 'setSelection', items: [] });
@@ -653,24 +688,46 @@ export class GestureSession {
     const w = this.requireWorld();
     const altKey = e.altKey ?? this.altHeld;
     const d = this.dragDelta(e.x, e.y, drag, altKey);
-    const frozen = this.dragFrozen;
-    this.dragFrozen = null;
-    if (!d && frozen) {
-      return [
-        { t: 'setNotes', notes: frozen.notes },
-        { t: 'setSelection', items: frozen.items },
-      ];
+    if (!d || !hasDragMovement(d)) {
+      // issue 277 Q1/Q3：拖回原位 / 零净变形 = 与 Esc 取消同效（不提交、不改选区、不压栈）
+      return [];
     }
-    if (hasDragMovement(d)) {
-      const r = planDragMove(w.notes, drag.items, d, this.dragMoveBounds(w));
-      if (r.ok) {
-        return [
-          { t: 'setNotes', notes: r.notes },
-          { t: 'setSelection', items: r.items },
-        ];
-      }
+    const r = this.evalDragMove(w, drag, d);
+    // 碰撞 / 放不进合法区 → 回弹；`notes` 引用全等 = 无净改动 → 不发空 setNotes
+    // （保护 ChartEditingState 的 fidelity.pristine，issue 277 Q4/Q5）
+    if (!r.ok || r.notes === w.notes) return [];
+    return [
+      { t: 'setNotes', notes: r.notes },
+      { t: 'setSelection', items: r.items },
+    ];
+  }
+
+  /**
+   * issue 277：拖拽落点统一入口（幽灵预览与松手提交同源 = 所见即所得）。
+   * 非捏形（离散网格移动）在单次拖拽会话内缓存最近一次产物，同格高频 mousemove 与
+   * 紧随其后的 mouseup 直接 O(1) 复用；捏形每帧都要按光标重算，不进缓存。
+   */
+  private evalDragMove(w: GestureWorld, drag: DragAnchor, d: DragDelta): DragMoveResult {
+    const isPinch = drag.items.length === 1 && drag.items[0]!.kind === 'slideRegion';
+    if (isPinch) return planDragMove(w.notes, drag.items, d, this.dragMoveBounds(w));
+    const c = this.dragMoveCache;
+    if (c && c.notes === w.notes && c.dBeat === d.dBeat && c.dLane === d.dLane
+      && c.chartEndBeat === w.chartEndBeat && c.beatDisplay === w.beatDisplay
+      && c.geometry === w.geometry && c.stretchCurveOnNodeDrag === w.stretchCurveOnNodeDrag) {
+      return c.result;
     }
-    return [];
+    const result = planDragMove(w.notes, drag.items, d, this.dragMoveBounds(w));
+    this.dragMoveCache = {
+      notes: w.notes,
+      dBeat: d.dBeat,
+      dLane: d.dLane,
+      chartEndBeat: w.chartEndBeat,
+      beatDisplay: w.beatDisplay,
+      geometry: w.geometry,
+      stretchCurveOnNodeDrag: w.stretchCurveOnNodeDrag,
+      result,
+    };
+    return result;
   }
 
   private commitBox(box: SelectionBox): GestureOp[] {
@@ -759,10 +816,12 @@ export class GestureSession {
   private dragDelta(mx: number, my: number, drag: DragAnchor | null, altKey = this.altHeld): DragDelta | null {
     if (!drag) return null;
     const w = this.requireWorld();
-    const cur = this.snapPos(mx, my, true);
-    if (!cur) return null;
+    // issue 277：只取层内连续拍位 + 离散轨号（三者对任意画布坐标连续有定义），
+    // 不再经放置闸门 `snapChartPos`——它在 `pos < 0` / 越过 END 时返回 null，
+    // 会切断拖拽全周期连续计算并逼出旧的 `dragFrozen` 补丁。
     const rawCurBeat = w.geometry.layerBeatFromCanvas(my, w.viewport, drag.layerSegment);
     const rawCurLane = w.geometry.continuousLaneFromCanvas(mx, w.viewport);
+    const curLane = w.geometry.laneFromCanvas(mx, w.viewport);
     const pressLane = drag.rawPressLane ?? drag.pressLane;
     const isRegion = drag.items.length === 1 && drag.items[0]!.kind === 'slideRegion';
     const defaultMode = w.pinchMode ?? 'smooth';
@@ -777,7 +836,7 @@ export class GestureSession {
         rawCurBeat,
         beatDisplay: w.beatDisplay,
       }),
-      dLane: cur.lane - drag.pressLane,
+      dLane: curLane - drag.pressLane,
       grabBeat: drag.rawPressBeat,
       ...(isRegion ? {
         pinchMode,
@@ -831,6 +890,12 @@ export class GestureSession {
   }
 
   private patchSnap(partial: Partial<GestureSnapshot>): void {
+    // issue 277：幂等短路——所有键均未变化时不克隆快照、不通知订阅者（避免同格拖拽每帧重渲染）
+    let changed = false;
+    for (const k of Object.keys(partial) as (keyof GestureSnapshot)[]) {
+      if (!Object.is(this.snap[k], partial[k])) { changed = true; break; }
+    }
+    if (!changed) return;
     this.snap = { ...this.snap, ...partial };
     for (const l of this.listeners) l(this.snap);
   }
