@@ -50,6 +50,7 @@ function LevelBound({ value, ariaLabel, onCommit }: {
       type="text"
       inputMode="numeric"
       className="off-filters__lv-input"
+      data-esc-layer=""
       value={draft}
       placeholder={t('projects.filterLevelAny')}
       aria-label={ariaLabel}
@@ -70,7 +71,8 @@ function LevelBound({ value, ariaLabel, onCommit }: {
           commit(e.currentTarget.value);
           e.currentTarget.blur();
         } else if (e.key === 'Escape') {
-          // 只回退这一格，不要让 Esc 冒到弹窗壳去关窗
+          // 只回退这一格：Dialog 在 window 捕获阶段接管 Esc，靠 input 上的 data-esc-layer 让它让位，
+          // 否则这里（React 冒泡层）根本轮不到，Esc 会把整个弹窗关掉。
           e.preventDefault();
           e.stopPropagation();
           editingRef.current = false;

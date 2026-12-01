@@ -888,6 +888,25 @@ describe('票 08 · 从官方谱面导入', () => {
     expect(within(dialog).getByText('Lv ≥36')).toBeInTheDocument();
   });
 
+  it('等级框 Esc 只回退本格草稿，不关掉新建工程弹窗（票 69 回修）', async () => {
+    renderPage();
+    const dialog = await openNewDialog();
+    switchSource(dialog, '从官方谱面导入');
+    await within(dialog).findByText(SONG_TITLE);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    const min = within(dialog).getByLabelText('最低等级') as HTMLInputElement;
+    fireEvent.focus(min);
+    fireEvent.change(min, { target: { value: '28' } });
+    expect(min.value).toBe('28');
+
+    // Dialog 在 window 捕获阶段处理 Esc；data-esc-layer 让它让位给输入框的回退逻辑
+    fireEvent.keyDown(min, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(min.value).toBe('');
+    expect(within(screen.getByRole('dialog')).queryByText('Lv ≥28')).toBeNull();
+  });
+
   it('票 28 · 同步导入谱面开关状态官方与社区共用且持久保持', async () => {
     renderPage();
     let dialog = await openNewDialog();

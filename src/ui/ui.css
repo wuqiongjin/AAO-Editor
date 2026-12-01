@@ -1366,7 +1366,6 @@
 .search-picker__list {
   max-height: 264px;
   overflow-y: auto;
-  overscroll-behavior: contain;
   padding: 4px;
 }
 
