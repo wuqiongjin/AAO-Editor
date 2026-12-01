@@ -750,22 +750,89 @@ describe('票 08 · 从官方谱面导入', () => {
     expect(catalogHits()).toBe(2);
   });
 
-  it('筛选按乐队，折叠后仍生效；清除才放开（票 13 #9 / #11）', async () => {
+  it('筛选按乐队，折叠后仍生效；清除才放开（票 13 #9 / #11 + bestdori-integration 70）', async () => {
     renderPage();
     const dialog = await openNewDialog();
     switchSource(dialog, '从官方谱面导入');
     await within(dialog).findByText(SONG_TITLE);
 
     fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
-    fireEvent.change(within(dialog).getByLabelText('乐队'), { target: { value: '5' } });
+    // 票 70：乐队不再是原生 select，而是可搜索浮层（面板 portal 到 body，不在 dialog 里）
+    fireEvent.click(within(dialog).getByRole('button', { name: '乐队：全部乐队' }));
+    const listbox = screen.getByRole('listbox', { name: '乐队列表' });
+    // 行尾曲数：首行 = 曲库总数（2 首），各乐队 = 本队曲数（fixture 里各 1 首）
+    expect(within(listbox).getByRole('option', { name: /^全部乐队/ })).toHaveTextContent('2 首');
+    const roselia = within(listbox).getByRole('option', { name: /^Roselia/ });
+    expect(roselia).toHaveTextContent('1 首');
+    fireEvent.click(roselia);
+
     expect(within(dialog).getByText(SONG_TITLE)).toBeInTheDocument();
     expect(within(dialog).queryByText('Yes! BanG_Dream!')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: '乐队：Roselia' })).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
-    expect(within(dialog).queryByLabelText('乐队')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /^乐队：/ })).toBeNull();
+    expect(screen.queryByRole('listbox', { name: '乐队列表' })).toBeNull();
     expect(within(dialog).queryByText('Yes! BanG_Dream!')).toBeNull();
 
     fireEvent.click(within(dialog).getByRole('button', { name: '清除筛选' }));
+    expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+  });
+
+  it('乐队浮层：搜索过滤 / 空态 / Esc 只收浮层不关窗（bestdori-integration 70）', async () => {
+    renderPage();
+    const dialog = await openNewDialog();
+    switchSource(dialog, '从官方谱面导入');
+    await within(dialog).findByText(SONG_TITLE);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '乐队：全部乐队' }));
+    const search = screen.getByLabelText('搜索乐队…');
+    const listbox = screen.getByRole('listbox', { name: '乐队列表' });
+
+    fireEvent.change(search, { target: { value: 'rose' } });
+    expect(within(listbox).getAllByRole('option')).toHaveLength(1);
+    expect(within(listbox).getByRole('option', { name: /Roselia/ })).toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: 'zzz' } });
+    expect(within(listbox).getByText('没有匹配的乐队')).toBeInTheDocument();
+    expect(within(listbox).queryAllByRole('option')).toHaveLength(0);
+
+    // Esc 只收浮层：弹窗外壳在 window 捕获阶段接管 Esc，浮层靠 data-esc-layer 让位
+    fireEvent.keyDown(search, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: '乐队列表' })).toBeNull());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '乐队：全部乐队' })).toBeInTheDocument();
+  });
+
+  it('曲库刷新后原乐队消失：筛选自动放开，不留下「显示全部、实际仍在筛」（票 70 评审）', async () => {
+    // 刷新后曲库只剩 bandId 1 那首：Roselia(5) 从乐队索引里消失
+    let shrunk = false;
+    installFakeBridge((payload) => {
+      if (shrunk && payload.url.endsWith('/api/songs/all.5.json')) {
+        return { ok: true, responseType: 'json', status: 200, data: { '1': SONGS_INDEX['1'] } };
+      }
+      return undefined;
+    });
+
+    renderPage();
+    const dialog = await openNewDialog();
+    switchSource(dialog, '从官方谱面导入');
+    await within(dialog).findByText(SONG_TITLE);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '乐队：全部乐队' }));
+    fireEvent.click(screen.getByRole('option', { name: /^Roselia/ }));
+    expect(within(dialog).queryByText('Yes! BanG_Dream!')).toBeNull();
+
+    shrunk = true;
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新歌曲列表' }));
+
+    await waitFor(() => expect(
+      within(dialog).getByRole('button', { name: '乐队：全部乐队' }),
+    ).toBeInTheDocument());
+    // 筛选真的放开了：清除入口消失、另一支的歌回到列表
+    expect(within(dialog).queryByRole('button', { name: '清除筛选' })).toBeNull();
     expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
   });
 

@@ -434,16 +434,9 @@
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
-.off-filters label { display: inline-flex; align-items: center; gap: 6px; }
-.off-filters select, .off-filters input[type='number'] {
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text);
-}
-.off-filters input[type='number'] { width: 52px; }
+/* 乐队筛选（bestdori-integration 70）：标签 + 可搜索浮层触发钮；触发钮样式在 ui.css 的
+   `.search-picker` 段（原生 select 的整块样式随它退役）。 */
+.off-filters__band { display: inline-flex; align-items: center; gap: 6px; }
 /* 等级区间（票 69 / 2026-12-01 回修）：两枚紧凑数字框，空 = 不限（占位符）；
    等级不封顶（实曲有 36+），所以不是下拉也不是 1..35 的有界选择器。 */
 .off-filters__lv { display: inline-flex; align-items: center; gap: 5px; }

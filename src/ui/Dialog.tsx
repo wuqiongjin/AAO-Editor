@@ -72,6 +72,9 @@ export default function Dialog({
       if (e.key === 'Escape') {
         // 忽略长按的自动重复（连发会连吃多档）
         if (e.repeat) return;
+        // 嵌套浮层（可搜索浮层等）自己接管 Esc：让位给它，否则一次 Esc 会把整窗带走。
+        // 浮层在捕获阶段轮不到（本监听挂在 window 捕获），所以约定用 DOM 标记，不靠事件顺序。
+        if (e.target instanceof Element && e.target.closest('[data-esc-layer]')) return;
         // 捕获阶段挂在 window：宿主弹窗（谱面代码弹窗）同样在 window 捕获阶段接管 Esc
         // 且会 stopPropagation —— 事件根本走不到冒泡阶段，只能同阶段接。
         e.stopPropagation();

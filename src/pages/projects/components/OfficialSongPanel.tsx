@@ -48,6 +48,7 @@ import { DIFF_COLORS, DIFF_SHORT } from '../../../project/projectCatalog';
 import { t } from '../../../i18n';
 import CompactAudio from '../../../ui/CompactAudio';
 import LoadingShimmer, { useSlowLoading } from '../../../ui/LoadingShimmer';
+import SearchPicker, { type SearchPickerOption } from '../../../ui/SearchPicker';
 import { showToast } from '../../../ui/Toast';
 import { officialErrorText } from '../officialImport';
 import OfficialSongThumb from './OfficialSongThumb';
@@ -324,15 +325,44 @@ export function OfficialSongPanel({
     setLevelRange({ min: null, max: null });
   };
 
+  // 票 70：乐队筛选从 115 项原生 <select> 换成可搜索浮层。行尾计数是纯客户端统计
+  // （catalog 已在内存）：首行给曲库总数，其余给该乐队的曲数。
+  const bandLabel = bandId == null
+    ? t('projects.official.filterBandAll')
+    : (bands.find((b) => b.id === bandId)?.name || String(bandId));
+
   const filterSummary = useMemo(() => {
     const parts: string[] = [];
-    if (bandId != null) parts.push(bands.find((b) => b.id === bandId)?.name || String(bandId));
+    if (bandId != null) parts.push(bandLabel);
     if (needDiff) parts.push(DIFF_SHORT[officialDiffIndex(needDiff)]);
     const levelText = formatLevelWindow({ lo: levelRange.min, hi: levelRange.max });
     if (levelText) parts.push(levelText);
     return parts.join(' · ');
-  }, [bandId, bands, needDiff, levelRange]);
+  }, [bandId, bandLabel, needDiff, levelRange]);
   const filterActive = filterSummary !== '';
+
+  // 曲库刷新后原乐队可能已不在索引里：留着 bandId 会让触发钮显示「全部乐队」却仍在筛，
+  // 触发钮的 aria-label 还会写成「乐队：5」——状态与显示对不上（票 70 评审回修）
+  useEffect(() => {
+    if (catalog == null || bandId == null) return;
+    if (!bands.some((band) => band.id === bandId)) setBandId(null);
+  }, [catalog, bands, bandId]);
+
+  const bandOptions: SearchPickerOption[] = [
+    {
+      id: '',
+      label: t('projects.official.filterBandAll'),
+      // 曲库还在路上时不报 0 首（那会被读成「一首都没有」）
+      meta: catalog == null
+        ? undefined
+        : t('projects.official.filterBandCount', { n: catalog.length }),
+    },
+    ...bands.map((band) => ({
+      id: String(band.id),
+      label: band.name || `#${band.id}`,
+      meta: t('projects.official.filterBandCount', { n: band.count }),
+    })),
+  ];
 
   if (net.kind === 'none') {
     return <p className="off-status">{t('projects.official.err.desktopOnly')}</p>;
@@ -422,19 +452,19 @@ export function OfficialSongPanel({
 
       {filterOpen && (
         <div className="off-filters">
-          <label>
-            {t('projects.official.filterBand')}
-            <select
-              value={bandId ?? ''}
-              aria-label={t('projects.official.filterBand')}
-              onChange={(e) => setBandId(e.target.value === '' ? null : Number(e.target.value))}
-            >
-              <option value="">{t('projects.official.filterBandAll')}</option>
-              {bands.map((band) => (
-                <option key={band.id} value={band.id}>{band.name || `#${band.id}`}</option>
-              ))}
-            </select>
-          </label>
+          <div className="off-filters__band">
+            {/* 可见标签只做对齐；名字进触发钮的 aria-label，读屏能同时听到"乐队"和当前值 */}
+            <span aria-hidden>{t('projects.official.filterBand')}</span>
+            <SearchPicker
+              value={bandId == null ? '' : String(bandId)}
+              options={bandOptions}
+              onPick={(id) => setBandId(id === '' ? null : Number(id))}
+              triggerLabel={t('projects.official.filterBandValue', { name: bandLabel })}
+              panelLabel={t('projects.official.filterBandList')}
+              searchPlaceholder={t('projects.official.filterBandSearch')}
+              emptyText={t('projects.official.filterBandEmpty')}
+            />
+          </div>
           <div className="off-filters__diffs" role="group" aria-label={t('projects.official.filterDiff')}>
             {OFFICIAL_DIFFICULTIES.map((id) => (
               <button

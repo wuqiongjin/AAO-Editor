@@ -185,10 +185,15 @@ describe('票 13 · 曲库筛选（乐队 / 难度 / 等级）', () => {
     expect(filterSongCandidates(all, { query: 'see', difficulty: 'special' }).map((s) => s.id)).toEqual([1004]);
   });
 
-  it('乐队下拉按 id 去重、按显示名排序', () => {
-    expect(catalogBandOptions(all)).toEqual([
-      { id: 1004, name: 'IRyS' },
-      { id: 1, name: '啵啪啪' },
+  it('乐队选项按 id 去重、按显示名排序、带曲目数', () => {
+    // 同队的第二首（选曲面板浮层行尾要显示曲数，票 bestdori-integration 70）
+    const withExtra: SongCandidate[] = [
+      ...all,
+      { ...all.find((s) => s.id === 1)!, id: 2, title: 'Another Song', jacketImage: 'j2' },
+    ];
+    expect(catalogBandOptions(withExtra)).toEqual([
+      { id: 1004, name: 'IRyS', count: 1 },
+      { id: 1, name: '啵啪啪', count: 2 },
     ]);
   });
 });

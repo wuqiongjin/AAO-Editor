@@ -81,7 +81,15 @@
   flex-shrink: 0;
   color: var(--warning-text);
 }
-.chart-switcher__panel { min-width: 340px; max-width: min(440px, calc(100vw - 24px)); }
+/* 谱面多时的兜底（chart-projects 48）：面板以 `top = 按钮下沿 + 4` 固定定位、不判断窗口底边（ChartSwitcher.tsx:60），
+   没有上限就会整段铺到视口外且滚不动。定高 + 内部滚动；1–3 张谱面时内容本来就矮，这条不生效。
+   不写 overscroll-behavior：与预览页那份同口径（票 56 起该属性在面板里被禁用）。 */
+.chart-switcher__panel {
+  min-width: 340px;
+  max-width: min(440px, calc(100vw - 24px));
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+}
 .chart-switcher__panel[hidden] { display: none; }
 .chart-switcher__label {
   padding: 6px 10px 4px;

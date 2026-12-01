@@ -1287,3 +1287,131 @@
     transition: none;
   }
 }
+
+/* ============================================================
+   可搜索单选浮层（bestdori-integration 70）
+   ------------------------------------------------------------
+   选项多到原生 <select> 撑不住时的取值控件：触发钮只写当前值（160px 上限），
+   点开 = 搜索框 + 定高滚动列表（264px，约 7 行）。与作用域条共用浮层定位
+   （panelLayout.ts）与菜单壳（.pp-menu__panel.is-portaled），行只有单行 + 行尾计数。
+   ============================================================ */
+
+.search-picker__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.search-picker__trigger:hover {
+  background: var(--bg-hover);
+}
+
+.search-picker__value {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.search-picker__caret {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  transition: transform 0.15s ease;
+}
+
+.search-picker__caret.is-open {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-picker__caret {
+    transition: none;
+  }
+}
+
+/* 面板：复用菜单壳，只补搜索 + 列表（padding 归零，让搜索行通到边） */
+.search-picker__panel {
+  min-width: 240px;
+  padding: 0;
+}
+
+.search-picker__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-subtle);
+}
+
+.search-picker__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.search-picker__list {
+  max-height: 264px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+
+.search-picker__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-picker__row:hover,
+.search-picker__row.is-active {
+  background: var(--bg-hover);
+}
+
+.search-picker__row[aria-selected='true'] {
+  background: var(--accent-soft);
+}
+
+.search-picker__row-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.search-picker__row-meta {
+  flex-shrink: 0;
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-subtle);
+}
+
+.search-picker__empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--text-subtle);
+}

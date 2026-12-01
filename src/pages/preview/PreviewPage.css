@@ -229,6 +229,10 @@
 .preview-chart__panel {
   min-width: 280px;
   max-width: 360px;
+  /* chart-projects 48：同 ChartSwitcher —— 谱面多时定高 + 内部滚动，避免整段铺出视口底边且滚不动。
+     不写 overscroll-behavior：票 56 起本文件整体禁用它（嵌套滚动容器到边界"滚不动"的来源）。 */
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
 }
 
 .preview-chart__label {

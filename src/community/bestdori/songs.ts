@@ -564,14 +564,22 @@ export function sortSongCandidates<T extends SongCandidate>(
   return out;
 }
 
-/** 筛选下拉里的乐队：按 bandId 去重，显示名取候选上已映射的 artist */
-export function catalogBandOptions(songs: readonly SongCandidate[]): { id: number; name: string }[] {
-  const seen = new Map<number, string>();
+/** 筛选浮层里的乐队：按 bandId 去重，显示名取候选上已映射的 artist，`count` 是该乐队的曲数
+ * （浮层行尾要显示；纯内存统计，不额外请求） */
+export function catalogBandOptions(
+  songs: readonly SongCandidate[],
+): { id: number; name: string; count: number }[] {
+  const seen = new Map<number, { name: string; count: number }>();
   for (const song of songs) {
-    if (song.bandId == null || seen.has(song.bandId)) continue;
-    seen.set(song.bandId, song.artist);
+    if (song.bandId == null) continue;
+    const hit = seen.get(song.bandId);
+    if (hit) {
+      hit.count += 1;
+    } else {
+      seen.set(song.bandId, { name: song.artist, count: 1 });
+    }
   }
   return [...seen.entries()]
-    .map(([id, name]) => ({ id, name }))
+    .map(([id, { name, count }]) => ({ id, name, count }))
     .sort((a, b) => a.name.localeCompare(b.name, 'en'));
 }
