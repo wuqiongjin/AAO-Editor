@@ -72,6 +72,8 @@ export type GestureOp =
 
 export interface GestureSnapshot {
   dragGhost: ChartNote[] | null;
+  /** 拖拽手势进行中（issue 278）：越 4px 阈值才 true；碰撞/归位时 `dragGhost` 为 null 但它仍为 true。 */
+  dragging: boolean;
   penPreview: SlideNote | null;
   penActive: boolean;
   selectionBox: SelectionBox | null;
@@ -176,6 +178,7 @@ type DragMoveCacheEntry = {
 
 const emptySnapshot = (): GestureSnapshot => ({
   dragGhost: null,
+  dragging: false,
   penPreview: null,
   penActive: false,
   selectionBox: null,
@@ -337,6 +340,7 @@ export class GestureSession {
         rightButtonHeld: true,
         selectionBox: null,
         dragGhost: null,
+        dragging: false,
         penPreview: null,
         penActive: false,
       });
@@ -347,7 +351,7 @@ export class GestureSession {
       return this.result();
     }
     this.clearPenTimer();
-    this.patchSnap({ dragGhost: null, penPreview: null, penActive: false, selectionBox: null });
+    this.patchSnap({ dragGhost: null, dragging: false, penPreview: null, penActive: false, selectionBox: null });
     this.start = { x: input.x, y: input.y, vx: input.vx, vy: input.vy, pos };
     this.moved = false;
     this.pointerPx = { x: input.x, y: input.y };
@@ -374,8 +378,8 @@ export class GestureSession {
     }
     this.moved = true;
     if (this.drag) {
+      this.patchSnap({ dragging: true, cursorStyle: 'grabbing' });
       this.host.setCursor('grabbing');
-      this.patchSnap({ cursorStyle: 'grabbing' });
       if (input.altKey !== undefined) this.altHeld = input.altKey;
       this.updateDragState(input.x, input.y, this.altHeld);
       return this.result();
@@ -387,6 +391,8 @@ export class GestureSession {
     }
     const ops: GestureOp[] = [];
     if (w.slideBuffer !== null) ops.push({ t: 'setSlideBuffer', point: null });
+    // issue 278：起框与 slideBuffer 同款清理 curveDraft，避免残留锚点连线。
+    if (w.curveDraft !== null) ops.push({ t: 'setCurveBuffer', draft: null });
     if (!canStartMarquee(w.armedTool)) return this.result(ops);
     this.patchSnap({
       selectionBox: marqueeRect({
@@ -429,6 +435,7 @@ export class GestureSession {
     this.host.setCursor('');
     this.patchSnap({
       dragGhost: null,
+      dragging: false,
       penPreview: null,
       penActive: false,
       selectionBox: null,
@@ -475,6 +482,7 @@ export class GestureSession {
     this.host.setCursor('');
     this.patchSnap({
       dragGhost: null,
+      dragging: false,
       penPreview: null,
       penActive: false,
       selectionBox: null,
@@ -574,9 +582,9 @@ export class GestureSession {
     if (viewportChanged) return this.result();
     const hit = findItemAt(e.x, e.y, this.hitDeps()) ?? findBpmLineAt(e.x, e.y, this.hitDeps());
     if (!hit) return this.result();
+    // issue 278：右键点删保留纯坐标的两击锚点（slideBuffer / curveDraft），可中途修错。
     return this.result([
       ...actionOnTargetsOps('delete', w.notes, resolveActionTargets(hit, w.selectedItems, w.notes)),
-      { t: 'setSlideBuffer', point: null },
       { t: 'closeBpmEditor' },
     ]);
   }

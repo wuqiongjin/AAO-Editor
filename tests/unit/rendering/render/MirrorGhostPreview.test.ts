@@ -33,6 +33,12 @@ interface SceneOpts {
   selectionBox?: SelectionBox | null;
   stretchCurveOnNodeDrag?: boolean;
   previewSlideBands?: boolean;
+  /** issue 278：右键按住 → 抑制镜像幽灵 */
+  rightButtonHeld?: boolean;
+  /** issue 278：拖拽手势进行中 → 抑制镜像幽灵 */
+  dragging?: boolean;
+  /** issue 278：拖拽幽灵载荷（与 dragging 解耦验证） */
+  dragGhost?: ChartNote[];
 }
 
 function scene(opts: SceneOpts) {
@@ -61,6 +67,9 @@ function scene(opts: SceneOpts) {
     armedTool: 'mirror',
     mirrorMode: opts.mirrorMode ?? 'horizontal',
     previewSlideBands: opts.previewSlideBands ?? false,
+    rightButtonHeld: opts.rightButtonHeld ?? false,
+    dragging: opts.dragging ?? false,
+    dragGhost: opts.dragGhost ?? null,
     spriteIcon: {
       render: (_ctx: unknown, cfg: unknown) => cap.renders.push(cfg as Sprite),
       renderDecorator: (_ctx: unknown, _anchor: unknown, dec: unknown) => cap.decorators.push(dec),
@@ -392,6 +401,37 @@ describe('issue 272 · 热路径接线与零全谱拷贝', () => {
       expect(body).not.toMatch(/notes\.(map|filter|slice|flatMap|concat)\(/);
       expect(body).not.toMatch(/\[\s*\.\.\.notes\s*\]/);
       expect(body).not.toMatch(/notes\.forEach/);
+    }
+  });
+});
+
+// issue 278：右键从按下到松手只删不镜像；拖拽移动进行中也只移动 —— 镜像幽灵必须抑制。
+describe('issue 278 · 右键 / 拖拽手势抑制镜像幽灵', () => {
+  const notes = [single(2, 50)];
+  const hit: SelectionItem = { kind: 'note', noteIndex: 0 };
+  const box = boxAround([posOf({ notes }, 2, 50)]);
+
+  it('rightButtonHeld（无框悬停）→ 左右 / 上下都不画镜像幽灵', () => {
+    for (const mirrorMode of ['horizontal', 'vertical'] as const) {
+      const s = ghost({ notes, mirrorMode, hoverItem: hit, rightButtonHeld: true });
+      expect(s.cap.renders, mirrorMode).toHaveLength(0);
+      expect(s.fills).toBe(0);
+    }
+  });
+
+  it('rightButtonHeld（已拉出右键选框）→ 左右 / 上下都不画镜像幽灵', () => {
+    for (const mirrorMode of ['horizontal', 'vertical'] as const) {
+      const s = ghost({ notes, mirrorMode, selectionBox: box, hoverItem: null, rightButtonHeld: true });
+      expect(s.cap.renders, mirrorMode).toHaveLength(0);
+    }
+  });
+
+  it('dragging（dragGhost 非空 / null）→ 左右 / 上下都不画镜像幽灵', () => {
+    for (const mirrorMode of ['horizontal', 'vertical'] as const) {
+      for (const dragGhost of [[single(3, 50)], undefined]) {
+        const s = ghost({ notes, mirrorMode, hoverItem: hit, dragging: true, dragGhost });
+        expect(s.cap.renders, `${mirrorMode}/${String(dragGhost)}`).toHaveLength(0);
+      }
     }
   });
 });

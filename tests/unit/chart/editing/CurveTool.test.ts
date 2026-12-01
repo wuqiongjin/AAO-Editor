@@ -915,6 +915,45 @@ describe('issue 276 · 选区批量档的草稿清理与组合后下标（自检
   });
 });
 
+// issue 278：Shift+W（execCurveOps）选区 ≥2 批量生效时对齐 Ctrl+E / curveToolClickOps 清草稿；
+// 无实际变更则保留草稿，用户可继续连点。
+describe('issue 278 · execCurveOps 批量档的曲线草稿清理', () => {
+  const draft = (): CurveDraft => ({ points: [{ beat: 5, lane: 3, subBeat: 0 }], params: {}, noteIndex: null });
+
+  it('选区 ≥2 且实际产生变更（ops 非空）→ 追加 setCurveBuffer: null', () => {
+    const notes: ChartNote[] = [
+      bpmAt0,
+      { type: 'Single', beat: 1, lane: 1, subBeat: 0 },
+      { type: 'Single', beat: 2, lane: 2, subBeat: 0 },
+    ];
+    const ops = execCurveOps({
+      notes, selectedItems: [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }],
+      cursor: { beat: 2, lane: 2 }, slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: draft(), curveConfig: CFG, hit: null,
+    });
+    expect(ops.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('选区 ≥2 但无实际变更（ops 为空）→ 保留草稿，不制造清理 op', () => {
+    const base: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 6, subBeat: 0 }],
+    };
+    const seeded = regenerateSpan(base, 0, spanParamFromCurveConfig(CFG), 4) as SlideNote;
+    const ops = execCurveOps({
+      notes: [bpmAt0, seeded],
+      selectedItems: [
+        { kind: 'slideRegion', noteIndex: 1, connIndex: 0 },
+        { kind: 'slideNode', noteIndex: 1, connIndex: 0 },
+      ],
+      cursor: null, slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: draft(), curveConfig: CFG, hit: null,
+    });
+    expect(ops).toEqual([]);
+  });
+});
+
 describe('issue 09 四轮 · 画笔落子自动组合（placeSpanWithCombination）', () => {
   it('A→B 存在，画笔从 B 画到 C（自由段无参数）→ 合并 A→B→C；既有段参数按签名保留，新段为自由段', () => {
     // 既有：A(1,2) → B(3,4)，缓动段

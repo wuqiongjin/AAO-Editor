@@ -102,6 +102,10 @@ export interface RenderCtx {
   rightButtonHeld?: boolean;
   /** 拖拽移动实时幽灵（ADR-0008 §6）：拖拽中的落点音符（覆盖原位置渲染的临时结果），null = 无拖拽 */
   dragGhost?: ChartNote[] | null;
+  /**
+   * 拖拽手势进行中（issue 278）。与 `dragGhost` 解耦：碰撞/归位时幽灵为 null，但手势仍在进行。
+   */
+  dragging?: boolean;
   /** issue 09 S2：曲线工具草稿与当前配置（renderToolPreview 的缓动段预览用） */
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;

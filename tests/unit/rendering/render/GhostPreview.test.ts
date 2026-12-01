@@ -38,6 +38,12 @@ interface SceneOpts {
   selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;
+  /** issue 278：右键按住（点删预备 / 框删）→ 全程抑制工具幽灵 */
+  rightButtonHeld?: boolean;
+  /** issue 278：拖拽手势进行中（`dragGhost` 是否为 null 不影响抑制） */
+  dragging?: boolean;
+  /** 粘贴工具的剪贴板载荷 */
+  clipboard?: ChartNote[];
 }
 
 /** 搭一个最小渲染上下文并捕获 spriteIcon 的 render / renderDecorator 调用 */
@@ -63,9 +69,11 @@ function scene(opts: SceneOpts) {
     slideBuffer: opts.slideBuffer ?? null,
     hoverPos: at && opts.hover !== null ? { cx: at.x, cy: at.y } : null,
     hoverItem: opts.hoverItem ?? null,
-    clipboard: [],
+    clipboard: opts.clipboard ?? [],
     markerSeconds: null,
     dragGhost: opts.dragGhost ?? null,
+    dragging: opts.dragging ?? false,
+    rightButtonHeld: opts.rightButtonHeld ?? false,
     armedTool: opts.tool ?? 'mouse',
     curveDraft: opts.curveDraft ?? null,
     curveConfig: opts.curveConfig ?? null,
@@ -513,5 +521,171 @@ describe('issue 276 · slide / curve 命中选区与框选拖拽的批量预览'
     renderToolPreview(stubCtx, s.c, s.rc);
     expect(s.cap.renders).toHaveLength(1);
     expect(srcOf(s.cap.renders[0])).toBe(ICONS.tapFor(3).src);
+  });
+});
+
+// issue 278：右键从按下到松手永远不会触发组合 / 镜像 / 放置 / 粘贴，
+// 拖拽移动进行中松手也只会移动 —— 二者的工具幽灵都必须全程抑制。
+describe('issue 278 · 右键按住 / 拖拽手势进行中抑制工具幽灵', () => {
+  const CFG: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
+  const single = (beat: number, lane: number): ChartNote => ({ type: 'Single', beat, lane, subBeat: 0 });
+  const noteSel = (...idx: number[]): SelectionItem[] => idx.map((noteIndex) => ({ kind: 'note' as const, noteIndex }));
+  const bpm: ChartNote = { type: 'BPM', beat: 0, bpm: 120 };
+
+  const expectNoGhost = (opts: SceneOpts) => {
+    const s = scene(opts);
+    renderToolPreview(stubCtx, s.c, s.rc);
+    expect(s.cap.renders, `tool=${String(opts.tool)}`).toHaveLength(0);
+  };
+
+  it('右键按住（未起框）→ 抑制放置 / 粘贴与无锚点端点，保留挂起锚点的 live 预览', () => {
+    expectNoGhost({ tool: 'single', hover: { lane: 3, beat: 50 }, rightButtonHeld: true });
+    expectNoGhost({ tool: 'slide', hover: { lane: 4, beat: 52 }, rightButtonHeld: true });
+    expectNoGhost({ tool: 'curve', hover: { lane: 4, beat: 52 }, curveConfig: CFG, rightButtonHeld: true });
+    expectNoGhost({
+      tool: 'paste', hover: { lane: 3, beat: 50 }, clipboard: [single(20, 2)], rightButtonHeld: true,
+    });
+    // 首击锚点挂起时：锚点→光标 live 预览保留（slide = 带 + 端点；curve = 端点 + 曲线两端结点）
+    const slide = scene({
+      tool: 'slide', hover: { lane: 4, beat: 52 }, rightButtonHeld: true,
+      slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+    });
+    renderToolPreview(stubCtx, slide.c, slide.rc);
+    expect(slide.cap.renders).toHaveLength(2);
+    expect(srcOf(slide.cap.renders[0])).toBe(ICONS.slideBand.src);
+    const curve = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 }, curveConfig: CFG, rightButtonHeld: true,
+      curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+    renderToolPreview(stubCtx, curve.c, curve.rc);
+    expect(curve.cap.renders).toHaveLength(3);
+  });
+
+  it('右键按住 → slide / curve 选区组合幽灵与曲线段悬停幽灵不画', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    expectNoGhost({
+      tool: 'slide', hover: { lane: 3, beat: 22 }, notes,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1), rightButtonHeld: true,
+    });
+    expectNoGhost({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes, curveConfig: CFG,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1), rightButtonHeld: true,
+    });
+    const segment: ChartNote = {
+      type: 'Slide', connections: [{ beat: 48, lane: 0, subBeat: 0 }, { beat: 52, lane: 6, subBeat: 0 }],
+    };
+    expectNoGhost({
+      tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpm, segment], curveConfig: CFG,
+      hoverItem: { kind: 'slideRegion', noteIndex: 1, connIndex: 0 }, rightButtonHeld: true,
+    });
+  });
+
+  it('右键按住 + 已拉出选框 → 抑制放置 / 曲线段悬停 / 粘贴，保留挂起锚点的 live 预览', () => {
+    const box = { x1: 10, y1: 10, x2: 200, y2: 200 };
+    expectNoGhost({ tool: 'single', hover: { lane: 3, beat: 50 }, rightButtonHeld: true, selectionBox: box });
+    const slide = scene({
+      tool: 'slide', hover: { lane: 4, beat: 52 }, rightButtonHeld: true, selectionBox: box,
+      slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+    });
+    renderToolPreview(stubCtx, slide.c, slide.rc);
+    expect(slide.cap.renders).toHaveLength(2);
+    const curve = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 }, rightButtonHeld: true, selectionBox: box, curveConfig: CFG,
+      curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+    renderToolPreview(stubCtx, curve.c, curve.rc);
+    expect(curve.cap.renders).toHaveLength(3);
+    const segment: ChartNote = {
+      type: 'Slide', connections: [{ beat: 48, lane: 0, subBeat: 0 }, { beat: 52, lane: 6, subBeat: 0 }],
+    };
+    expectNoGhost({
+      tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpm, segment], curveConfig: CFG,
+      hoverItem: { kind: 'slideRegion', noteIndex: 1, connIndex: 0 }, rightButtonHeld: true, selectionBox: box,
+    });
+    expectNoGhost({
+      tool: 'paste', hover: { lane: 3, beat: 50 }, rightButtonHeld: true, selectionBox: box,
+      clipboard: [single(20, 2)],
+    });
+  });
+
+  it('右键已拉出选框（框删）→ 连框内组合 / 重烘焙结果幽灵也不画', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    for (const tool of ['slide', 'curve']) {
+      const s = scene({ tool, hover: { lane: 3, beat: 22 }, notes, curveConfig: CFG, rightButtonHeld: true });
+      const xy = [{ lane: 2, beat: 20 }, { lane: 4, beat: 24 }]
+        .map((p) => s.c.virtualToCanvas(s.c.getNoteVirtualX(p.lane), s.c.getNoteVirtualY(p.beat, 0)));
+      s.rc.selectionBox = {
+        x1: Math.min(...xy.map((p) => p.x)) - 10, y1: Math.min(...xy.map((p) => p.y)) - 10,
+        x2: Math.max(...xy.map((p) => p.x)) + 10, y2: Math.max(...xy.map((p) => p.y)) + 10,
+      };
+      renderToolPreview(stubCtx, s.c, s.rc);
+      expect(s.cap.renders, `tool=${tool}`).toHaveLength(0);
+    }
+  });
+
+  it('拖拽进行中：抑制与拖拽无关的幽灵，但保留 slide / curve 挂起锚点的 live 预览', () => {
+    const dragGhost = [single(21, 2)];
+    // 与拖拽无关的工具幽灵：放置 / 粘贴 / 无锚点的 slide·curve 孤立端点 → 0
+    expectNoGhost({ tool: 'single', hover: { lane: 3, beat: 50 }, dragGhost, dragging: true });
+    expectNoGhost({
+      tool: 'paste', hover: { lane: 3, beat: 50 }, dragGhost, dragging: true, clipboard: [single(20, 2)],
+    });
+    expectNoGhost({ tool: 'slide', hover: { lane: 4, beat: 52 }, dragGhost, dragging: true });
+    expectNoGhost({ tool: 'curve', hover: { lane: 4, beat: 52 }, dragGhost, dragging: true, curveConfig: CFG });
+    // 挂起首击锚点：锚点→光标 live 预览保留（slide = 带 + 落点端点）
+    const slide = scene({
+      tool: 'slide', hover: { lane: 4, beat: 52 }, dragGhost, dragging: true,
+      slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+    });
+    renderToolPreview(stubCtx, slide.c, slide.rc);
+    expect(slide.cap.renders).toHaveLength(2);
+    expect(srcOf(slide.cap.renders[0])).toBe(ICONS.slideBand.src);
+    // curve = 落点端点 + live 曲线两端结点
+    const curve = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 }, dragGhost, dragging: true, curveConfig: CFG,
+      curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+    renderToolPreview(stubCtx, curve.c, curve.rc);
+    expect(curve.cap.renders).toHaveLength(3);
+  });
+
+  it('拖拽进行中 dragGhost === null（碰撞 / 归位）→ 无关幽灵仍抑制、锚点 live 预览仍保留', () => {
+    expectNoGhost({ tool: 'single', hover: { lane: 3, beat: 50 }, dragGhost: undefined, dragging: true });
+    expectNoGhost({
+      tool: 'paste', hover: { lane: 3, beat: 50 }, dragging: true, clipboard: [single(20, 2)],
+    });
+    expectNoGhost({ tool: 'slide', hover: { lane: 4, beat: 52 }, dragging: true });
+    expectNoGhost({ tool: 'curve', hover: { lane: 4, beat: 52 }, dragging: true, curveConfig: CFG });
+    const slide = scene({
+      tool: 'slide', hover: { lane: 4, beat: 52 }, dragging: true,
+      slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+    });
+    renderToolPreview(stubCtx, slide.c, slide.rc);
+    expect(slide.cap.renders).toHaveLength(2);
+    const curve = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 }, dragging: true, curveConfig: CFG,
+      curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+    renderToolPreview(stubCtx, curve.c, curve.rc);
+    expect(curve.cap.renders).toHaveLength(3);
+  });
+
+  it('拖拽进行中：批量组合 / 重烘焙结果与曲线段悬停预览仍抑制', () => {
+    const notes = [single(20, 2), single(24, 4)];
+    expectNoGhost({
+      tool: 'slide', hover: { lane: 3, beat: 22 }, notes, dragging: true,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1),
+    });
+    expectNoGhost({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes, curveConfig: CFG, dragging: true,
+      hoverItem: { kind: 'note', noteIndex: 0 }, selectedItems: noteSel(0, 1),
+    });
+    const segment: ChartNote = {
+      type: 'Slide', connections: [{ beat: 48, lane: 0, subBeat: 0 }, { beat: 52, lane: 6, subBeat: 0 }],
+    };
+    expectNoGhost({
+      tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpm, segment], curveConfig: CFG, dragging: true,
+      hoverItem: { kind: 'slideRegion', noteIndex: 1, connIndex: 0 },
+    });
   });
 });

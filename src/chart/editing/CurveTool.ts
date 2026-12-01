@@ -509,7 +509,9 @@ export function execCurveOps(input: ExecInput & {
 }): MatrixOp[] {
   const { notes, selectedItems, cursor, chartEndBeat, beatDisplay, curveDraft, curveConfig, hit } = input;
   if (selectedItems.length >= 2 && curveConfig) {
-    return curveBoxOps(notes, selectedItems, curveConfig, beatDisplay);
+    const ops = curveBoxOps(notes, selectedItems, curveConfig, beatDisplay);
+    // issue 278：批量实际生效时清掉挂起草稿；无变更则保留，可继续连点。
+    return ops.length > 0 && curveDraft ? [...ops, { t: 'setCurveBuffer', draft: null }] : ops;
   }
   // issue 275：无挂起草稿时命中合法 `slideRegion`（大弧鼓出 0..6 轨外 → `cursor === null`）
   // 与左键单击「点段重应用」同口径放行；其余光标越界 / 不在画布仍按 §3 惯例无事发生。

@@ -359,7 +359,8 @@ function hoverItemForRender(rc: RenderCtx): SelectionItem | null {
  */
 export function collectSelectionOutlines(c: Coords, rc: RenderCtx, visibleNotes: { note: ChartNote; index: number }[]): SelectionOutline[] {
   const sel = buildSelectionSets(rc);
-  const hover = hoverItemForRender(rc);
+  // issue 278：框选 / 拖拽期间屏蔽单件 hover —— 只认选框命中集与既有选区，避免框外擦边误亮。
+  const hover = (rc.selectionBox || rc.dragging) ? null : hoverItemForRender(rc);
   // issue 67：框选预览集（按住未松手期间实时算"框里有什么"），null = 无框选手势
   const preview = buildPreviewSets(rc);
   if (sel.notes.size === 0 && sel.slideNodes.size === 0 && sel.slideRegions.size === 0 && !hover && !preview) return [];
@@ -1425,6 +1426,10 @@ function drawSlideCurveBatchPreview(
 
 /** 工具态预览：光标/框选处绘制低透明度结果幽灵（ADR-0002 §4） */
 export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
+  // issue 278：右键按住 / 拖拽移动只抑制与当前手势无关的工具幽灵（判据用状态信号，不用 dragGhost）；
+  // 挂起锚点的 live 预览与 danger 高亮保留，避免草稿幽灵「消失 → 闪现」。
+  const suppressTool = rc.rightButtonHeld || rc.dragging === true;
+
   // ── 前半段：不依赖栅格落点 `pos` 的对象 / 手势预览 ──────────────────────────────
   // issue 09 验收反馈八轮 #2：**画笔草稿幽灵不依赖光标落点合法性**。
   // penPreview = 起手以来捕获的采样（光标越界时按既定口径冻结在界内最后位置），
@@ -1445,7 +1450,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   // `(lane, beat)` 无关。旧实现把它放在下面 `if (!pos) return;` 之后，导致拖拽框选时鼠标一进
   // 左右沟槽 / 时间原点下方 / 拖出画布（window 捕获期 hoverPos = null）整组幽灵瞬间消失，
   // 以及悬停合法命中但光标出 `0..6` 轨的音符部位（长方向键箭体、轨外命中余量）幽灵不画。
-  if (rc.armedTool === 'mirror') {
+  if (!suppressTool && rc.armedTool === 'mirror') {
     ctx.save();
     ctx.globalAlpha = 0.35;
     drawMirrorPreview(ctx, c, rc);
@@ -1456,7 +1461,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   // issue 276：slide / curve 命中已有选区或拖拽框选期间的批量结果预览（组合 / 全段应用）。
   // 与镜像同理，预览对象是**既有音符 / 框内结果**，不依赖栅格落点 → 放在 `if (!pos) return;` 之前；
   // 批量成立时直接返回（隐藏光标孤立端点与锚点连线，Q4=1）。
-  if (drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
+  if (!suppressTool && drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
 
   // issue 275：曲线工具态、**无挂起首击锚点**时悬停既有滑条段 = 点击语义是「按当前配置
   // 就地重烘焙该段」（`CurveTool.curveToolClickOps` 的 slideRegion 分支）——预览必须画那一段的
@@ -1465,7 +1470,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   // `pos` → 放在前半段。已挂草稿时走后半段既有「锚点→光标」待落子预览（两击成条优先）。
   // issue 276：命中选区但批量档无实际变更时（上面的 batch 预览返回 fallback），执行侧同样
   // 落到本分支 → 这里不再排除选区内命中，保证预览与 `curveToolClickOps` 的回落顺序一致。
-  if (rc.armedTool === 'curve' && !rc.penActive && !(rc.curveDraft?.points.length) && rc.curveConfig) {
+  if (!suppressTool && rc.armedTool === 'curve' && !rc.penActive && !(rc.curveDraft?.points.length) && rc.curveConfig) {
     const hit = previewHoverHit(rc);
     if (hit?.kind === 'slideRegion') {
       const target = rc.notes[hit.noteIndex];
@@ -1508,8 +1513,8 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   ctx.save();
   ctx.globalAlpha = 0.35;
 
-  if (rc.armedTool === 'single' || rc.armedTool === 'flick' || rc.armedTool === 'skill'
-      || rc.armedTool === 'ldirectional' || rc.armedTool === 'rdirectional') {
+  if (!suppressTool && (rc.armedTool === 'single' || rc.armedTool === 'flick' || rc.armedTool === 'skill'
+      || rc.armedTool === 'ldirectional' || rc.armedTool === 'rdirectional')) {
     const ghost = ghostNoteForTool(rc.armedTool, pos.lane, pos.preciseBeat);
     if (ghost) renderNoteGhost(ctx, c, rc, ghost);
     ctx.restore();
@@ -1517,7 +1522,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   }
 
   // issue 65④：滑条工具态此前什么都不画 → 补两档 hover 幽灵。
-  if (rc.armedTool === 'slide') {
+  if (rc.armedTool === 'slide' && (!suppressTool || rc.slideBuffer !== null)) {
     const buf = rc.slideBuffer;
     const bufBeat = buf ? buf.beat + (buf.subBeat || 0) / rc.beatDisplay : 0;
     // 与锚点同拍（含同轨同位与"横向段"）→ 第二击走的是取消/禁令分支，永远不成段 → 不画带子
@@ -1538,7 +1543,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
 
   // issue 09 S2（ADR-0009 §3）：曲线工具预览——最近锚点→光标的缓动段（按当前配置实时烘焙）。
   // 画笔进行中已在函数入口提前返回（八轮 #2：不依赖光标落点合法），此处只处理非画笔态。
-  if (rc.armedTool === 'curve') {
+  if (rc.armedTool === 'curve' && (!suppressTool || (rc.curveDraft?.points.length ?? 0) > 0)) {
     // 落点端点幽灵（与滑条工具同款）
     const cpt = c.virtualToCanvas(c.getNoteVirtualX(pos.lane), c.getNoteVirtualY(pos.preciseBeat, 0));
     renderSpriteGhost(ctx, rc, slideNodeIconConfig(rc, { lane: pos.lane }, true, true),
@@ -1568,7 +1573,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
     return;
   }
 
-  if (rc.armedTool === 'paste') {
+  if (!suppressTool && rc.armedTool === 'paste') {
     // issue 186：片段粘贴态下负载由组件注入的回调**按当前落点现算**（带 BPM 时"同速不写线"
     // 取决于落点处的生效 BPM），幽灵拿到的与真正落子同一份载荷，预览才不会骗人。
     const group = rc.pastePayloadAt ? rc.pastePayloadAt(pos.preciseBeat) : rc.clipboard;

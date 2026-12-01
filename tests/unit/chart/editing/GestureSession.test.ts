@@ -10,7 +10,7 @@ import {
   type GestureWorld,
   type GestureEndInput,
 } from '@/src/chart/editing/GestureSession';
-import { DEFAULT_CURVE_CONFIG } from '@/src/chart/editing/CurveTool';
+import { DEFAULT_CURVE_CONFIG, type CurveDraft } from '@/src/chart/editing/CurveTool';
 import { buildChainedSlide } from '@/src/chart/editing/SpanCurve';
 import { actionOnTargetsOps, resolveActionTargets } from '@/src/chart/editing/ToolActionMatrix';
 import { createChartEditingState, commitNotes } from '@/src/chart/editing/ChartEditingState';
@@ -700,9 +700,9 @@ describe('GestureSession · 右键双模态（issue 158）', () => {
       beatDisplay: world.beatDisplay, notes, noteSize: world.noteSize,
     });
     expect(hit).toBeTruthy();
+    // issue 278：右键点删保留挂起的 slideBuffer / curveDraft（不发送清理 op）
     expect(r.ops).toEqual([
       ...actionOnTargetsOps('delete', notes, resolveActionTargets(hit, [], notes)),
-      { t: 'setSlideBuffer', point: null },
       { t: 'closeBpmEditor' },
     ]);
     expect(s.getSnapshot().rightButtonHeld).toBe(false);
@@ -1165,6 +1165,131 @@ describe('GestureSession · 归位与四向刚体贴边（issue 277）', () => {
     s2.move(at(0, 50));
     const r2 = s2.end(up(at(0, 50)));
     expect(applyOps(r2.ops).fidelity.pristine).toBe(true);
+  });
+});
+
+// issue 278：拖拽手势进行中由显式 `dragging` 表达（不能只看 dragGhost —— 碰撞/归位时幽灵为 null）。
+describe('GestureSession · dragging 标志（issue 278）', () => {
+  it('按下未越 4px 阈值 → false；越阈值 → true；end 复位 false', () => {
+    const notes = [bpmNote(0, 120), single(2, 50)];
+    const { world, at, virt } = worldOf(notes);
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    press(s, at(2, 50), virt);
+    expect(s.getSnapshot().dragging).toBe(false); // 按住 = 候选，尚未起拖
+    s.move({ x: at(2, 50).x + 3, y: at(2, 50).y }); // < 4px
+    expect(s.getSnapshot().dragging).toBe(false);
+    s.move(at(2, 51));
+    expect(s.getSnapshot().dragging).toBe(true);
+    s.end(up(at(2, 51)));
+    expect(s.getSnapshot().dragging).toBe(false);
+  });
+
+  it('碰撞 / 拖回原位导致 dragGhost === null 时 dragging 仍为 true（手势未结束）', () => {
+    const notes: ChartNote[] = [
+      bpmNote(0, 120),
+      single(2, 50),
+      { type: 'Slide', connections: [{ beat: 52, lane: 5 }, { beat: 54, lane: 5 }] },
+    ];
+    const { world, at, virt } = worldOf(notes);
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    press(s, at(2, 50), virt);
+    s.move(at(5, 52)); // 碰撞 → dragGhost null
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    expect(s.getSnapshot().dragging).toBe(true);
+    s.move(at(2, 50)); // 拖回原位 → dragGhost null
+    expect(s.getSnapshot().dragGhost).toBeNull();
+    expect(s.getSnapshot().dragging).toBe(true);
+    s.end(up(at(2, 50)));
+    expect(s.getSnapshot().dragging).toBe(false);
+  });
+
+  it('cancel（Esc）复位 dragging=false', () => {
+    const notes = [bpmNote(0, 120), single(2, 50)];
+    const { world, at, virt } = worldOf(notes);
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    press(s, at(2, 50), virt);
+    s.move(at(2, 51));
+    expect(s.getSnapshot().dragging).toBe(true);
+    const r = s.cancel();
+    expect(r.consumed).toBe(true);
+    expect(s.getSnapshot().dragging).toBe(false);
+  });
+});
+
+// issue 278：右键删除（点删 / 框删）统一保留挂起的两击锚点 —— 纯坐标、不依赖被删音符下标。
+describe('GestureSession · 右键删除保留 slideBuffer / curveDraft（issue 278）', () => {
+  const buf = { beat: 40, lane: 2, subBeat: 0 };
+  const draft: CurveDraft = { points: [{ beat: 30, lane: 1, subBeat: 0 }], params: {}, noteIndex: null };
+  const hasBufferCleanupOp = (ops: ReturnType<GestureSession['end']>['ops']) =>
+    ops.some((op) => op.t === 'setSlideBuffer' || op.t === 'setCurveBuffer');
+
+  it('右键点删不发送 setSlideBuffer / setCurveBuffer', () => {
+    const notes = [bpmNote(0, 120), single(2, 50)];
+    const { world, at, virt } = worldOf(notes, {
+      surface: TALL_SURFACE, slideBuffer: buf, curveDraft: draft, armedTool: 'curve',
+    });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    press(s, at(2, 50), virt, { button: 2 });
+    const r = s.end(up(at(2, 50), { button: 2 }));
+    expect(r.ops.some((op) => op.t === 'setNotes')).toBe(true);
+    expect(hasBufferCleanupOp(r.ops)).toBe(false);
+  });
+
+  it('右键框删不发送 setSlideBuffer / setCurveBuffer', () => {
+    const notes = [bpmNote(0, 120), single(2, 50)];
+    const { world, at, virt } = worldOf(notes, {
+      surface: TALL_SURFACE, slideBuffer: buf, curveDraft: draft, armedTool: 'curve',
+    });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(2, 50);
+    press(s, p, virt, { button: 2 });
+    s.move({ x: p.x + 8, y: p.y });
+    expect(s.getSnapshot().selectionBox).not.toBeNull();
+    const r = s.end(up({ x: p.x + 8, y: p.y }, { button: 2 }));
+    expect(r.ops.some((op) => op.t === 'setNotes')).toBe(true);
+    expect(hasBufferCleanupOp(r.ops)).toBe(false);
+  });
+});
+
+// issue 278：curve 工具下挂起草稿后，Shift+空白起框即清（对齐 slide 首击锚点）；
+// Shift+按住音符拖拽移动是全局逃生口，草稿保留。
+describe('GestureSession · 曲线草稿在框选 / 拖拽下的清理边界（issue 278）', () => {
+  const draft = (): CurveDraft => ({ points: [{ beat: 30, lane: 1, subBeat: 0 }], params: {}, noteIndex: null });
+
+  it('Shift+空白拖过 8px 起框 → 立刻发 setCurveBuffer: null', () => {
+    const notes = [bpmNote(0, 120), single(2, 50)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve', curveDraft: draft() });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(3, 60); // 空白处
+    press(s, p, virt, { shiftKey: true });
+    const r = s.move({ x: p.x + 8, y: p.y });
+    expect(r.ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('Shift+按住音符拖拽 → 不发 setCurveBuffer / setSlideBuffer（草稿保留）', () => {
+    const notes = [bpmNote(0, 120), single(2, 50)];
+    const { world, at, virt } = worldOf(notes, {
+      armedTool: 'curve', curveDraft: draft(), slideBuffer: { beat: 40, lane: 2, subBeat: 0 },
+    });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    press(s, at(2, 50), virt, { shiftKey: true });
+    const r = s.move(at(2, 54));
+    expect(r.ops.some((op) => op.t === 'setCurveBuffer' || op.t === 'setSlideBuffer')).toBe(false);
+    expect(s.getSnapshot().dragging).toBe(true);
   });
 });
 
