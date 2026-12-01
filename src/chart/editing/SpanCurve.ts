@@ -197,12 +197,34 @@ export function applyParamToAllSpans(
   param: SpanParam,
   beatDisplay: number,
 ): SlideNote | LongNote {
-  let result: SlideNote | LongNote = slide;
-  const ordinalCount = slideSpans(slide.connections).length;
-  for (let ordinal = 0; ordinal < ordinalCount; ordinal++) {
-    result = regenerateSpan(result, ordinal, param, beatDisplay);
+  // 单趟重建（issue 276 性能自检）：逐段调 `regenerateSpan` 会在每段复制整条
+  // connections，选区组合出的大滑条（段数 × 点数）呈超线性；这里一次扫描完成：
+  // 保留可见结点与段外 hidden，段内 hidden 换成按 param 重烘焙的点。
+  // 语义与逐段重烘焙一致：可见序列不变、段序数不变、bySpan 逐段覆盖为 param、
+  // 护栏 visibleCount 取重建后的可见数。
+  const conns = slide.connections;
+  const spans = slideSpans(conns);
+  if (spans.length === 0) return slide;
+  const out: ConnectionNote[] = [];
+  const bySpan = { ...effectiveSpanParams(slide) };
+  let cursor = 0;
+  for (let ordinal = 0; ordinal < spans.length; ordinal++) {
+    const sp = spans[ordinal]!;
+    for (let i = cursor; i <= sp.start; i++) out.push(conns[i]!);
+    const from = conns[sp.start]!;
+    const to = conns[sp.end]!;
+    const fromBeat = connTrueBeat(from, beatDisplay);
+    const toBeat = connTrueBeat(to, beatDisplay);
+    if (toBeat > fromBeat) out.push(...bakeSpanPoints(from, to, fromBeat, toBeat, param));
+    bySpan[ordinal] = param;
+    cursor = sp.end;
   }
-  return result;
+  for (let i = cursor; i < conns.length; i++) out.push(conns[i]!);
+  return {
+    ...slide,
+    connections: out,
+    spanParams: { visibleCount: countVisibleNodes(out), bySpan },
+  };
 }
 
 /**
