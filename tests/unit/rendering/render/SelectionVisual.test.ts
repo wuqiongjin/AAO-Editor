@@ -695,3 +695,83 @@ describe('删除持工具态下选区整体转 danger（issue 89）', () => {
     expect(out.map(o => o.shape)).toEqual(['rect', 'quad']);
   });
 });
+
+// ---------------- issue 274：右键按住命中选区内音符 → 整片选区转 danger ----------------
+// 执行侧 commitRightUp → resolveActionTargets 在命中属于选区时删**整片选区**（issue 88），
+// 渲染侧必须同源预告：右键按住未起框、且 hover 命中选区内对象（含 `{kind:'note'}` 覆盖的滑条子件）
+// 时，选区条目全部转 danger；一旦拉出右键框（selectionBox），整片选区语义让位给框删（issue 158）。
+describe('右键按住命中选区内音符 → 整片选区转 danger（issue 274）', () => {
+  const GEO = new ChartGeometry(bpm120, { endBeat: 100 }, SURFACE);
+  const VP = { scrollX: 0, scrollY: 0, scale: 1 };
+  const at = (lane: number, beat: number) =>
+    GEO.virtualToCanvas(GEO.noteVirtualX(lane), GEO.noteVirtualY(beat, 0, VP.scale, BEAT_DISPLAY), VP);
+  const boxTight = (lane: number, beat: number) => {
+    const p = at(lane, beat);
+    return { x1: p.x - 20, y1: p.y - 20, x2: p.x + 20, y2: p.y + 20 };
+  };
+
+  it('右键按住 + hover 选区内音符 → 选区全部 danger（不是只红脚下那一颗）', () => {
+    const out = outlinesOf({
+      notes: [single(50), single(51)],
+      select: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      hover: { kind: 'note', noteIndex: 0 },
+      rightButtonHeld: true,
+    });
+    expect(out).toHaveLength(2);
+    expect(out.every(o => o.mode === 'danger')).toBe(true);
+  });
+
+  it('右键按住 + 整条滑条入选 + hover 命中其结点/段 → 滑条全部子件与另一单键都 danger', () => {
+    const notes = [
+      slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }, { lane: 6, beat: 14 }]),
+      single(50),
+    ];
+    const select = [{ kind: 'note' as const, noteIndex: 0 }, { kind: 'note' as const, noteIndex: 1 }];
+    for (const hover of [
+      { kind: 'slideNode' as const, noteIndex: 0, connIndex: 1 },
+      { kind: 'slideRegion' as const, noteIndex: 0, connIndex: 0 },
+    ]) {
+      const out = outlinesOf({ notes, select, hover, rightButtonHeld: true });
+      expect(out).toHaveLength(6); // 3 结点 rect + 2 段 quad + 1 单键
+      expect(out.every(o => o.mode === 'danger'), `hover=${hover.kind}`).toBe(true);
+    }
+  });
+
+  it('右键按住并已拉出框删 → 框外原选区退回 selected（对齐 issue 158 执行语义）', () => {
+    const out = outlinesOf({
+      notes: [single(50), single(51)],
+      select: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      hover: { kind: 'note', noteIndex: 0 },
+      rightButtonHeld: true,
+      selectionBox: boxTight(3, 50), // 只框住 0
+    });
+    expect(out).toHaveLength(2);
+    expect(out[0]!.mode).toBe('danger');   // 框内 0
+    expect(out[1]!.mode).toBe('selected'); // 框外 1（松手只删框内）
+  });
+
+  it('右键按住 + hover 选区外音符 / BPM 线 → 选区保持 selected，仅命中项 danger', () => {
+    const outSingle = outlinesOf({
+      notes: [single(50), single(51)],
+      select: [{ kind: 'note', noteIndex: 0 }],
+      hover: { kind: 'note', noteIndex: 1 },
+      rightButtonHeld: true,
+    });
+    expect(outSingle).toHaveLength(2);
+    expect(outSingle[0]!.mode).toBe('selected'); // 选区外命中 → 只删单件
+    expect(outSingle[1]!.mode).toBe('danger');
+
+    // BPM 永不进选区 → 右键按在 BPM 线上同样只红那一条线
+    const bpm = { type: 'BPM', beat: 40, bpm: 120 } as ChartNote;
+    const outBpm = outlinesOf({
+      notes: [single(50), bpm],
+      select: [{ kind: 'note', noteIndex: 0 }],
+      hover: { kind: 'note', noteIndex: 1 },
+      rightButtonHeld: true,
+    });
+    expect(outBpm).toHaveLength(2);
+    expect(outBpm[0]!.mode).toBe('selected');
+    expect(outBpm[1]!.shape).toBe('line');
+    expect(outBpm[1]!.mode).toBe('danger');
+  });
+});
