@@ -73,7 +73,8 @@ export interface RenderCtx {
   hoverPos: HoverPos | null;
   /**
    * 悬停命中项（issue 56 c）：由组件在 hoverPos 变化时经 findItemAt 计算注入，
-   * 渲染器不每帧跑命中测试（C6）。null/undefined = 未悬停或命中没有反馈的对象。
+   * 渲染器不每帧跑命中测试（C6）。`null` = 已算过且无命中；`undefined` = 调用方未提供
+   * （旧单测），镜像预览等需要时由渲染层兜底现算。
    */
   hoverItem?: SelectionItem | null;
   clipboard: ChartNote[];
@@ -191,6 +192,11 @@ export interface RenderDisplayOptions {
   gutterLabels?: boolean;
   /** 起止线（START/END 线与 END 文字）开关：`false` = 不画（预览精简档）；缺省 = 画 */
   boundLines?: boolean;
+  /**
+   * issue 272 / 273：拖动滑条结点直接拉伸曲线（`settings.display.stretchCurveOnNodeDrag`）。
+   * 只被镜像工具幽灵预览消费 —— 单端翻转 SP 段的跟随口径必须与拖拽 / 落子一致。
+   */
+  stretchCurveOnNodeDrag?: boolean;
   /**
    * 沟槽时间刻度间隔（秒）：`0` / 缺省 = 不画（chart-preview 08「Time 标记」）。
    * 刻度画在轨道左侧沟槽、与 BPM 数值同带（右对齐锚定、越出画布左缘时横向钳制）。

@@ -25,6 +25,7 @@ export function displayOptionsFromSettings(
     gridOpacity: display.gridOpacity,
     labelScale: display.labelScale,
     timePrecision: display.timePrecision,
+    stretchCurveOnNodeDrag: display.stretchCurveOnNodeDrag,
     judgeLineOffsetY: overrides?.judgeLineOffsetY,
   };
 }

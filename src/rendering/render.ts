@@ -7,8 +7,9 @@ import { ChartGeometry, LANES, LANE_WIDTH, TRACK_CHROME_TOTAL, type GeometryView
 import type { BpmBeatRange } from '../chart/geometry/BpmTimeline';
 import { isPastChartEnd, trueBeat } from '../chart/editing/ChartEndBounds';
 import { indexOfTrailingNegativeBpm } from '../chart/editing/BpmTail';
-import { shiftGroupToAnchor, mirrorNote, countNotesUpToPos, comboNodePreciseBeats } from '../chart/editing/NoteEditing';
+import { shiftGroupToAnchor, countNotesUpToPos, comboNodePreciseBeats } from '../chart/editing/NoteEditing';
 import { timeMirrorGhostNotes, verticalMirrorTargets } from '../chart/editing/TimeMirror';
+import { horizontalMirrorGhostNotes, horizontalMirrorTargets } from '../chart/editing/HorizontalMirror';
 import { perf } from '../chart/perf';
 import { formatInMinuteTime, formatTimeCompact } from '../chart/geometry/TimeFormat';
 import { makeCoords, type Coords } from './coords';
@@ -1277,44 +1278,27 @@ function ghostNoteForTool(tool: string, lane: number, beat: number): ChartNote |
   }
 }
 
-/** 绘制一组选择条目的镜像结果幽灵（滑条区域保留连接带） */
-function drawMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, items: SelectionItem[]) {
-  for (const it of items) {
-    const note = rc.notes[it.noteIndex];
-    if (!note) continue;
-    if (note.type === "Slide" || note.type === "Long") {
-      if (it.kind === 'slideNode') {
-        const conn = (note as SlideNote).connections[it.connIndex];
-        renderNoteGhost(ctx, c, rc, { type: "Single", lane: 6 - conn.lane, beat: conn.beat, subBeat: conn.subBeat || 0 });
-      } else if (it.kind === 'slideRegion') {
-        const c1 = (note as SlideNote).connections[it.connIndex];
-        const c2 = (note as SlideNote).connections[it.connIndex + 1];
-        renderSlideGhost(ctx, c, rc, {
-          type: note.type, connections: [
-            { ...c1, lane: 6 - c1.lane },
-            { ...c2, lane: 6 - c2.lane },
-          ],
-        } as SlideNote);
-      } else {
-        renderNoteGhost(ctx, c, rc, mirrorNote(note));
-      }
-    } else {
-      renderNoteGhost(ctx, c, rc, mirrorNote(note));
-    }
+/** 按音符类型分派幽灵绘制（左右 / 上下镜像共用；core 已滤掉不可镜像类型） */
+function drawGhostNotes(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, notes: readonly ChartNote[]) {
+  for (const note of notes) {
+    if (note.type === "Slide" || note.type === "Long") renderSlideGhost(ctx, c, rc, note);
+    else renderNoteGhost(ctx, c, rc, note);
   }
 }
 
-/** 镜像工具态悬停预览：仅预览单个键 */
-function drawMirrorHoverGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, hit: SelectionItem) {
-  const note = rc.notes[hit.noteIndex];
-  if (!note) return;
-  if (note.type === "Slide" || note.type === "Long") {
-    if (hit.kind !== 'slideNode' && hit.kind !== 'slideRegion') return;
-    const conn = (note as SlideNote).connections[hit.connIndex];
-    renderNoteGhost(ctx, c, rc, { type: "Single", lane: 6 - conn.lane, beat: conn.beat, subBeat: conn.subBeat || 0 });
-  } else {
-    renderNoteGhost(ctx, c, rc, mirrorNote(note));
-  }
+/**
+ * issue 272：左右翻转幽灵——与执行层**同源**（`horizontalMirrorGhostNotes`）。
+ * 旧实现按子件手写拼凑幽灵（段只镜像两点、结点一律画成普通单键），与点击实际执行的
+ * 「逻辑段整体 / 单端曲线跟随」脱节；现直接消费 issue 273 的纯函数核心：
+ * - 有变化的音符 = 整条变换后的形态（含 hidden 连接带、端帽 / among / flick / skill 选款随重烘焙同步）；
+ * - 无变化的目标里只有点音符画原地幽灵（悬停反馈），自对称直滑条不叠画冗余带体。
+ * 目标集由 `horizontalMirrorTargets` 解析（与单击同源），本函数只负责按音符类型分派绘制。
+ */
+function drawHorizontalMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, items: SelectionItem[]) {
+  drawGhostNotes(ctx, c, rc, horizontalMirrorGhostNotes(rc.notes, items, {
+    beatDisplay: rc.beatDisplay,
+    stretchCurveOnNodeDrag: rc.display?.stretchCurveOnNodeDrag,
+  }));
 }
 
 /**
@@ -1323,18 +1307,51 @@ function drawMirrorHoverGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: Rend
  * 每帧只过滤已算好的选区条目，不重扫全谱。
  */
 function drawTimeMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, items: SelectionItem[]) {
-  const ghosts = timeMirrorGhostNotes(rc.notes, items, {
+  drawGhostNotes(ctx, c, rc, timeMirrorGhostNotes(rc.notes, items, {
     beatDisplay: rc.beatDisplay,
     isBeforeOrigin: (beat) => rc.geometry.isBeforeOrigin(beat),
-  });
-  for (const note of ghosts) {
-    if (note.type === "Slide" || note.type === "Long") renderSlideGhost(ctx, c, rc, note);
-    else if (note.type !== "BPM" && note.type !== "System" && note.type !== "Opaque") renderNoteGhost(ctx, c, rc, note);
+  }));
+}
+
+/**
+ * 镜像工具态幽灵（issue 272）：框选与悬停都只读**对象**信息，不消费栅格落点 `pos`。
+ * - 框选：直接用 `rc.selectionBox` 现算框内条目（松手前即预览实际执行结果）；
+ * - 悬停：优先复用画布在 `hoverPos` 变更时算好的 `rc.hoverItem`（issue 56 C6，热路径不重跑命中），
+ *   仅旧调用方未传（`undefined`）时兜底 `findItemAt`；显式 `null` = 已算过且无命中。
+ * 目标集解析与点击执行同源：上下翻转 `verticalMirrorTargets` / 左右翻转 `horizontalMirrorTargets`。
+ */
+function drawMirrorPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
+  const vertical = rc.mirrorMode === 'vertical';
+  if (rc.selectionBox) {
+    const boxItems = computeItemsInBox(rc.selectionBox, {
+      geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay, notes: rc.notes,
+    });
+    if (vertical) drawTimeMirrorGhosts(ctx, c, rc, boxItems);
+    else drawHorizontalMirrorGhosts(ctx, c, rc, boxItems);
+    return;
+  }
+  const hit: SelectionItem | null = rc.hoverItem !== undefined
+    ? rc.hoverItem
+    : rc.hoverPos
+      // noteSize 必须与画布七处命中同口径（issue 82：命中盒随节奏图示大小缩放）
+      ? findItemAt(rc.hoverPos.cx, rc.hoverPos.cy, {
+          geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay,
+          notes: rc.notes, noteSize: rc.display?.noteSize,
+        })
+      : null;
+  if (!hit) return;
+  if (vertical) {
+    const targets = verticalMirrorTargets(rc.notes, hit, rc.selectedItems);
+    if (targets) drawTimeMirrorGhosts(ctx, c, rc, targets);
+  } else {
+    const targets = horizontalMirrorTargets(rc.notes, hit, rc.selectedItems);
+    if (targets) drawHorizontalMirrorGhosts(ctx, c, rc, targets);
   }
 }
 
 /** 工具态预览：光标/框选处绘制低透明度结果幽灵（ADR-0002 §4） */
 export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
+  // ── 前半段：不依赖栅格落点 `pos` 的对象 / 手势预览 ──────────────────────────────
   // issue 09 验收反馈八轮 #2：**画笔草稿幽灵不依赖光标落点合法性**。
   // penPreview = 起手以来捕获的采样（光标越界时按既定口径冻结在界内最后位置），
   // 必须始终可见——旧实现把整支预览层放在"光标落点合法"闸门之后，光标一出轨道
@@ -1349,6 +1366,20 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
     ctx.restore();
     return;
   }
+
+  // issue 272：镜像（左右 / 上下）的预览对象是**既有音符 / 框选结果**，与光标能否映射到
+  // `(lane, beat)` 无关。旧实现把它放在下面 `if (!pos) return;` 之后，导致拖拽框选时鼠标一进
+  // 左右沟槽 / 时间原点下方 / 拖出画布（window 捕获期 hoverPos = null）整组幽灵瞬间消失，
+  // 以及悬停合法命中但光标出 `0..6` 轨的音符部位（长方向键箭体、轨外命中余量）幽灵不画。
+  if (rc.armedTool === 'mirror') {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    drawMirrorPreview(ctx, c, rc);
+    ctx.restore();
+    return;
+  }
+
+  // ── 后半段：需要往 `(lane, beat)` 网格落子的放置 / 链式 / 粘贴工具 ─────────────────
 
   // livePos 合法与否都继续：越界时若有进行中锚点，冻结到最后合法位（见下）。
   const livePos = rc.hoverPos ? c.getLaneBeatFromCanvas(rc.hoverPos.cx, rc.hoverPos.cy) : null;
@@ -1447,28 +1478,6 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
       }
       ctx.restore();
       return;
-    }
-  }
-
-  if (rc.armedTool === 'mirror') {
-    if (rc.selectionBox) {
-      const boxItems = computeItemsInBox(rc.selectionBox, { geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay, notes: rc.notes });
-      // issue 270：上下模式只给 actionable 画时间反转幽灵（部分滑条 / 跨原点滑条不画）
-      if (rc.mirrorMode === 'vertical') drawTimeMirrorGhosts(ctx, c, rc, boxItems);
-      else drawMirrorGhosts(ctx, c, rc, boxItems);
-    } else if (rc.hoverPos) {
-      // noteSize 必须与画布七处命中同口径（issue 82：命中盒随节奏图示大小缩放），
-      // 否则 noteSize≠1 时镜像 hover 幽灵的命中范围与实际绘制不符。
-      const hit = findItemAt(rc.hoverPos.cx, rc.hoverPos.cy, { geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay, notes: rc.notes, noteSize: rc.display?.noteSize });
-      if (hit) {
-        // issue 270 §6/§7：上下模式按"滑条整条归属"判选区命中，预览整片规范化后的实际执行结果
-        if (rc.mirrorMode === 'vertical') {
-          const targets = verticalMirrorTargets(rc.notes, hit, rc.selectedItems);
-          if (targets) drawTimeMirrorGhosts(ctx, c, rc, targets);
-        } else {
-          drawMirrorHoverGhost(ctx, c, rc, hit);
-        }
-      }
     }
   }
 
