@@ -457,6 +457,7 @@ export function curveToolClickOps(
     pos: SnapPos | null;
     selectedItems: SelectionItem[];
     beatDisplay: number;
+    slideBuffer?: SlidePoint | null;
     curveDraft?: CurveDraft | null;
     curveConfig?: CurveConfig | null;
   },
@@ -490,7 +491,11 @@ export function curveToolClickOps(
   if (!pos) return input.curveDraft ? [{ t: 'setCurveBuffer', draft: null }, clearSel] : [clearSel];
   const point: SlidePoint = { beat: pos.beat, lane: pos.lane, subBeat: 0 };
   const draft = input.curveDraft ?? null;
-  if (!draft) return [{ t: 'setCurveBuffer', draft: { points: [point], params: {}, noteIndex: null } }, clearSel];
+  if (!draft) {
+    const ops: MatrixOp[] = [{ t: 'setCurveBuffer', draft: { points: [point], params: {}, noteIndex: null } }, clearSel];
+    if (input.slideBuffer) ops.push({ t: 'setSlideBuffer', point: null });
+    return ops;
+  }
   return curveChainClickOps(notes, draft, point, input.curveConfig!, beatDisplay, clearSel);
 }
 
@@ -521,7 +526,7 @@ export function execCurveOps(input: ExecInput & {
   return clickOps({
     tool: 'curve', notes, hit,
     pos: cursor ? { beat: cursor.beat, lane: cursor.lane } : null,
-    slideBuffer: null, lastBpm: input.lastBpm, clipboard: input.clipboard,
+    slideBuffer: input.slideBuffer ?? null, lastBpm: input.lastBpm, clipboard: input.clipboard,
     chartEndBeat, beatDisplay, selectedItems, curveDraft, curveConfig,
   });
 }

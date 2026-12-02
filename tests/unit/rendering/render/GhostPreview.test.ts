@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { ChartGeometry } from '@/src/chart/geometry/ChartGeometry';
 import { makeCoords } from '@/src/rendering/coords';
-import { renderToolPreview, renderDragGhost, renderSlideBuffer, renderNotes } from '@/src/rendering/render';
+import { renderToolPreview, renderDragGhost, renderSlideBuffer, renderCurveBuffer, renderNotes } from '@/src/rendering/render';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
 import type { RenderCtx } from '@/src/rendering/types';
 import type { ChartNote, SelectionItem } from '@/src/chart/types';
@@ -687,5 +687,74 @@ describe('issue 278 · 右键按住 / 拖拽手势进行中抑制工具幽灵', 
       tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpm, segment], curveConfig: CFG, dragging: true,
       hoverItem: { kind: 'slideRegion', noteIndex: 1, connIndex: 0 },
     });
+  });
+});
+
+describe('跨工具执行键（Ctrl+E / Shift+W）草稿锚点与移动幽灵预览', () => {
+  const CFG: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
+  const single = (beat: number, lane: number): ChartNote => ({ type: 'Single', beat, lane, subBeat: 0 });
+  const endpoint = ICONS.slideEndpointFor(3);
+  const band = ICONS.slideBand;
+
+  it('renderCurveBuffer：不限 armedTool 与 hoverPos，实心绘制 curveDraft 首击锚点', () => {
+    for (const tool of ['mouse', 'single', 'curve']) {
+      const s = scene({
+        tool, hover: null,
+        curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+      });
+      renderCurveBuffer(stubCtx, s.c, s.rc);
+      expect(s.cap.renders, `tool=${tool}`).toHaveLength(1);
+      expect(s.cap.renders[0]).toMatchObject({ src: endpoint.src, x: endpoint.x, y: endpoint.y });
+    }
+  });
+
+  it('非 slide 工具态挂起 slideBuffer（Ctrl+E）→ 移动光标画带+端点，压住指针/单键/粘贴/镜像/曲线悬停幽灵', () => {
+    for (const tool of ['mouse', 'single', 'paste', 'mirror', 'curve']) {
+      const s = scene({
+        tool, hover: { lane: 4, beat: 52 }, notes: [single(20, 2)],
+        hoverItem: { kind: 'note', noteIndex: 0 },
+        clipboard: [single(0, 0)],
+        curveConfig: CFG,
+        slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+      });
+      renderToolPreview(stubCtx, s.c, s.rc);
+      expect(s.cap.renders, `tool=${tool}`).toHaveLength(2);
+      expect(srcOf(s.cap.renders[0])).toBe(band.src);
+      expect(s.cap.renders[1]).toMatchObject({ src: endpoint.src, x: endpoint.x, y: endpoint.y });
+    }
+  });
+
+  it('非 curve 工具态挂起 curveDraft（Shift+W）→ 移动光标画曲线两端+落点端点，压住其他工具幽灵', () => {
+    for (const tool of ['mouse', 'single', 'paste', 'mirror', 'slide']) {
+      const s = scene({
+        tool, hover: { lane: 4, beat: 52 }, notes: [single(20, 2)],
+        hoverItem: { kind: 'note', noteIndex: 0 },
+        clipboard: [single(0, 0)],
+        curveConfig: CFG,
+        curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+      });
+      renderToolPreview(stubCtx, s.c, s.rc);
+      expect(s.cap.renders, `tool=${tool}`).toHaveLength(3);
+      expect(s.cap.renders.some((r) => srcOf(r) === band.src)).toBe(false);
+    }
+  });
+
+  it('非 slide / 非 curve 工具态挂起草稿且光标越界 → 同样冻结到 frozenCursor 保持预览', () => {
+    const slide = scene({
+      tool: 'mouse', hover: null,
+      slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+    });
+    slide.rc.frozenCursor = { lane: 4, preciseBeat: 52 };
+    renderToolPreview(stubCtx, slide.c, slide.rc);
+    expect(slide.cap.renders).toHaveLength(2);
+    expect(srcOf(slide.cap.renders[0])).toBe(band.src);
+
+    const curve = scene({
+      tool: 'single', hover: null, curveConfig: CFG,
+      curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+    curve.rc.frozenCursor = { lane: 4, preciseBeat: 52 };
+    renderToolPreview(stubCtx, curve.c, curve.rc);
+    expect(curve.cap.renders).toHaveLength(3);
   });
 });

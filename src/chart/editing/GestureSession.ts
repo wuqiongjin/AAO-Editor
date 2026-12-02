@@ -689,6 +689,7 @@ export class GestureSession {
     const notes = placeSpanWithCombination(w.notes, stroke.from, stroke.to, samples, null, w.beatDisplay);
     const ops: GestureOp[] = [{ t: 'setNotes', notes }];
     if (w.curveDraft) ops.push({ t: 'setCurveBuffer', draft: null });
+    if (w.slideBuffer) ops.push({ t: 'setSlideBuffer', point: null });
     return ops;
   }
 

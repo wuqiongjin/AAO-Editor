@@ -154,6 +154,17 @@ export function bpmPlaceOps(notes: ChartNote[], beat: number, lastBpm: number): 
   return ops;
 }
 
+/** §4 两击首击挂滑条锚点（清选区，并与 curveDraft 互斥） */
+function slideAnchorOps(
+  point: SlidePoint,
+  curveDraft: CurveDraft | null | undefined,
+  clearSel: MatrixOp = { t: 'setSelection', items: [] },
+): MatrixOp[] {
+  const ops: MatrixOp[] = [{ t: 'setSlideBuffer', point }, clearSel];
+  if (curveDraft) ops.push({ t: 'setCurveBuffer', draft: null });
+  return ops;
+}
+
 /**
  * §4 两击直放的"第二次合法点击"→ 成条/接合。Ctrl+E 无选区档与鼠标两击共用。
  * @param clearSel 成条/取消锚点后清选区的 op（原则 6）；由 clickOps 传入以复用同一实例
@@ -219,7 +230,7 @@ export interface ClickInput {
   selectedItems: SelectionItem[];
   /** issue 264：noteCode 命中 BPM 时由命中层算出的同位 BPM 组成员下标（≥2 才进组视图） */
   bpmGroupIndexes?: number[];
-  /** issue 09 S2：曲线草稿与当前配置（curve 行专用；slideBuffer 与 curveDraft 互不干扰） */
+  /** 曲线草稿与当前配置（curve 行及 execSlide 互斥清理用；slideBuffer 与 curveDraft 互斥，后置者清前者） */
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;
   /** issue 270：镜像模式（缺省 horizontal）；vertical 时镜像行走时间轴镜像 */
@@ -282,8 +293,8 @@ export function clickOps(input: ClickInput): MatrixOp[] {
     // 非法位置点击 = 取消待连接锚点（issue 57 bug2 语义保留）+ 清选区
     if (!pos) return slideBuffer ? [{ t: 'setSlideBuffer', point: null }, clearSel] : [clearSel];
     const point: SlidePoint = { beat: pos.beat, lane: pos.lane, subBeat: 0 };
-    // 第一击（挂锚点）同样清选区：与"点轨道外清"保持一致，不留"改不改谱面"的双轨判定
-    if (!slideBuffer) return [{ t: 'setSlideBuffer', point }, clearSel];
+    // 第一击（挂锚点）同样清选区：与"点轨道外清"保持一致，不留"改不改谱面"的双轨判定；与 curveDraft 互斥
+    if (!slideBuffer) return slideAnchorOps(point, input.curveDraft, clearSel);
     return slideSecondClickOps(notes, slideBuffer, point, clearSel);
   }
   if (tool === 'curve') {
@@ -543,6 +554,8 @@ export interface ExecInput {
    *  候选 3：由调用方按当前 viewport **现算**传入，不接受缓存值（缓存会在滚动/缩放后落到旧拍）。 */
   cursor: SnapPos | null;
   slideBuffer: SlidePoint | null;
+  /** 挂起的曲线草稿（Ctrl+E 挂 slideBuffer 时用于互斥清理） */
+  curveDraft?: CurveDraft | null;
   lastBpm: number;
   chartEndBeat: number;
 }
@@ -553,8 +566,8 @@ export function execSlideOps(input: ExecInput): MatrixOp[] {
   if (selectedItems.length > 0) return combineOps(notes, selectedItems);
   if (!cursor || cursor.beat > chartEndBeat + 1e-6) return [];
   const point: SlidePoint = { beat: cursor.beat, lane: cursor.lane, subBeat: 0 };
-  // 与 clickOps 同口径：挂锚点也清选区（§2 原则 6）
-  if (!slideBuffer) return [{ t: 'setSlideBuffer', point }, { t: 'setSelection', items: [] }];
+  // 与 clickOps 同口径：挂锚点也清选区（§2 原则 6），且与 curveDraft 互斥
+  if (!slideBuffer) return slideAnchorOps(point, input.curveDraft);
   return slideSecondClickOps(notes, slideBuffer, point);
 }
 

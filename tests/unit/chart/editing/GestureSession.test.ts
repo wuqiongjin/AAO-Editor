@@ -1293,3 +1293,21 @@ describe('GestureSession · 曲线草稿在框选 / 拖拽下的清理边界（i
   });
 });
 
+describe('issue 280 · 曲线画笔成条清理跨工具滑条锚点', () => {
+  it('curve 态画笔成条提交 → 同步清除残留的 slideBuffer', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, {
+      armedTool: 'curve', slideBuffer: { beat: 40, lane: 2, subBeat: 0 },
+    });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const a = at(1, 10);
+    const b = at(3, 14);
+    press(s, a, virt);
+    s.move(b);
+    const r = s.end(up(b));
+    expect(r.ops.some((op) => op.t === 'setNotes')).toBe(true);
+    expect(r.ops).toContainEqual({ t: 'setSlideBuffer', point: null });
+  });
+});

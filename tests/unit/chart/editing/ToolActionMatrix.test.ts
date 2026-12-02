@@ -895,6 +895,22 @@ describe('§3 execSlideOps（Ctrl+E）', () => {
     expect(execSlideOps({ ...base, cursor: null })).toEqual([]);
     expect(execSlideOps({ ...base, cursor: sp(20, 1) })).toEqual([]);
   });
+  it('与 curveDraft 互斥：已有 curveDraft 时挂起 slideBuffer 一并清除 curveDraft', () => {
+    const draft = { points: [pt(4, 1)], params: {}, noteIndex: null };
+    expect(execSlideOps({
+      notes: [], selectedItems: [], cursor: sp(2, 1),
+      slideBuffer: null, curveDraft: draft, lastBpm: 120, chartEndBeat: 16,
+    })).toEqual([
+      { t: 'setSlideBuffer', point: pt(2, 1) },
+      { t: 'setSelection', items: [] },
+      { t: 'setCurveBuffer', draft: null },
+    ]);
+    expect(clickOps(input({ tool: 'slide', pos: sp(2, 1), curveDraft: draft }))).toEqual([
+      { t: 'setSlideBuffer', point: pt(2, 1) },
+      { t: 'setSelection', items: [] },
+      { t: 'setCurveBuffer', draft: null },
+    ]);
+  });
 });
 
 describe('§3 execBpmOps（Ctrl+`）', () => {

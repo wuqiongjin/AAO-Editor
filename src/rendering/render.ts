@@ -892,16 +892,15 @@ export function renderSelectionBox(ctx: CanvasRenderingContext2D, rc: RenderCtx)
   ctx.setLineDash([]);
 }
 
-/**
- * 绘制待连接锚点（第一击落下的临时滑条端点）。
- * issue 65③：锚点在语义上**就是滑条的起点端点** → 直接画与成条后同一枚端点精灵
- * （旧实现的青色同心圆靶标整体删除，用户定案"不加待连接光环、不加透明度"）。
- */
-export function renderSlideBuffer(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
-  if (!rc.slideBuffer) return;
-  const { beat, lane, subBeat } = rc.slideBuffer;
-  const { x, y } = c.virtualToCanvas(c.getNoteVirtualX(lane), c.getNoteVirtualY(beat, subBeat || 0));
-  const icon = slideNodeIconConfig(rc, { lane }, true, true);
+/** 锚点实体精灵绘制（`renderSlideBuffer` 与 `renderCurveBuffer` 共用） */
+function renderAnchorSprite(
+  ctx: CanvasRenderingContext2D,
+  c: Coords,
+  rc: RenderCtx,
+  point: { beat: number; lane: number; subBeat?: number },
+) {
+  const { x, y } = c.virtualToCanvas(c.getNoteVirtualX(point.lane), c.getNoteVirtualY(point.beat, point.subBeat || 0));
+  const icon = slideNodeIconConfig(rc, { lane: point.lane }, true, true);
   const spriteScale = noteSpriteScale(rc);
   rc.spriteIcon.render(ctx, {
     ...icon,
@@ -910,6 +909,26 @@ export function renderSlideBuffer(ctx: CanvasRenderingContext2D, c: Coords, rc: 
     canvasHeight: SLIDE_ICON_SIZE * SLIDE_HEIGHT_SCALE,
     scale: spriteScale,
   });
+}
+
+/**
+ * 绘制待连接锚点（第一击落下的临时滑条端点）。
+ * issue 65③：锚点在语义上**就是滑条的起点端点** → 直接画与成条后同一枚端点精灵
+ * （旧实现的青色同心圆靶标整体删除，用户定案"不加待连接光环、不加透明度"）。
+ */
+export function renderSlideBuffer(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
+  if (!rc.slideBuffer) return;
+  renderAnchorSprite(ctx, c, rc, rc.slideBuffer);
+}
+
+/**
+ * 绘制曲线工具待连接锚点（第一击落下的临时 SP 端点，对齐 `renderSlideBuffer`）。
+ * 与 `slideBuffer` 同口径：不透明实绘、不受 `armedTool` / 光标同拍 / `hoverPos === null` 限制。
+ */
+export function renderCurveBuffer(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
+  const anchor = rc.curveDraft?.points.at(-1);
+  if (!anchor) return;
+  renderAnchorSprite(ctx, c, rc, anchor);
 }
 
 /** 渲染单个精灵图标（幽灵/预览用；透明度由调用方 ctx.globalAlpha 控制） */
@@ -1424,18 +1443,71 @@ function drawSlideCurveBatchPreview(
   return ghosts.length > 0 ? 'handled' : 'fallback';
 }
 
+/** 绘制光标落点处的滑条端点幽灵（滑条 / 曲线工具及执行键草稿共用） */
+function renderSlideEndpointGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, lane: number, beat: number) {
+  const cpt = c.virtualToCanvas(c.getNoteVirtualX(lane), c.getNoteVirtualY(beat, 0));
+  renderSpriteGhost(ctx, rc, slideNodeIconConfig(rc, { lane }, true, true),
+    cpt.x, cpt.y, SLIDE_ICON_SIZE, SLIDE_HEIGHT_SCALE);
+}
+
+/** 绘制滑条两击草稿（`slideBuffer` → 当前落点）的 live 幽灵预览 */
+function renderSlideDraftPreview(
+  ctx: CanvasRenderingContext2D,
+  c: Coords,
+  rc: RenderCtx,
+  pos: { lane: number; preciseBeat: number },
+  buf: NonNullable<RenderCtx['slideBuffer']>,
+) {
+  const bufBeat = buf.beat + (buf.subBeat || 0) / rc.beatDisplay;
+  // 与锚点同拍（含同轨同位与"横向段"）→ 第二击走的是取消/禁令分支，永远不成段 → 不画带子
+  if (Math.abs(pos.preciseBeat - bufBeat) > 1e-6) {
+    // 两击预览 = 纯直线段（无 hidden）→ 恒普通带；曲线工具的缓动预览自带动材质（issue 09 S2）
+    renderSegmentBand(ctx, c, rc,
+      { lane: buf.lane, beat: buf.beat, subBeat: buf.subBeat || 0 },
+      { lane: pos.lane, beat: pos.preciseBeat, subBeat: 0 },
+      rc.noteIcons.slideBand);
+  }
+  renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat);
+}
+
+/** 绘制曲线两击草稿（`curveDraft` 末点 → 当前落点）的 live 幽灵预览 */
+function renderCurveDraftPreview(
+  ctx: CanvasRenderingContext2D,
+  c: Coords,
+  rc: RenderCtx,
+  pos: { lane: number; preciseBeat: number },
+) {
+  renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat);
+  const anchor = rc.curveDraft?.points.at(-1) ?? null;
+  const cfg = rc.curveConfig;
+  if (!anchor || !cfg) return;
+  const anchorBeat = anchor.beat + (anchor.subBeat || 0) / rc.beatDisplay;
+  const cursorBeat = pos.preciseBeat;
+  const forward = cursorBeat > anchorBeat + 1e-6;
+  const backwardLegal = (rc.curveDraft?.points.length ?? 0) <= 1;
+  if (forward || (backwardLegal && cursorBeat < anchorBeat - 1e-6)) {
+    const from = forward
+      ? { beat: anchorBeat, lane: anchor.lane }
+      : { beat: cursorBeat, lane: pos.lane };
+    const to = forward
+      ? { beat: cursorBeat, lane: pos.lane }
+      : { beat: anchorBeat, lane: anchor.lane };
+    const conns = previewSpanConnections(from, to, spanParamFromCurveConfig(cfg), rc.beatDisplay);
+    renderSlideGhost(ctx, c, rc, { connections: conns });
+  }
+}
+
 /** 工具态预览：光标/框选处绘制低透明度结果幽灵（ADR-0002 §4） */
 export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
   // issue 278：右键按住 / 拖拽移动只抑制与当前手势无关的工具幽灵（判据用状态信号，不用 dragGhost）；
   // 挂起锚点的 live 预览与 danger 高亮保留，避免草稿幽灵「消失 → 闪现」。
   const suppressTool = rc.rightButtonHeld || rc.dragging === true;
+  const hasSlideAnchor = rc.slideBuffer != null;
+  const hasCurveAnchor = (rc.curveDraft?.points.length ?? 0) > 0;
+  const anchored = hasSlideAnchor || hasCurveAnchor;
 
   // ── 前半段：不依赖栅格落点 `pos` 的对象 / 手势预览 ──────────────────────────────
   // issue 09 验收反馈八轮 #2：**画笔草稿幽灵不依赖光标落点合法性**。
-  // penPreview = 起手以来捕获的采样（光标越界时按既定口径冻结在界内最后位置），
-  // 必须始终可见——旧实现把整支预览层放在"光标落点合法"闸门之后，光标一出轨道
-  // （轨外/越过谱末端/移出画布）pos=null 直接 return → 已画部分整体消失、回来才恢复（视觉断裂）。
-  // 依赖光标坐标的"落点端点幽灵 / live 缓动段"仍在闸门之后走。
   if (rc.armedTool === 'curve' && rc.penActive) {
     ctx.save();
     ctx.globalAlpha = 0.35;
@@ -1446,11 +1518,9 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
     return;
   }
 
-  // issue 272：镜像（左右 / 上下）的预览对象是**既有音符 / 框选结果**，与光标能否映射到
-  // `(lane, beat)` 无关。旧实现把它放在下面 `if (!pos) return;` 之后，导致拖拽框选时鼠标一进
-  // 左右沟槽 / 时间原点下方 / 拖出画布（window 捕获期 hoverPos = null）整组幽灵瞬间消失，
-  // 以及悬停合法命中但光标出 `0..6` 轨的音符部位（长方向键箭体、轨外命中余量）幽灵不画。
-  if (!suppressTool && rc.armedTool === 'mirror') {
+  // issue 272：镜像（左右 / 上下）的预览对象是**既有音符 / 框选结果**，与光标能否映射到 `(lane, beat)` 无关。
+  // 非 slide/curve 态按 Ctrl+E / Shift+W 挂起草稿时，由挂起草稿的 live 预览优先接管光标反馈。
+  if (!suppressTool && !anchored && rc.armedTool === 'mirror') {
     ctx.save();
     ctx.globalAlpha = 0.35;
     drawMirrorPreview(ctx, c, rc);
@@ -1459,18 +1529,15 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   }
 
   // issue 276：slide / curve 命中已有选区或拖拽框选期间的批量结果预览（组合 / 全段应用）。
-  // 与镜像同理，预览对象是**既有音符 / 框内结果**，不依赖栅格落点 → 放在 `if (!pos) return;` 之前；
-  // 批量成立时直接返回（隐藏光标孤立端点与锚点连线，Q4=1）。
-  if (!suppressTool && drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
+  // 同工具态内（slide + slideBuffer / curve + curveDraft）批量成立时仍优先（Q4=1）；
+  // 若当前持另一种工具但通过执行键挂起了对侧草稿（如 curve 态按 Ctrl+E），则由挂起草稿优先。
+  const hasOppositeToolDraft =
+    (rc.armedTool === 'slide' && hasCurveAnchor) ||
+    (rc.armedTool === 'curve' && hasSlideAnchor);
+  if (!suppressTool && !hasOppositeToolDraft && drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
 
-  // issue 275：曲线工具态、**无挂起首击锚点**时悬停既有滑条段 = 点击语义是「按当前配置
-  // 就地重烘焙该段」（`CurveTool.curveToolClickOps` 的 slideRegion 分支）——预览必须画那一段的
-  // 曲线幽灵，而不是光标格处的孤立端点。命中读 `rc.hoverItem`（组件按 hoverPos 现算注入，含
-  // 大弧鼓出 0..6 轨外的带体命中），仅旧调用方未传时兜底 `findItemAt`；对象预览不依赖栅格落点
-  // `pos` → 放在前半段。已挂草稿时走后半段既有「锚点→光标」待落子预览（两击成条优先）。
-  // issue 276：命中选区但批量档无实际变更时（上面的 batch 预览返回 fallback），执行侧同样
-  // 落到本分支 → 这里不再排除选区内命中，保证预览与 `curveToolClickOps` 的回落顺序一致。
-  if (!suppressTool && rc.armedTool === 'curve' && !rc.penActive && !(rc.curveDraft?.points.length) && rc.curveConfig) {
+  // issue 275：曲线工具态、**无任何挂起锚点**时悬停既有滑条段 = 就地重烘焙该段幽灵。
+  if (!suppressTool && rc.armedTool === 'curve' && !rc.penActive && !anchored && rc.curveConfig) {
     const hit = previewHoverHit(rc);
     if (hit?.kind === 'slideRegion') {
       const target = rc.notes[hit.noteIndex];
@@ -1494,15 +1561,8 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
 
   // ── 后半段：需要往 `(lane, beat)` 网格落子的放置 / 链式 / 粘贴工具 ─────────────────
 
-  // livePos 合法与否都继续：越界时若有进行中锚点，冻结到最后合法位（见下）。
+  // livePos 合法与否都继续：越界时若有进行中锚点（含非 slide/curve 态经 Ctrl+E / Shift+W 挂起），冻结到最后合法位。
   const livePos = rc.hoverPos ? c.getLaneBeatFromCanvas(rc.hoverPos.cx, rc.hoverPos.cy) : null;
-  // issue 09 验收反馈九轮 #2：光标越出轨道（轨外 lane / 越过谱末端 / 移出画布）时，**有进行中
-  // 锚点**（滑条首击 / 曲线链草稿已挂点）→ 落点冻结到最后一个合法位，放置/链式 live 预览保持成形，
-  // 不再整条消失；纯 hover 无锚点 → pos=null 照旧隐藏（"这里不能放"的诚实信号）。与画笔同一口径，
-  // 共用 freezeGestureCursor。
-  const anchored =
-    (rc.armedTool === 'slide' && rc.slideBuffer !== null) ||
-    (rc.armedTool === 'curve' && (rc.curveDraft?.points.length ?? 0) > 0);
   const pos = freezeGestureCursor(
     livePos,
     rc.frozenCursor ? { lane: rc.frozenCursor.lane, preciseBeat: rc.frozenCursor.preciseBeat } : null,
@@ -1513,6 +1573,19 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   ctx.save();
   ctx.globalAlpha = 0.35;
 
+  // 已挂起锚点（来自工具点击或跨工具 Ctrl+E / Shift+W）优先画 live 预览，且在右键/拖拽中保持连续可见（issue 278）。
+  if (hasSlideAnchor) {
+    renderSlideDraftPreview(ctx, c, rc, pos, rc.slideBuffer!);
+    ctx.restore();
+    return;
+  }
+
+  if (hasCurveAnchor) {
+    renderCurveDraftPreview(ctx, c, rc, pos);
+    ctx.restore();
+    return;
+  }
+
   if (!suppressTool && (rc.armedTool === 'single' || rc.armedTool === 'flick' || rc.armedTool === 'skill'
       || rc.armedTool === 'ldirectional' || rc.armedTool === 'rdirectional')) {
     const ghost = ghostNoteForTool(rc.armedTool, pos.lane, pos.preciseBeat);
@@ -1521,54 +1594,9 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
     return;
   }
 
-  // issue 65④：滑条工具态此前什么都不画 → 补两档 hover 幽灵。
-  if (rc.armedTool === 'slide' && (!suppressTool || rc.slideBuffer !== null)) {
-    const buf = rc.slideBuffer;
-    const bufBeat = buf ? buf.beat + (buf.subBeat || 0) / rc.beatDisplay : 0;
-    // 与锚点同拍（含同轨同位与"横向段"）→ 第二击走的是取消/禁令分支，永远不成段 → 不画带子
-    if (buf && Math.abs(pos.preciseBeat - bufBeat) > 1e-6) {
-      // 两击预览 = 纯直线段（无 hidden）→ 恒普通带；曲线工具的缓动预览自带动材质（issue 09 S2）
-      renderSegmentBand(ctx, c, rc,
-        { lane: buf.lane, beat: buf.beat, subBeat: buf.subBeat || 0 },
-        { lane: pos.lane, beat: pos.preciseBeat, subBeat: 0 },
-        rc.noteIcons.slideBand);
-    }
-    // 落点端 = 滑条端点款幽灵（第一击前只有这一枚；第一击后与带子同时出现）
-    const cpt = c.virtualToCanvas(c.getNoteVirtualX(pos.lane), c.getNoteVirtualY(pos.preciseBeat, 0));
-    renderSpriteGhost(ctx, rc, slideNodeIconConfig(rc, { lane: pos.lane }, true, true),
-      cpt.x, cpt.y, SLIDE_ICON_SIZE, SLIDE_HEIGHT_SCALE);
-    ctx.restore();
-    return;
-  }
-
-  // issue 09 S2（ADR-0009 §3）：曲线工具预览——最近锚点→光标的缓动段（按当前配置实时烘焙）。
-  // 画笔进行中已在函数入口提前返回（八轮 #2：不依赖光标落点合法），此处只处理非画笔态。
-  if (rc.armedTool === 'curve' && (!suppressTool || (rc.curveDraft?.points.length ?? 0) > 0)) {
-    // 落点端点幽灵（与滑条工具同款）
-    const cpt = c.virtualToCanvas(c.getNoteVirtualX(pos.lane), c.getNoteVirtualY(pos.preciseBeat, 0));
-    renderSpriteGhost(ctx, rc, slideNodeIconConfig(rc, { lane: pos.lane }, true, true),
-      cpt.x, cpt.y, SLIDE_ICON_SIZE, SLIDE_HEIGHT_SCALE);
-    // live 段：最近锚点（草稿末点）→ 光标，按当前缓动配置烘焙预览（所见即成条所得）。
-    // 倒向（光标早于锚点）仅首段合法（两点排序后成条，验收反馈 #4）→ 预览按排序后的正向段画；
-    // 链式第 3 击起倒退会被取消，倒向不画预览（画了也是放不出来的形态）。
-    const anchor = rc.curveDraft?.points.at(-1) ?? null;
-    const cfg = rc.curveConfig;
-    if (anchor && cfg) {
-      const anchorBeat = anchor.beat + (anchor.subBeat || 0) / rc.beatDisplay;
-      const cursorBeat = pos.preciseBeat;
-      const forward = cursorBeat > anchorBeat + 1e-6;
-      const backwardLegal = (rc.curveDraft?.points.length ?? 0) <= 1;
-      if (forward || (backwardLegal && cursorBeat < anchorBeat - 1e-6)) {
-        const from = forward
-          ? { beat: anchorBeat, lane: anchor.lane }
-          : { beat: cursorBeat, lane: pos.lane };
-        const to = forward
-          ? { beat: cursorBeat, lane: pos.lane }
-          : { beat: anchorBeat, lane: anchor.lane };
-        const conns = previewSpanConnections(from, to, spanParamFromCurveConfig(cfg), rc.beatDisplay);
-        renderSlideGhost(ctx, c, rc, { connections: conns });
-      }
-    }
+  // issue 65④ / issue 09 S2：无锚点时的滑条 / 曲线工具态 hover 端点幽灵
+  if (!suppressTool && (rc.armedTool === 'slide' || rc.armedTool === 'curve')) {
+    renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat);
     ctx.restore();
     return;
   }
@@ -2268,6 +2296,7 @@ export function renderChart(target: RenderTarget, view: FrameView) {
   // 锚点在语义上是"已经定下的实绘端点"→ 画在滑条 hover 幽灵**之上**（issue 65③④：
   // 否则第一击后那条 35% 透明度的段带会糊在锚点上，看起来像锚点被染色）
   renderSlideBuffer(ctx, c, frame);
+  renderCurveBuffer(ctx, c, frame);
   renderPlaybackMarker(ctx, c, frame);
 
   if (perf.enabled) perf.record(performance.now() - t0);

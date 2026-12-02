@@ -952,6 +952,23 @@ describe('issue 278 · execCurveOps 批量档的曲线草稿清理', () => {
     });
     expect(ops).toEqual([]);
   });
+
+  it('与 slideBuffer 互斥：已有 slideBuffer 时挂起 curveDraft 一并清除 slideBuffer', () => {
+    const buf = { beat: 4, lane: 1, subBeat: 0 };
+    expect(execCurveOps({
+      notes: [bpmAt0], selectedItems: [], cursor: { beat: 2, lane: 3 }, chartEndBeat: 16, beatDisplay: 4,
+      slideBuffer: buf, lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG, hit: null,
+    })).toEqual([
+      { t: 'setCurveBuffer', draft: { points: [{ beat: 2, lane: 3, subBeat: 0 }], params: {}, noteIndex: null } },
+      { t: 'setSelection', items: [] },
+      { t: 'setSlideBuffer', point: null },
+    ]);
+    expect(input({ notes: [bpmAt0], pos: { beat: 2, lane: 3 }, slideBuffer: buf })).toEqual([
+      { t: 'setCurveBuffer', draft: { points: [{ beat: 2, lane: 3, subBeat: 0 }], params: {}, noteIndex: null } },
+      { t: 'setSelection', items: [] },
+      { t: 'setSlideBuffer', point: null },
+    ]);
+  });
 });
 
 describe('issue 09 四轮 · 画笔落子自动组合（placeSpanWithCombination）', () => {

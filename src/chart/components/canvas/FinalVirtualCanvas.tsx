@@ -213,7 +213,7 @@ function shouldRenderCanvasOnLayoutChange(
         flags.slideBufferActive ||
         flags.curveDraftActive;
     const needsToolPaint = toolChanged && (hasInteractivePreview || deleteColorDiff);
-    const needsCurvePaint = curveChanged && next.armedTool === 'curve' && (flags.curveDraftActive || flags.penActive);
+    const needsCurvePaint = curveChanged && (flags.curveDraftActive || (next.armedTool === 'curve' && flags.penActive));
     ref.current = next;
     return needsToolPaint || needsCurvePaint;
 }
@@ -483,6 +483,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                     return;
                 }
                 setSlideBuffer(op.point);
+                if (op.point !== null) setCurveDraft(null);
             }
             else if (op.t === 'setCurveBuffer') {
                 if (readOnly && op.draft !== null) {
@@ -490,6 +491,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                     return;
                 }
                 setCurveDraft(op.draft);
+                if (op.draft !== null) setSlideBuffer(null);
             }
             else if (op.t === 'openBpmEditor') {
                 if (readOnly) {
@@ -961,7 +963,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             if (readOnly) { onReadonlyReject?.(); return; }
             applyOps(execSlideOps({
                 notes, selectedItems, cursor: cursorChartPos(),
-                slideBuffer: bufferPoint, lastBpm: lastBpmRef.current, chartEndBeat,
+                slideBuffer: bufferPoint, curveDraft, lastBpm: lastBpmRef.current, chartEndBeat,
             }));
         },
         // 验收反馈 #9（Shift+W）：执行-曲线，语义分发在 execCurveOps（CurveTool，可单测）。
