@@ -105,7 +105,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
 
   // issue 73：paste 已从本处移除 —— 粘贴的唯一入口是画布（工具单击 / execPaste），
   // 避免再有一条绕过矩阵、没有末端校验的粘贴通路。
-  const { notes, selectedItems, setSelectedItems, clipboard, copy, cut, deleteSelected, undo, redo, resetNotes, chartCodeFidelity } = editing;
+  const { notes, selectedItems, setSelectedItems, clipboard, undo, redo, resetNotes, chartCodeFidelity } = editing;
   const { armedTool, setArmedTool, scale, beatDisplay, setBeatDisplay } = ui;
   const { settings, setPatternDrawer, setAudioVolume, setMirrorMode } = config;
   const drawerOpen = settings.layout.patternDrawer.open;
@@ -541,15 +541,6 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
     return undefined;
   }, [active, isPlaying]);
 
-  // 删除选中的音符；播放起点通过双击旗标删除，不属于音符选区。
-  const deleteSelectedNotes = useCallback(() => {
-    if (isReadOnly) {
-      triggerReadonlyPrompt();
-      return;
-    }
-    deleteSelected();
-  }, [isReadOnly, triggerReadonlyPrompt, deleteSelected]);
-
   // 在当前光标位置立即粘贴（ADR-0002 §2.1）。
   // 键型执行键（Ctrl+F/G/A/S/D）改走画布 ref 的 execPlace：与单击放置共用 clickOps，
   // 从而自动获得 §2 原则 6（清选区）与 snapPos 的 chartEndBeat 越末端判定
@@ -609,15 +600,17 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
       // 不写谱面，只读（已上传）谱面也允许；上面的闸门判断因此不会拦它。
       case 'execSavePattern': void saveSelection(); break;
       case 'switchCopy': setArmedTool('copy'); break;
-      case 'execCopy': copy(); break;
+      // issue 281：动作族执行键统一经画布句柄 —— 有选区作用于选区，无选区回落光标悬停对象。
+      // `execCopy` 故意不进 `CHART_EDIT_FUNCTIONS`（复制是读操作，只读谱面也允许）。
+      case 'execCopy': virtualCanvasRef.current?.execCopy?.(); break;
       // §2.1（六轮）：空剪贴板 → 粘贴态是纯空转（无预览、单击无事发生），
       // 与工具栏按钮同步：不进态。键鼠一致（避免"界面无、键盘有"的错位）。
       case 'switchPaste': if (clipboard.length > 0) setArmedTool('paste'); break;
       case 'execPaste': pasteAtCursor(); break;
       case 'switchCut': setArmedTool('cut'); break;
-      case 'execCut': cut(); break;
+      case 'execCut': virtualCanvasRef.current?.execCut?.(); break;
       case 'switchDelete': setArmedTool('delete'); break;
-      case 'execDelete': deleteSelectedNotes(); break;
+      case 'execDelete': virtualCanvasRef.current?.execDelete?.(); break;
       // issue 270 / ADR-0026：Q = 左右翻转模式 + 进/驻留镜像持态；K = 上下翻转模式 + 进/驻留态；
       // Ctrl+Q / Ctrl+K = 只执行、不改模式与持工具态。
       case 'switchMirror': setMirrorMode('horizontal'); setArmedTool('mirror'); break;
@@ -661,7 +654,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
         seek(stepSeekSeconds(engine.getSeconds(), 1, settings.seekStepForwardSeconds, ctxDuration));
         break;
     }
-  }, [isReadOnly, triggerReadonlyPrompt, setArmedTool, clipboard.length, pasteAtCursor, copy, cut, deleteSelectedNotes, saveSelection, undo, redo, handleTogglePlay, jumpToMarker,
+  }, [isReadOnly, triggerReadonlyPrompt, setArmedTool, clipboard.length, pasteAtCursor, saveSelection, undo, redo, handleTogglePlay, jumpToMarker,
       setPatternDrawer, drawerOpen, setBeatDisplay, beatDisplay, settings.beatSnapCycleList, settings.seekStepBackSeconds, settings.seekStepForwardSeconds, setRate, handleVolumeChange, engine, seek, ctxDuration, setMirrorMode]);
 
   // === 会话流 7：键盘快捷键分发（issue 28 Q16 / ADR-0002） ===

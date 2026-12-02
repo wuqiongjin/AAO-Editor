@@ -3,6 +3,7 @@ import type { BpmNote, ChartNote } from "../../types";
 import CanvasSpriteIcon from '../../../ui/CanvasSpriteIcon';
 import {
   clickOps, execSlideOps, execBpmOps, execMirrorVerticalOps, execMirrorOps,
+  execDeleteOps, execCopyOps, execCutOps,
   type MatrixOp, type MatrixTool, type SlidePoint, type SnapPos,
 } from '../../editing/ToolActionMatrix';
 import { execCurveOps, type CurveDraft } from '../../editing/CurveTool';
@@ -148,10 +149,16 @@ export interface FinalVirtualCanvasHandle {
   execPlace?: (tool: MatrixTool) => void;
   /** issue 73：Ctrl+V —— 光标处粘贴（与粘贴工具单击同源，含整组越末端的拒绝判定） */
   execPaste?: () => void;
-  /** issue 270：Ctrl+K —— 对当前选区执行上下翻转（时间轴镜像），含选区折叠与 < 0 保护 */
+  /** issue 270：Ctrl+K —— 上下翻转（有选区翻选区；无选区按 issue 281 回落光标悬停对象，整对象级） */
   execMirrorVertical?: () => void;
-  /** issue 273：Ctrl+Q —— 对当前选区执行左右翻转（与画布单击 / 框选同源，空操作不发 setNotes） */
+  /** issue 273 / issue 281：Ctrl+Q —— 左右翻转（有选区翻选区；无选区回落光标悬停对象，支持局部粒度） */
   execMirror?: () => void;
+  /** issue 281：Ctrl+T —— 有选区删选区；无选区删光标悬停对象（BPM 仅删除态 / 右键亮红时可删） */
+  execDelete?: () => void;
+  /** issue 281：Ctrl+C —— 有选区复制选区；无选区复制光标悬停对象（只读谱面同样允许） */
+  execCopy?: () => void;
+  /** issue 281：Ctrl+X —— 有选区剪切选区；无选区剪切光标悬停对象 */
+  execCut?: () => void;
 }
 
 // 视口缩放配置
@@ -1019,23 +1026,39 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                 chartEndBeat, beatDisplay, selectedItems,
             }));
         },
-        // issue 270 §3：Ctrl+K —— 上下翻转当前选区。注入现成 geometry.isBeforeOrigin（禁止新建 BpmTimeline）；
+        // issue 270 §3 / issue 281：Ctrl+K —— 上下翻转。有选区翻选区；无选区回落到 hoverItem
+        //（经 verticalMirrorTargets 规范化为整条整对象级）。注入现成 geometry.isBeforeOrigin（禁止新建 BpmTimeline）；
         // 完整覆盖的滑条统一折叠为整条 {kind:'note'}；空操作 / < 0 拒绝只回写选区、不发 setNotes。
         execMirrorVertical: () => {
             if (readOnly) { onReadonlyReject?.(); return; }
             applyOps(execMirrorVerticalOps({
-                notes, selectedItems, beatDisplay,
+                notes, selectedItems, beatDisplay, hit: hoverItem,
                 isBeforeOrigin: (beat) => geometry.isBeforeOrigin(beat),
             }));
         },
-        // issue 273：Ctrl+Q —— 左右翻转当前选区。与单击 / 框选共用水平镜像矩阵 op 入口；
+        // issue 273 / issue 281：Ctrl+Q —— 左右翻转。有选区翻选区；无选区回落到 hoverItem
+        //（支持 slideNode / slideRegion 局部粒度）。与单击 / 框选共用水平镜像矩阵 op 入口；
         // 注入 beatDisplay 与显示设置，单端 SP 段跟随与拖拽 / 幽灵预览逐点一致；空操作不发 setNotes。
         execMirror: () => {
             if (readOnly) { onReadonlyReject?.(); return; }
             applyOps(execMirrorOps({
-                notes, selectedItems, beatDisplay,
+                notes, selectedItems, beatDisplay, hit: hoverItem,
                 stretchCurveOnNodeDrag: display.stretchCurveOnNodeDrag,
             }));
+        },
+        // issue 281：Ctrl+T —— 删除。有选区删选区；无选区删 hoverItem（与删除工具单击同粒度）。
+        execDelete: () => {
+            if (readOnly) { onReadonlyReject?.(); return; }
+            applyOps(execDeleteOps({ notes, selectedItems, hit: hoverItem }));
+        },
+        // issue 281：Ctrl+C —— 复制。**不拦只读**（复制是读操作，不进 CHART_EDIT_FUNCTIONS）。
+        execCopy: () => {
+            applyOps(execCopyOps({ notes, selectedItems, hit: hoverItem }));
+        },
+        // issue 281：Ctrl+X —— 剪切。有选区剪切选区；无选区剪切 hoverItem（BPM 线一律拦截）。
+        execCut: () => {
+            if (readOnly) { onReadonlyReject?.(); return; }
+            applyOps(execCutOps({ notes, selectedItems, hit: hoverItem }));
         },
     }));
 

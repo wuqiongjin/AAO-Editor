@@ -6,6 +6,7 @@ import type { ChartNote, SelectionItem, SlideNote } from '@/src/chart/types';
 import {
   pointerClickSelection, clickOps, boxSelectOps, execSlideOps, execBpmOps, actionOnItemOps,
   actionOnTargetsOps, resolveActionTargets, execMirrorOps,
+  execDeleteOps, execCopyOps, execCutOps,
   type ClickInput, type SnapPos, type SlidePoint, type MatrixTool,
 } from '@/src/chart/editing/ToolActionMatrix';
 
@@ -997,5 +998,149 @@ describe('actionOnItemOps（删除工具点音符 ≡ 右键删除，issue 70）
       { t: 'setSelection', items: [hit] },
       { t: 'setNotes', notes: [{ type: 'Single', beat: 1, lane: 4, subBeat: 0 }, bpm(4, 150), single(5, 3)] },
     ]);
+  });
+});
+
+// ══════════════════ issue 281：动作族执行键无选区回落 hoverItem（ADR-0008 §3）══════════════════
+describe('issue 281 · 动作族执行键（Ctrl+Q/K/T/C/X）无选区回落 hoverItem', () => {
+  const node = (noteIndex: number, connIndex: number): SelectionItem =>
+    ({ kind: 'slideNode', noteIndex, connIndex });
+  const region = (noteIndex: number, connIndex: number): SelectionItem =>
+    ({ kind: 'slideRegion', noteIndex, connIndex });
+
+  describe('Ctrl+Q（execMirrorOps）', () => {
+    it('无选区悬停单键：只发 setNotes，不产出 setSelection（选区保持为空）', () => {
+      expect(execMirrorOps({ notes: [single(1, 2)], selectedItems: [], beatDisplay: 4, hit: noteSel(0)[0] }))
+        .toEqual([{ t: 'setNotes', notes: [single(1, 4)] }]);
+    });
+
+    it('无选区悬停 slideNode：只翻该结点（局部粒度）', () => {
+      const ops = execMirrorOps({
+        notes: [slide(1, 1, 2, 2)], selectedItems: [], beatDisplay: 4, hit: node(0, 0),
+      });
+      expect(ops).toHaveLength(1);
+      expect(ops[0]!.t).toBe('setNotes');
+      expect(((ops[0] as { notes: ChartNote[] }).notes[0] as SlideNote).connections.map(c => c.lane))
+        .toEqual([5, 2]);
+    });
+
+    it('无选区悬停 slideRegion：按逻辑段翻转（局部粒度）', () => {
+      const ops = execMirrorOps({
+        notes: [slide(1, 1, 2, 2, 3, 3)], selectedItems: [], beatDisplay: 4, hit: region(0, 1),
+      });
+      expect(((ops[0] as { notes: ChartNote[] }).notes[0] as SlideNote).connections.map(c => c.lane))
+        .toEqual([1, 4, 3]);
+    });
+
+    it('无选区悬停第 3 轨自对称 / BPM / 空白：静默无事发生', () => {
+      expect(execMirrorOps({ notes: [single(1, 3)], selectedItems: [], beatDisplay: 4, hit: noteSel(0)[0] }))
+        .toEqual([]);
+      expect(execMirrorOps({ notes: [bpm(0, 120)], selectedItems: [], beatDisplay: 4, hit: noteSel(0)[0] }))
+        .toEqual([]);
+      expect(execMirrorOps({ notes: [single(1, 3)], selectedItems: [], beatDisplay: 4, hit: null }))
+        .toEqual([]);
+    });
+
+    it('有选区：忽略 hit 优先翻选区（选区更新口径不变）', () => {
+      const notes = [single(1, 2), single(5, 4)];
+      expect(execMirrorOps({ notes, selectedItems: noteSel(1), beatDisplay: 4, hit: noteSel(0)[0] }))
+        .toEqual([
+          { t: 'setSelection', items: noteSel(1) },
+          { t: 'setNotes', notes: [single(1, 2), single(5, 2)] },
+        ]);
+    });
+  });
+
+  describe('Ctrl+T / Ctrl+C / Ctrl+X（execDeleteOps / execCopyOps / execCutOps）', () => {
+    const notes: ChartNote[] = [single(1, 2), bpm(0, 120), single(4, 3), bpm(6, 150)];
+
+    it('无选区复制单键：只写剪贴板，不产出 setSelection', () => {
+      expect(execCopyOps({ notes, selectedItems: [], hit: noteSel(0)[0] }))
+        .toEqual([{ t: 'setClipboard', notes: [single(1, 2)] }]);
+    });
+
+    it('无选区复制 slideNode：物质化为单颗音符（局部粒度）', () => {
+      expect(execCopyOps({ notes: [slide(2, 3, 4, 5)], selectedItems: [], hit: node(0, 1) }))
+        .toEqual([{ t: 'setClipboard', notes: [{ type: 'Single', beat: 4, lane: 5, subBeat: 0 }] }]);
+    });
+
+    it('无选区复制 slideRegion：按逻辑段写入剪贴板', () => {
+      const ops = execCopyOps({ notes: [slide(2, 1, 4, 2, 6, 3)], selectedItems: [], hit: region(0, 0) });
+      expect(ops).toHaveLength(1);
+      expect(ops[0]!.t).toBe('setClipboard');
+      const clip = (ops[0] as { notes: ChartNote[] }).notes;
+      expect(clip).toHaveLength(1);
+      expect((clip[0] as SlideNote).connections.map(c => c.lane)).toEqual([1, 2]);
+    });
+
+    it('无选区复制 / 剪切 BPM 线与空白：静默拦截（不写剪贴板、不移除）', () => {
+      expect(execCopyOps({ notes, selectedItems: [], hit: noteSel(1)[0] })).toEqual([]);
+      expect(execCutOps({ notes, selectedItems: [], hit: noteSel(1)[0] })).toEqual([]);
+      expect(execCopyOps({ notes, selectedItems: [], hit: null })).toEqual([]);
+      expect(execCutOps({ notes, selectedItems: [], hit: null })).toEqual([]);
+    });
+
+    it('无选区剪切单键：setNotes + setClipboard，不产出 setSelection', () => {
+      expect(execCutOps({ notes, selectedItems: [], hit: noteSel(0)[0] })).toEqual([
+        { t: 'setNotes', notes: [bpm(0, 120), single(4, 3), bpm(6, 150)] },
+        { t: 'setClipboard', notes: [single(1, 2)] },
+      ]);
+    });
+
+    it('无选区剪切 slideNode：端点退化为单键写回，剪贴板记该结点', () => {
+      expect(execCutOps({ notes: [slide(2, 3, 4, 5)], selectedItems: [], hit: node(0, 1) })).toEqual([
+        { t: 'setNotes', notes: [{ type: 'Single', beat: 2, lane: 3, subBeat: 0 }] },
+        { t: 'setClipboard', notes: [{ type: 'Single', beat: 4, lane: 5, subBeat: 0 }] },
+      ]);
+    });
+
+    it('无选区剪切 slideRegion：拆段写回，剪贴板记该逻辑段', () => {
+      const ops = execCutOps({ notes: [slide(2, 1, 4, 2, 6, 3)], selectedItems: [], hit: region(0, 0) });
+      expect(ops).toHaveLength(2);
+      expect((ops[0] as { notes: ChartNote[] }).notes.map(n => n.type)).toEqual(['Single', 'Slide']);
+      const clip = (ops[1] as { notes: ChartNote[] }).notes;
+      expect((clip[0] as SlideNote).connections.map(c => c.lane)).toEqual([1, 2]);
+    });
+
+    it('无选区删除单键：只发 setNotes，不产出 setSelection', () => {
+      expect(execDeleteOps({ notes, selectedItems: [], hit: noteSel(0)[0] }))
+        .toEqual([{ t: 'setNotes', notes: [bpm(0, 120), single(4, 3), bpm(6, 150)] }]);
+    });
+
+    it('无选区删除 slideRegion：拆段写回（局部粒度）', () => {
+      const ops = execDeleteOps({ notes: [slide(2, 1, 4, 2, 6, 3)], selectedItems: [], hit: region(0, 0) });
+      expect(ops).toHaveLength(1);
+      expect((ops[0] as { notes: ChartNote[] }).notes.map(n => n.type)).toEqual(['Single', 'Slide']);
+    });
+
+    it('无选区删除 slideNode：中间结点原位转 hidden（局部粒度）', () => {
+      const ops = execDeleteOps({ notes: [slide(2, 1, 4, 2, 6, 3)], selectedItems: [], hit: node(0, 1) });
+      expect(ops).toHaveLength(1);
+      const out = (ops[0] as { notes: ChartNote[] }).notes[0] as SlideNote;
+      expect(out.type).toBe('Slide');
+      expect(out.connections.map(c => !!c.hidden)).toEqual([false, true, false]);
+    });
+
+    it('无选区删除 BPM 线放行（普通态 hoverItem 跳过 BPM；删除态 / 右键亮红才可达）', () => {
+      expect(execDeleteOps({ notes, selectedItems: [], hit: noteSel(3)[0] }))
+        .toEqual([{ t: 'setNotes', notes: [single(1, 2), bpm(0, 120), single(4, 3)] }]);
+    });
+
+    it('有选区：忽略 hit，按原选区口径执行（复制保留选区 / 删除剪切清空）', () => {
+      const hit = noteSel(2)[0];
+      expect(execCopyOps({ notes, selectedItems: noteSel(0), hit })).toEqual([
+        { t: 'setClipboard', notes: [single(1, 2)] },
+        { t: 'setSelection', items: noteSel(0) },
+      ]);
+      expect(execCutOps({ notes, selectedItems: noteSel(0), hit })).toEqual([
+        { t: 'setNotes', notes: [bpm(0, 120), single(4, 3), bpm(6, 150)] },
+        { t: 'setClipboard', notes: [single(1, 2)] },
+        { t: 'setSelection', items: [] },
+      ]);
+      expect(execDeleteOps({ notes, selectedItems: noteSel(0), hit })).toEqual([
+        { t: 'setNotes', notes: [bpm(0, 120), single(4, 3), bpm(6, 150)] },
+        { t: 'setSelection', items: [] },
+      ]);
+    });
   });
 });

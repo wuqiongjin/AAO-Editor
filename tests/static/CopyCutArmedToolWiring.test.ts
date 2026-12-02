@@ -8,11 +8,12 @@ describe('issue 256 · 工作台接线', () => {
   const rail = readStripped('src/pages/workspace/WorkspaceToolRail.tsx');
   const gesture = readStripped('src/chart/editing/CanvasGesture.ts');
 
-  it('切换键只 setArmedTool，不顺带 copy/cut', () => {
+  it('切换键只 setArmedTool，不顺带 copy/cut；执行键改走画布句柄（issue 281）', () => {
     expect(page).toMatch(/case 'switchCopy':\s*setArmedTool\('copy'\)/);
     expect(page).toMatch(/case 'switchCut':\s*setArmedTool\('cut'\)/);
-    expect(page).toMatch(/case 'execCopy':\s*copy\(\)/);
-    expect(page).toMatch(/case 'execCut':\s*cut\(\)/);
+    expect(page).toMatch(/case 'execCopy':\s*virtualCanvasRef\.current\?\.execCopy\?\.\(\)/);
+    expect(page).toMatch(/case 'execCut':\s*virtualCanvasRef\.current\?\.execCut\?\.\(\)/);
+    expect(page).toMatch(/case 'execDelete':\s*virtualCanvasRef\.current\?\.execDelete\?\.\(\)/);
   });
 
   it('工具轨复制/剪切不再走即时 action', () => {
@@ -31,5 +32,9 @@ describe('issue 256 · 只读闸', () => {
     expect(CHART_EDIT_FUNCTIONS.has('switchCut' as never)).toBe(false);
     expect(CHART_EDIT_FUNCTIONS.has('switchDelete' as never)).toBe(false);
     expect(CHART_EDIT_FUNCTIONS.has('execCut' as never)).toBe(true);
+  });
+
+  it('issue 281：execCopy 不进 CHART_EDIT_FUNCTIONS（只读谱面允许无选区复制）', () => {
+    expect(CHART_EDIT_FUNCTIONS.has('execCopy' as never)).toBe(false);
   });
 });

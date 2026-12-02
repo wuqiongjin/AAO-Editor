@@ -705,3 +705,59 @@ describe('issue 270 · 幽灵预览与执行同源', () => {
     expect(ghosts.map((n) => (n as { beat: number }).beat)).toEqual([8, 0]);
   });
 });
+
+// ══════════════════ issue 281：Ctrl+K 无选区回落 hoverItem（整对象级）══════════════════
+describe('issue 281 · execMirrorVerticalOps（Ctrl+K）无选区回落 hoverItem', () => {
+  const slide3: ChartNote = {
+    type: 'Slide',
+    connections: [{ beat: 2, lane: 1, subBeat: 0 }, { beat: 4, lane: 3, subBeat: 0 }, { beat: 9, lane: 5, subBeat: 0 }],
+  };
+
+  it('无选区悬停滑条结点 / 段带：整条翻转且不产出 setSelection', () => {
+    for (const hit of [
+      { kind: 'slideNode', noteIndex: 0, connIndex: 0 } as SelectionItem,
+      { kind: 'slideRegion', noteIndex: 0, connIndex: 1 } as SelectionItem,
+    ]) {
+      const ops = execMirrorVerticalOps({ notes: [slide3], selectedItems: [], beatDisplay: BD, hit });
+      expect(ops).toHaveLength(1);
+      expect(ops[0]!.t).toBe('setNotes');
+      const out = (ops[0] as { notes: ChartNote[] }).notes[0] as SlideNote;
+      // 轴 2..9：2→9、4→7、9→2；lane 随反转 [5, 3, 1]
+      expect(out.connections.map((c) => c.beat)).toEqual([2, 7, 9]);
+      expect(out.connections.map((c) => c.lane)).toEqual([5, 3, 1]);
+    }
+  });
+
+  it('无选区悬停单颗点音符 / BPM / 空白：静默无事发生（不作废 pristine）', () => {
+    const point: ChartNote = { type: 'Single', beat: 3, lane: 2 };
+    expect(execMirrorVerticalOps({ notes: [point], selectedItems: [], beatDisplay: BD, hit: whole(0) }))
+      .toEqual([]);
+    expect(execMirrorVerticalOps({ notes: [{ type: 'BPM', beat: 0, bpm: 120 }, point], selectedItems: [], beatDisplay: BD, hit: whole(0) }))
+      .toEqual([]);
+    expect(execMirrorVerticalOps({ notes: [point], selectedItems: [], beatDisplay: BD, hit: null }))
+      .toEqual([]);
+  });
+
+  it('无选区悬停且反射落入深倒流负秒区 → 整次拒绝（[]）', () => {
+    const rejected: ChartNote = {
+      type: 'Slide',
+      connections: [{ beat: 2, lane: 1 }, { beat: 4, lane: 2 }, { beat: 10, lane: 3 }],
+    };
+    expect(execMirrorVerticalOps({
+      notes: [rejected], selectedItems: [], beatDisplay: BD, hit: whole(0),
+      // 轴 2..10：结点 4 反射到 8，落在 (7.5, 8.5) 的负秒区
+      isBeforeOrigin: (beat) => beat > 7.5 && beat < 8.5,
+    })).toEqual([]);
+  });
+
+  it('有选区：忽略 hit 优先翻选区（选区更新口径不变，完整覆盖滑条折叠为整条）', () => {
+    const notes: ChartNote[] = [
+      { type: 'Single', beat: 0, lane: 0 },
+      { type: 'Slide', connections: [{ beat: 2, lane: 1 }, { beat: 6, lane: 2 }] },
+    ];
+    const sel: SelectionItem[] = [whole(0), whole(1)];
+    const ops = execMirrorVerticalOps({ notes, selectedItems: sel, beatDisplay: BD, hit: null });
+    expect(ops[0]).toEqual({ t: 'setSelection', items: sel });
+    expect(ops.some((o) => o.t === 'setNotes')).toBe(true);
+  });
+});

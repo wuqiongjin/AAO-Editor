@@ -500,22 +500,55 @@ function horizontalMirrorOps(
 }
 
 /**
- * issue 273 §修法 3：`Ctrl+Q`（`execMirror`）——对当前选区执行左右翻转。
- * 对齐 `execMirrorVerticalOps`（`Ctrl+K`）：经画布注入 `beatDisplay` 与
- * `settings.display.stretchCurveOnNodeDrag`，与单击 / 框选走同一矩阵 op 入口；
- * 空操作只回写选区（不产出 setNotes，不作废 `chartCodeFidelity.pristine`）。
+ * 动作族执行键（Ctrl+C / X / T / Q / K）的统一输入（issue 281 / ADR-0008 §3）。
+ * 有选区（`selectedItems.length > 0`）→ 作用于选区并**忽略 `hit`**；
+ * 无选区 → 回落到光标悬停对象 `hit`，且**不写回选区**（`selectedItems` 保持 `[]`，不发 `setSelection`）。
+ */
+export interface ExecActionInput {
+  notes: ChartNote[];
+  selectedItems: SelectionItem[];
+  /** 画布现取的 `hoverItem`；null = 无悬停 → 无事发生 */
+  hit?: SelectionItem | null;
+}
+
+/** 无选区回落时，命中对象是否可被动作族消费（`System` / `Opaque` 永不可；`BPM` 仅删除放行） */
+const isActionableHit = (
+  notes: readonly ChartNote[],
+  hit: SelectionItem | null,
+  allowBpm: boolean,
+): hit is SelectionItem => {
+  if (!hit) return false;
+  const n = notes[hit.noteIndex];
+  if (!n || n.type === 'System' || n.type === 'Opaque') return false;
+  return allowBpm || n.type !== 'BPM';
+};
+
+/**
+ * issue 273 §修法 3 + issue 281：`Ctrl+Q`（`execMirror`）——左右翻转。
+ * 有选区 → 翻转选区（空操作只回写选区，不产出 setNotes）；无选区 → 按 issue 281 回落到
+ * 光标悬停对象 `hit`（粒度沿用 `hoverItem`：支持 `slideNode` / `slideRegion` 局部），
+ * 仅实际变化时产出 setNotes，**不产出 setSelection**（选区保持为空，支持连续悬停执行）。
+ * 经画布注入 `beatDisplay` 与 `settings.display.stretchCurveOnNodeDrag`，与单击 / 框选走同一矩阵 op 入口。
  */
 export function execMirrorOps(input: {
   notes: ChartNote[];
   selectedItems: SelectionItem[];
   beatDisplay: number;
   stretchCurveOnNodeDrag?: boolean;
+  /** issue 281：无选区时回落的光标悬停对象（有选区时忽略） */
+  hit?: SelectionItem | null;
 }): MatrixOp[] {
-  if (input.selectedItems.length === 0) return [];
-  return horizontalMirrorOps(input.notes, input.selectedItems, {
+  const options: HorizontalMirrorOptions = {
     beatDisplay: input.beatDisplay,
     stretchCurveOnNodeDrag: input.stretchCurveOnNodeDrag,
-  });
+  };
+  if (input.selectedItems.length > 0) {
+    return horizontalMirrorOps(input.notes, input.selectedItems, options);
+  }
+  const targets = horizontalMirrorTargets(input.notes, input.hit ?? null, []);
+  if (!targets) return [];
+  const r = horizontalMirrorSelection(input.notes, targets, options);
+  return r.changed ? [{ t: 'setNotes', notes: r.notes }] : [];
 }
 
 export function actionOnItemOps(tool: 'delete' | 'mirror', notes: ChartNote[], hit: SelectionItem): MatrixOp[] {
@@ -523,18 +556,30 @@ export function actionOnItemOps(tool: 'delete' | 'mirror', notes: ChartNote[], h
 }
 
 /**
- * issue 270 §3：`Ctrl+K`（`execMirrorVertical`）——对当前选区执行上下翻转。
- * 与画布单击 / 框选同源：产物选区把完整覆盖的滑条折叠为整条 `{kind:'note'}`；
- * 空操作 / `< 0` 拒绝时只回写选区（不产出 setNotes，不作废 `chartCodeFidelity.pristine`）。
+ * issue 270 §3 + issue 281：`Ctrl+K`（`execMirrorVertical`）——上下翻转。
+ * 有选区 → 对选区执行（与画布单击 / 框选同源：产物选区把完整覆盖的滑条折叠为整条 `{kind:'note'}`）；
+ * 无选区 → 按 issue 281 回落到 `hit`，经 `verticalMirrorTargets` 规范化为**整对象级**
+ * （悬停滑条任意可见结点或段带 = 整条翻转），仅实际变化时产出 setNotes、**不产出 setSelection**。
+ * 空操作 / `< 0` 拒绝 / 单颗点音符 / BPM 线 → 不产出 setNotes（不作废 `chartCodeFidelity.pristine`）。
  */
 export function execMirrorVerticalOps(input: {
   notes: ChartNote[];
   selectedItems: SelectionItem[];
   beatDisplay: number;
   isBeforeOrigin?: (beat: number) => boolean;
+  /** issue 281：无选区时回落的光标悬停对象（有选区时忽略） */
+  hit?: SelectionItem | null;
 }): MatrixOp[] {
-  if (input.selectedItems.length === 0) return [];
-  return verticalMirrorOps(input.notes, input.selectedItems, input.beatDisplay, input.isBeforeOrigin);
+  if (input.selectedItems.length > 0) {
+    return verticalMirrorOps(input.notes, input.selectedItems, input.beatDisplay, input.isBeforeOrigin);
+  }
+  const targets = verticalMirrorTargets(input.notes, input.hit ?? null, []);
+  if (!targets) return [];
+  const r = timeMirrorSelection(input.notes, targets, {
+    beatDisplay: input.beatDisplay,
+    isBeforeOrigin: input.isBeforeOrigin,
+  });
+  return r.changed ? [{ t: 'setNotes', notes: r.notes }] : [];
 }
 
 /** 上下翻转的 op 拼装（框选 / Ctrl+K 共用）：空操作不产出 setNotes */
@@ -548,6 +593,50 @@ function verticalMirrorOps(
   const ops: MatrixOp[] = [{ t: 'setSelection', items: r.selection }];
   if (r.changed) ops.push({ t: 'setNotes', notes: r.notes });
   return ops;
+}
+
+/**
+ * issue 281 / ADR-0008 §3：`Ctrl+T`（`execDelete`）——删除。
+ * 有选区 → 删选区并清空选区（与原 `EditingProvider.deleteSelected` 同口径）；
+ * 无选区 → 删除光标悬停对象 `hit`（粒度沿用 `hoverItem`：`slideNode` 删中间结点 = 原位转 hidden、
+ * `slideRegion` = 拆段/清 hidden），**不产出 setSelection**（选区保持为空）。
+ * `hit` 为 BPM 线时照删（普通态 `hoverItem` 本就跳过 BPM，仅删除态 / 右键亮红时可达）；
+ * `System` / `Opaque` 静默拦截。
+ */
+export function execDeleteOps(input: ExecActionInput): MatrixOp[] {
+  if (input.selectedItems.length > 0) return actionOnTargetsOps('delete', input.notes, input.selectedItems);
+  const hit = input.hit ?? null;
+  if (!isActionableHit(input.notes, hit, true)) return [];
+  return [{ t: 'setNotes', notes: deleteSelection(input.notes, [hit]) }];
+}
+
+/**
+ * issue 281 / ADR-0008 §3：`Ctrl+C`（`execCopy`）——复制。
+ * 有选区 → 复制选区（选区保留为本次产物，与原 `EditingProvider.copy` 同口径）；
+ * 无选区 → 复制光标悬停对象 `hit`，仅产出 `setClipboard`、**不产出 setSelection**。
+ * `BPM` / `System` / `Opaque` 静默拦截（剪贴板保持纯净，与框选隔离同口径）。
+ */
+export function execCopyOps(input: ExecActionInput): MatrixOp[] {
+  if (input.selectedItems.length > 0) return actionOnTargetsOps('copy', input.notes, input.selectedItems);
+  const hit = input.hit ?? null;
+  if (!isActionableHit(input.notes, hit, false)) return [];
+  const clipboard = copySelection(input.notes, [hit]);
+  return clipboard.length > 0 ? [{ t: 'setClipboard', notes: clipboard }] : [];
+}
+
+/**
+ * issue 281 / ADR-0008 §3：`Ctrl+X`（`execCut`）——剪切。
+ * 有选区 → 剪切选区并清空选区（与原 `EditingProvider.cut` 同口径）；
+ * 无选区 → 剪切光标悬停对象 `hit`，产出 `setNotes` + `setClipboard`，**不产出 setSelection**。
+ * `BPM` / `System` / `Opaque` 静默拦截（不移除、不写剪贴板）。
+ */
+export function execCutOps(input: ExecActionInput): MatrixOp[] {
+  if (input.selectedItems.length > 0) return actionOnTargetsOps('cut', input.notes, input.selectedItems);
+  const hit = input.hit ?? null;
+  if (!isActionableHit(input.notes, hit, false)) return [];
+  const { clipboard, newNotes } = cutSelection(input.notes, [hit]);
+  if (clipboard.length === 0) return [];
+  return [{ t: 'setNotes', notes: newNotes }, { t: 'setClipboard', notes: clipboard }];
 }
 
 export interface ExecInput {
