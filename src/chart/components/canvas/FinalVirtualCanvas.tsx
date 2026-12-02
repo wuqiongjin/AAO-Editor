@@ -789,6 +789,8 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             penActive: sessionSnap.penActive,
             lockedCurvePos: sessionSnap.lockedCurvePos,
             curveClickHeld: sessionSnap.curveClickHeld,
+            penPending: sessionSnap.penPending,
+            penPendingPos: sessionSnap.penPendingPos,
             spriteIcon: spriteIcon.current,
             noteIcons,
             zoomGesture: performance.now() < zoomGestureUntilRef.current, // 手势期间瓦片只 blit（issue 10）

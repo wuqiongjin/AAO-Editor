@@ -42,6 +42,10 @@ interface SceneOpts {
   lockedCurvePos?: { lane: number; preciseBeat: number } | null;
   /** issue 282：曲线草稿第二击按住中（含按下点非法） */
   curveClickHeld?: boolean;
+  /** issue 282 v3：曲线工具按下未起笔（pending） */
+  penPending?: boolean;
+  /** issue 282 v3：pending 期间锁定的按下点 */
+  penPendingPos?: { lane: number; preciseBeat: number } | null;
   /** issue 278：右键按住（点删预备 / 框删）→ 全程抑制工具幽灵 */
   rightButtonHeld?: boolean;
   /** issue 278：拖拽手势进行中（`dragGhost` 是否为 null 不影响抑制） */
@@ -83,6 +87,8 @@ function scene(opts: SceneOpts) {
     curveConfig: opts.curveConfig ?? null,
     lockedCurvePos: opts.lockedCurvePos ?? null,
     curveClickHeld: opts.curveClickHeld ?? false,
+    penPending: opts.penPending ?? false,
+    penPendingPos: opts.penPendingPos ?? null,
     spriteIcon: {
       render: (_ctx: unknown, cfg: unknown) => cap.renders.push(cfg),
       renderDecorator: (_ctx: unknown, _anchor: unknown, dec: unknown, scale?: number) => {
@@ -404,6 +410,73 @@ describe('issue 282 · 草稿第二击按住时锁定终点预览', () => {
     });
     renderToolPreview(stubCtx, s.c, s.rc);
     // 松手只会清草稿，按住期间画任何候选都会指东打西
+    expect(s.cap.renders).toHaveLength(0);
+  });
+});
+
+describe('issue 282 v3 · 画笔按下未起笔（pending）锁定按下点', () => {
+  it('端点幽灵锁在按下点，不跟 hover', () => {
+    const s = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 },
+      penPending: true, penPendingPos: { lane: 2, preciseBeat: 40 },
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    const atLocked = s.c.virtualToCanvas(s.c.getNoteVirtualX(2), s.c.getNoteVirtualY(40, 0));
+    const atHover = s.c.virtualToCanvas(s.c.getNoteVirtualX(4), s.c.getNoteVirtualY(52, 0));
+    expect(s.cap.renders[0]).toMatchObject({
+      src: ICONS.slideEndpointFor(2).src, canvasX: atLocked.x, canvasY: atLocked.y,
+    });
+    expect(s.cap.renders.some((r) => {
+      const cfg = r as { canvasX: number; canvasY: number };
+      return cfg.canvasX === atHover.x && cfg.canvasY === atHover.y;
+    })).toBe(false);
+  });
+
+  it('pending 期间 hover 命中选区的批量幽灵让位（只画锁定点端点）', () => {
+    const single = (beat: number, lane: number): ChartNote => ({ type: 'Single', beat, lane, subBeat: 0 });
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes,
+      hoverItem: { kind: 'note', noteIndex: 0 },
+      selectedItems: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      penPending: true, penPendingPos: { lane: 2, preciseBeat: 40 },
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    const atBatch = s.c.virtualToCanvas(s.c.getNoteVirtualX(4), s.c.getNoteVirtualY(24, 0));
+    expect(s.cap.renders.some((r) => {
+      const cfg = r as { canvasX: number; canvasY: number };
+      return cfg.canvasX === atBatch.x && cfg.canvasY === atBatch.y;
+    })).toBe(false);
+    expect(s.cap.renders).toHaveLength(1);
+  });
+
+  it('pending 期间 hover 命中的既有段重烘焙幽灵让位（只画锁定的按下点端点）', () => {
+    const bpm: ChartNote = { type: 'BPM', beat: 0, bpm: 120 };
+    const segment: ChartNote = {
+      type: 'Slide',
+      connections: [{ beat: 48, lane: 0, subBeat: 0 }, { beat: 52, lane: 6, subBeat: 0 }],
+    };
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpm, segment],
+      hoverItem: { kind: 'slideRegion', noteIndex: 1, connIndex: 0 },
+      curveConfig: { family: 'sine', type: 'in', precision: 16 },
+      penPending: true, penPendingPos: { lane: 5, preciseBeat: 40 },
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    // 无 pending 时该场景会画 2 枚段结点；pending 期间段幽灵让位，只剩按下点端点
+    expect(s.cap.renders).toHaveLength(1);
+    const p = s.c.virtualToCanvas(s.c.getNoteVirtualX(5), s.c.getNoteVirtualY(40, 0));
+    expect(s.cap.renders[0]).toMatchObject({
+      src: ICONS.slideEndpointFor(5).src, canvasX: p.x, canvasY: p.y,
+    });
+  });
+
+  it('按下点命中既有滑条段（锁定落点 null）→ pending 期间不画端点幽灵，也不回落到 hover', () => {
+    const s = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 },
+      penPending: true, penPendingPos: null,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
     expect(s.cap.renders).toHaveLength(0);
   });
 });

@@ -217,8 +217,10 @@ export interface DragAnchor {
 export type PressIntent =
     | { kind: 'drag'; anchor: DragAnchor }
     | { kind: 'marquee' }
-    // issue 09 S2（ADR-0009 §3）：曲线工具态空白按下（无 Shift）= 画笔起手
-    | { kind: 'pen'; start: ChartPos }
+    // issue 09 S2（ADR-0009 §3）：曲线工具态空白按下（无 Shift）= 画笔起手。
+    // issue 282 v3：`hit` 是本次按下的命中结果（命中语义只在 resolvePressIntent 算一次），
+    // GestureSession 用它区分「单击会重烘焙既有段」与「单击会挂新锚点」。
+    | { kind: 'pen'; start: ChartPos; hit: SelectionItem | null }
     /**
      * issue 282：已挂 `curveDraft` 时无 Shift 按下 = **第二击（只等松手放终点）**，
      * 按住期间无论移动多远都不起画笔、不起框。`pos` = 按下点吸附落点（非法落点 = null，
@@ -258,7 +260,7 @@ export function resolvePressIntent(input: {
         const start = snapChartPos(input.deps, input.chartEndBeat, input.cx, input.cy);
         // issue 282：草稿态第二击 = 放终点，不起画笔（落点非法也照样交给单击路径去清草稿）
         if (input.hasCurveDraft) return { kind: 'curveClick', pos: start };
-        return start ? { kind: 'pen', start } : marquee;
+        return start ? { kind: 'pen', start, hit } : marquee;
     }
     // §6（三轮修订）：指针态音符上拖拽 = 移动；**任意持工具态 Shift+按住音符 = 移动**；
     // 其余持工具态拖拽 = 框选（防误拖）。

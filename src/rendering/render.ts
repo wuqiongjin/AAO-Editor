@@ -1509,6 +1509,12 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   // 按下点非法（轨道外）时 `lockedCurvePos` 为 null，但按住态仍需让 hover 幽灵全部让位。
   const lockedCurvePos = hasCurveAnchor ? (rc.lockedCurvePos ?? null) : null;
   const curveClickHeld = hasCurveAnchor && rc.curveClickHeld === true;
+  // issue 282 v3：曲线工具按下未起笔（pending）——端点幽灵锁在按下点，hover 批量/段预览让位；
+  // arm 不改变视觉，真正起笔后本状态转 false（由 penActive 接管轨迹预览）。
+  // 仅排除草稿第二击（两者互斥）；跨工具 `slideBuffer` 挂起时仍算 pending（issue 280 / Q9）。
+  const penPending = rc.penPending === true && rc.armedTool === 'curve' && !rc.penActive && !hasCurveAnchor;
+  // issue 282：草稿第二击 / 画笔 pending 期间，hover 驱动的批量/段预览一律让位。
+  const hoverPreviewHeld = curveClickHeld || penPending;
 
   // ── 前半段：不依赖栅格落点 `pos` 的对象 / 手势预览 ──────────────────────────────
   // issue 09 验收反馈八轮 #2：**画笔草稿幽灵不依赖光标落点合法性**。
@@ -1538,11 +1544,12 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   const hasOppositeToolDraft =
     (rc.armedTool === 'slide' && hasCurveAnchor) ||
     (rc.armedTool === 'curve' && hasSlideAnchor);
-  // issue 282：按住第二击时 hover 驱动的批量/段预览一律让位给锁定的草稿终点预览
-  if (!suppressTool && !hasOppositeToolDraft && !curveClickHeld && drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
+  // issue 282：按住第二击 / 画笔 pending 时 hover 驱动的批量/段预览一律让位给锁定的落点预览。
+  if (!suppressTool && !hasOppositeToolDraft && !hoverPreviewHeld
+    && drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
 
   // issue 275：曲线工具态、**无任何挂起锚点**时悬停既有滑条段 = 就地重烘焙该段幽灵。
-  if (!suppressTool && rc.armedTool === 'curve' && !rc.penActive && !anchored && rc.curveConfig) {
+  if (!suppressTool && rc.armedTool === 'curve' && !rc.penActive && !anchored && !hoverPreviewHeld && rc.curveConfig) {
     const hit = previewHoverHit(rc);
     if (hit?.kind === 'slideRegion') {
       const target = rc.notes[hit.noteIndex];
@@ -1568,11 +1575,18 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
 
   // livePos 合法与否都继续：越界时若有进行中锚点（含非 slide/curve 态经 Ctrl+E / Shift+W 挂起），冻结到最后合法位。
   const livePos = rc.hoverPos ? c.getLaneBeatFromCanvas(rc.hoverPos.cx, rc.hoverPos.cy) : null;
-  const pos = lockedCurvePos ?? freezeGestureCursor(
-    livePos,
-    rc.frozenCursor ? { lane: rc.frozenCursor.lane, preciseBeat: rc.frozenCursor.preciseBeat } : null,
-    anchored,
-  );
+  // issue 282 v3：pending 期间端点幽灵锁在按下点（= 未起笔松手单击的真实落点），不跟 hover；
+  // 按下点命中既有滑条段时不画端点（单击是重烘焙该段，lock 为 null 且不回落到 hover）。
+  let pos;
+  if (lockedCurvePos) pos = lockedCurvePos;
+  else if (penPending) pos = rc.penPendingPos ?? null;
+  else {
+    pos = freezeGestureCursor(
+      livePos,
+      rc.frozenCursor ? { lane: rc.frozenCursor.lane, preciseBeat: rc.frozenCursor.preciseBeat } : null,
+      anchored,
+    );
+  }
   if (!pos) return;
 
   ctx.save();

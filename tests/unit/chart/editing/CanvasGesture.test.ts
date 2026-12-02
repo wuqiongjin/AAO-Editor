@@ -689,7 +689,7 @@ describe('测试前提：轨道几何常量', () => {
 
 // ─────────────────────────── 框选：阈值 / 渲染面 / 矩形几何（§2 原则 1） ───────────────────────────
 describe('框选阈值与渲染面钳制', () => {
-  const T = 4; // DRAG_THRESHOLD_PX（仅拖拽；画笔起笔阈值 issue 282 起为 8px，见 GestureSession.test.ts）
+  const T = 4; // DRAG_THRESHOLD_PX（仅拖拽；画笔起笔 issue 282 v3 起改为 200ms arm + 距离确认，见 GestureSession.test.ts）
   const start = { x: 100, y: 100 };
 
   it('§2 原则 1：位移 < 阈值 → 仍是单击', () => {

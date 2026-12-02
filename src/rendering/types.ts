@@ -128,6 +128,14 @@ export interface RenderCtx {
    * （按在轨道外）时不画草稿终点预览——松手只会清草稿，画任何候选都会指东打西。
    */
   curveClickHeld?: boolean;
+  /**
+   * issue 282 v3：曲线工具按下但**尚未真正起笔**（200ms 时长门控内 / arm 后未再移动 8px）。
+   * 为 true 时端点幽灵锁在 `penPendingPos`（= 未起笔松手单击的真实落点），
+   * 并让位 hover 驱动的批量/段重烘焙预览；arm 不改变视觉，起笔后本字段转 false。
+   */
+  penPending?: boolean;
+  /** issue 282 v3：pending 期间锁定的按下点（lane + 吸附拍位） */
+  penPendingPos?: { lane: number; preciseBeat: number } | null;
   /** issue 09 验收反馈 #6：画笔手势进行中（按下~松手）——端点幽灵让位给画笔光标，起手首采样前也不显示 */
   penActive?: boolean;
   spriteIcon: CanvasSpriteIcon;

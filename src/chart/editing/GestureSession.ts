@@ -54,10 +54,15 @@ const DRAG_THRESHOLD_PX = 4;
  */
 const MARQUEE_THRESHOLD_PX = 8;
 /**
- * 画笔起笔阈值（issue 282）：与框选同口径的**单轴 8px**。4px 时曲线工具放置手一抖就误起笔
- * （笔画不成立 → 这一击被吃掉；或在细网格下漏出一段 1 格自由段）。门槛内松手 = 原单击语义。
+ * 画笔起笔阈值（issue 282 v3）：**按下时长门控 + 距离确认**。
+ * 纯距离（4px / 8px）实机仍易误触 —— 曲线工具放置时手一抖就越线。
+ * - 按下后按住满 `PEN_ARM_MS` 才 arm（不改变光标/视觉），arm 后相对 arm 位置再**单轴 8px** 才起笔；
+ * - 从按下点起**欧氏距离** ≥ `PEN_LARGE_MOVE_PX` 立即起笔（快速甩笔旁路，不等时长）；
+ * - arm 前的小幅移动不触发；未起笔松手 = 按按下点单击（不吞点击）。
  */
+const PEN_ARM_MS = 200;
 const PEN_THRESHOLD_PX = 8;
+const PEN_LARGE_MOVE_PX = 24;
 
 const hasDragMovement = (d: DragDelta | null): d is DragDelta => {
   if (!d) return false;
@@ -88,6 +93,13 @@ export interface GestureSnapshot {
   lockedCurvePos: { lane: number; preciseBeat: number } | null;
   /** issue 282：曲线草稿第二击按住中（不论按下点是否合法）。 */
   curveClickHeld: boolean;
+  /**
+   * issue 282 v3：曲线工具按下但**尚未起笔**（200ms 时长门控内 / arm 后未再移动 8px）。
+   * 按住期间端点幽灵锁在按下点、让位 hover 批量/段预览；未起笔松手 = 按按下点单击。
+   */
+  penPending: boolean;
+  /** issue 282 v3：pending 期间锁定的按下点（= 未起笔松手单击的真实落点） */
+  penPendingPos: { lane: number; preciseBeat: number } | null;
 }
 
 export interface GestureResult {
@@ -156,6 +168,8 @@ export interface GestureSessionHost {
   setCursor: (style: string) => void;
   attachWindow: () => void;
   detachWindow: () => void;
+  /** issue 282 v3：单调时钟（ms），缺省 `performance.now`。单测注入假时钟以锁 200ms arm。 */
+  now?: () => number;
 }
 
 type PenState = {
@@ -165,6 +179,14 @@ type PenState = {
   dir: 0 | 1 | -1;
   lastValid: { x: number; y: number };
   exitFrozen: boolean;
+  /** issue 282 v3：按下点画布坐标（欧氏 24px 大位移旁路的基准） */
+  pressPx: { x: number; y: number };
+  /** issue 282 v3：按下时刻（单调时钟 ms） */
+  pressAt: number;
+  /** issue 282 v3：已过 200ms 时长门控（arm 只解除门控，不改变视觉，仍要再单轴移动 8px 才起笔） */
+  armed: boolean;
+  /** issue 282 v3：arm 时刻的指针画布坐标（armed 后 8px 确认的基准） */
+  armPx: { x: number; y: number } | null;
 };
 
 /**
@@ -193,6 +215,8 @@ const emptySnapshot = (): GestureSnapshot => ({
   cursorStyle: '',
   lockedCurvePos: null,
   curveClickHeld: false,
+  penPending: false,
+  penPendingPos: null,
 });
 
 export interface GestureStartAnchor {
@@ -357,6 +381,8 @@ export class GestureSession {
         penActive: false,
         lockedCurvePos: null,
         curveClickHeld: false,
+        penPending: false,
+        penPendingPos: null,
       });
       this.host.attachWindow();
       return this.result();
@@ -366,7 +392,7 @@ export class GestureSession {
     }
     this.patchSnap({
       dragGhost: null, dragging: false, penPreview: null, penActive: false, selectionBox: null,
-      lockedCurvePos: null, curveClickHeld: false,
+      lockedCurvePos: null, curveClickHeld: false, penPending: false, penPendingPos: null,
     });
     this.start = { x: input.x, y: input.y, vx: input.vx, vy: input.vy, pos };
     this.moved = false;
@@ -381,6 +407,7 @@ export class GestureSession {
 
   move(input: GestureMoveInput): GestureResult {
     const w = this.requireWorld();
+    const prevPx = this.pointerPx;
     this.pointerPx = { x: input.x, y: input.y };
     if (this.cancelled) return this.result();
     if (this.snap.rightButtonHeld) return this.moveRightMarquee(input);
@@ -388,15 +415,33 @@ export class GestureSession {
     // issue 282：草稿态第二击按住 = 只等松手放终点——移动再远也不起画笔、不起框、不清草稿。
     // `moved` 保持 false，故 resolveReleaseIntent 天然归 'click'，issue 197 的视口变化作废也复用。
     if (this.curveClick) return this.result();
-    // issue 141 / issue 282：阈值按**按下意图**分档 —— 拖拽 4px（要跟手），画笔 / 框选 8px（防手抖）。
-    // `pen` 在 `beginDragCandidate` 里按下即置位，故此处能据此分档（不等到画笔视觉激活）。
+    // issue 282 v3：画笔候选 = 时长门控 + 距离确认。
+    // - pending（未起笔）：每次 move 都**静默采样**（按当时视口转 chart 坐标），不发布预览；
+    // - 按住满 200ms 惰性 arm（以本次 move 前最近一次指针位置为基准）；
+    // - arm 后单轴 8px、或按下点欧氏 24px 才真正起笔；未起笔松手保持 moved=false → 单击。
+    if (this.pen && !this.moved) {
+      this.samplePen(input.x, input.y, false);
+      if (!this.pen.armed && this.penElapsed() >= PEN_ARM_MS) {
+        this.pen.armed = true;
+        this.pen.armPx = prevPx ?? { x: input.x, y: input.y };
+      }
+      if (!this.penCanStart(input.x, input.y)) return this.result();
+      this.moved = true;
+      this.activatePenVisual();
+      this.patchSnap({ penPending: false, penPendingPos: null });
+      // issue 282 Q6：选区在**真正起笔**这一帧才清（按下/arm 均不提前清，单击结果不变）。
+      const ops: GestureOp[] = w.selectedItems.length > 0 ? [{ t: 'setSelection', items: [] }] : [];
+      this.refreshPenPreview();
+      return this.result(ops);
+    }
+    // issue 141：阈值按**按下意图**分档 —— 拖拽 4px（要跟手），框选 8px（防手抖）。
+    // 画笔不走这里（v3 由上方 pending 分支按 200ms + 距离判定）。
     // issue 277：阈值只是**起手**闸门——越过一次之后光标再回到按下点附近仍要持续更新手势
     // （否则拖回原位时幽灵会冻结在最后经过的邻格，见 Q1/Q3）。
-    const threshold = this.pen ? PEN_THRESHOLD_PX : this.drag ? DRAG_THRESHOLD_PX : MARQUEE_THRESHOLD_PX;
+    const threshold = this.drag ? DRAG_THRESHOLD_PX : MARQUEE_THRESHOLD_PX;
     if (!this.moved && !hasMovedBeyondThreshold(this.start, { x: input.x, y: input.y }, threshold)) {
       return this.result();
     }
-    const startsNow = !this.moved;
     this.moved = true;
     if (this.drag) {
       this.patchSnap({ dragging: true, cursorStyle: 'grabbing' });
@@ -406,11 +451,10 @@ export class GestureSession {
       return this.result();
     }
     if (this.pen) {
+      // 已起笔：持续采样并刷新轨迹预览
       this.activatePenVisual();
-      // issue 282 Q6：选区在**真正起笔**这一帧才清（按下不再提前清，单击结果不变）。
-      const ops: GestureOp[] = startsNow && w.selectedItems.length > 0 ? [{ t: 'setSelection', items: [] }] : [];
       this.samplePen(input.x, input.y);
-      return this.result(ops);
+      return this.result();
     }
     const ops: GestureOp[] = [];
     if (w.slideBuffer !== null) ops.push({ t: 'setSlideBuffer', point: null });
@@ -465,6 +509,8 @@ export class GestureSession {
       cursorStyle: '',
       lockedCurvePos: null,
       curveClickHeld: false,
+      penPending: false,
+      penPendingPos: null,
     });
     this.host.detachWindow();
 
@@ -515,6 +561,8 @@ export class GestureSession {
       cursorStyle: '',
       lockedCurvePos: null,
       curveClickHeld: false,
+      penPending: false,
+      penPendingPos: null,
     });
     this.host.detachWindow();
     return { ...this.result(), consumed: true };
@@ -565,7 +613,8 @@ export class GestureSession {
       this.pen = null;
       this.curveClick = null;
       const dropPenCursor = this.snap.cursorStyle === PEN_CURSOR;
-      if (this.snap.penPreview || this.snap.penActive || dropPenCursor || this.snap.curveClickHeld) {
+      if (this.snap.penPreview || this.snap.penActive || dropPenCursor || this.snap.curveClickHeld
+        || this.snap.penPending) {
         if (dropPenCursor) this.host.setCursor('');
         this.patchSnap({
           penPreview: null,
@@ -573,6 +622,8 @@ export class GestureSession {
           cursorStyle: dropPenCursor ? '' : this.snap.cursorStyle,
           lockedCurvePos: null,
           curveClickHeld: false,
+          penPending: false,
+          penPendingPos: null,
         });
       }
     }
@@ -660,7 +711,11 @@ export class GestureSession {
       this.patchSnap({ lockedCurvePos: this.curveClick.pos, curveClickHeld: true });
     }
     if (intent.kind === 'pen') {
-      // issue 282 Q6：选区不再在按下瞬间清空，等到真正起笔（越 8px）那一帧再发。
+      // issue 282 Q6 / v3：选区不再在按下瞬间清空；按下只进入候选（pending），
+      // 真正起笔（arm 后单轴 8px / 按下点欧氏 24px）那一帧才清。
+      // 按下点命中既有滑条段时，单击语义是「重烘焙该段」而非「挂锚点」——
+      // pending 期间不画端点幽灵，避免把整段重烘焙的单击画成挂锚点（所见即所得）。
+      const pressHit = intent.hit;
       this.pen = {
         start: { beat: intent.start.beat, lane: intent.start.lane, subBeat: 0 },
         samples: [],
@@ -668,13 +723,47 @@ export class GestureSession {
         dir: 0,
         lastValid: { x: cx, y: cy },
         exitFrozen: false,
+        pressPx: { x: cx, y: cy },
+        pressAt: this.nowMs(),
+        armed: false,
+        armPx: null,
       };
-      this.patchSnap({ penPreview: null });
+      this.patchSnap({
+        penPreview: null,
+        penPending: true,
+        penPendingPos: pressHit?.kind === 'slideRegion'
+          ? null
+          : { lane: intent.start.lane, preciseBeat: intent.start.beat },
+      });
     }
     return ops;
   }
 
-  private samplePen(mouseX: number, mouseY: number): void {
+  private nowMs(): number {
+    return this.host.now ? this.host.now() : performance.now();
+  }
+
+  private penElapsed(): number {
+    return this.pen ? this.nowMs() - this.pen.pressAt : 0;
+  }
+
+  /**
+   * issue 282 v3：未起笔的画笔候选是否应在本帧真正起笔。
+   * - 大位移旁路：按下点起**欧氏**距离 ≥ 24px（快速甩笔，不等 200ms）；
+   * - 时长确认：arm 后相对 arm 时刻位置**单轴**移动 ≥ 8px。
+   */
+  private penCanStart(cx: number, cy: number): boolean {
+    const pen = this.pen;
+    if (!pen) return false;
+    const dx = cx - pen.pressPx.x;
+    const dy = cy - pen.pressPx.y;
+    if (dx * dx + dy * dy >= PEN_LARGE_MOVE_PX * PEN_LARGE_MOVE_PX) return true;
+    if (!pen.armed || !pen.armPx) return false;
+    return hasMovedBeyondThreshold(pen.armPx, { x: cx, y: cy }, PEN_THRESHOLD_PX);
+  }
+
+  /** issue 282 v3：pending 阶段 `publish=false` 只静默累积采样，不刷新预览。 */
+  private samplePen(mouseX: number, mouseY: number, publish = true): void {
     const w = this.requireWorld();
     const pen = this.pen;
     if (!pen) return;
@@ -704,6 +793,13 @@ export class GestureSession {
       pen.samples.push(s);
       pen.last = s;
     }
+    if (publish) this.refreshPenPreview();
+  }
+
+  /** issue 282 v3：按当前采样序列刷新画笔轨迹预览（起笔帧回溯 pending 采样后复用）。 */
+  private refreshPenPreview(): void {
+    const pen = this.pen;
+    if (!pen) return;
     const far = pen.samples.at(-1);
     const stroke = far
       ? resolvePenStroke(pen.start, pen.samples, pen.dir, { beat: far.beat, lane: far.lane })
