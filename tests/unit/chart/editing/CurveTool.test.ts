@@ -110,6 +110,47 @@ describe('issue 09 · 按下仲裁：曲线工具态 = 画笔优先（ADR-0008 �
     const intent = resolvePressIntent({ ...base, cx: p.x, cy: p.y, onMarker: true, armedTool: 'curve', deps: { geometry, viewport, beatDisplay: 4, notes: [] } });
     expect(intent.kind).toBe('marquee');
   });
+
+  // issue 282：草稿态第二击不是起笔 —— 无 Shift、未点中选区/标记线时按 curveClick 处理
+  it('有 curveDraft 时无 Shift 按下 ≠ pen（走 curveClick，带锁定落点）', () => {
+    const p = at(3, 2);
+    const intent = resolvePressIntent({
+      ...base, cx: p.x, cy: p.y, armedTool: 'curve', hasCurveDraft: true,
+      deps: { geometry, viewport, beatDisplay: 4, notes: [] }, selectedItems: [],
+    });
+    expect(intent.kind).toBe('curveClick');
+    if (intent.kind === 'curveClick') {
+      expect(intent.pos).toMatchObject({ lane: 3, beat: 2 });
+    }
+  });
+
+  it('有 curveDraft 但落点非法（轨道外）→ curveClick 且锁定落点 null（交给单击路径清草稿）', () => {
+    const { trackBgX } = geometry.trackGeometry(viewport.scale);
+    const intent = resolvePressIntent({
+      ...base, cx: trackBgX - 5, cy: 20, armedTool: 'curve', hasCurveDraft: true,
+      deps: { geometry, viewport, beatDisplay: 4, notes: [] }, selectedItems: [],
+    });
+    expect(intent.kind).toBe('curveClick');
+    if (intent.kind === 'curveClick') expect(intent.pos).toBeNull();
+  });
+
+  it('有 curveDraft 但 Shift 按下 → 交还既有仲裁（空白 = 框选，不起画笔）', () => {
+    const p = at(3, 8);
+    const intent = resolvePressIntent({
+      ...base, cx: p.x, cy: p.y, shiftKey: true, armedTool: 'curve', hasCurveDraft: true,
+      deps: { geometry, viewport, beatDisplay: 4, notes: [] }, selectedItems: [],
+    });
+    expect(intent.kind).toBe('marquee');
+  });
+
+  it('有 slideBuffer 而无 curveDraft → 仍为 pen（Q9 只判 curveDraft）', () => {
+    const p = at(3, 2);
+    const intent = resolvePressIntent({
+      ...base, cx: p.x, cy: p.y, armedTool: 'curve', hasCurveDraft: false,
+      deps: { geometry, viewport, beatDisplay: 4, notes: [] }, selectedItems: [],
+    });
+    expect(intent.kind).toBe('pen');
+  });
 });
 
 describe('issue 09 · 画笔采样（beat 单调 = 数据模型硬约束；方向锁定）', () => {

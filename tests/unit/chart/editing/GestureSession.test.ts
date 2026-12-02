@@ -5,7 +5,6 @@ import { describe, it, expect, vi } from 'vitest';
 import { ChartGeometry } from '@/src/chart/geometry/ChartGeometry';
 import {
   GestureSession,
-  PEN_HOLD_MS,
   type GestureSessionHost,
   type GestureWorld,
   type GestureEndInput,
@@ -45,31 +44,8 @@ function makeHost() {
   const setCursor = vi.fn();
   const attachWindow = vi.fn();
   const detachWindow = vi.fn();
-  const timeouts: { id: number; fn: () => void; ms: number }[] = [];
-  let nextId = 1;
-  const host: GestureSessionHost = {
-    setCursor,
-    attachWindow,
-    detachWindow,
-    setTimeout: (fn, ms) => {
-      const id = nextId++;
-      timeouts.push({ id, fn, ms });
-      return id;
-    },
-    clearTimeout: (id) => {
-      const i = timeouts.findIndex((t) => t.id === id);
-      if (i >= 0) timeouts.splice(i, 1);
-    },
-  };
-  const flush = (ms: number) => {
-    for (const t of [...timeouts]) {
-      if (t.ms <= ms) {
-        host.clearTimeout(t.id);
-        t.fn();
-      }
-    }
-  };
-  return { host, setCursor, attachWindow, detachWindow, flush };
+  const host: GestureSessionHost = { setCursor, attachWindow, detachWindow };
+  return { host, setCursor, attachWindow, detachWindow };
 }
 
 function worldOf(
@@ -617,18 +593,29 @@ describe('GestureSession · Esc ②档（不变量 13 / 19）', () => {
   });
 });
 
-describe('GestureSession · 画笔编排', () => {
-  it('曲线工具拖过阈值后落一条自由段', () => {
+describe('GestureSession · 画笔编排（issue 282：8px 起笔、按下不清选区）', () => {
+  it('按住不动/门槛内移动不起画笔；越单轴 8px 当帧起笔 + 清选区，随后可落自由段', () => {
     const notes = [bpmNote(0, 120)];
-    const { world, at, virt } = worldOf(notes, { armedTool: 'curve' });
-    const { host, flush, setCursor } = makeHost();
+    const { world, at, virt } = worldOf(notes, {
+      armedTool: 'curve',
+      selectedItems: [{ kind: 'note', noteIndex: 0 }],
+    });
+    const { host, setCursor } = makeHost();
     const s = new GestureSession(host);
     s.bindWorld(world);
     const a = at(2, 40);
     const b = at(3, 48);
-    press(s, a, virt);
+    const down = press(s, a, virt);
+    // issue 282 Q6：按下不再立刻清选区
+    expect(down.ops.some((op) => op.t === 'setSelection')).toBe(false);
+    // issue 282 Q4：没有 200ms 计时器 —— 按住任意时长 penActive 恒 false
     expect(s.getSnapshot().penActive).toBe(false);
-    flush(PEN_HOLD_MS);
+    const within = s.move({ x: a.x + 7, y: a.y });
+    expect(within.ops.some((op) => op.t === 'setSelection')).toBe(false);
+    expect(s.getSnapshot().penActive).toBe(false);
+    // 越单轴 8px 当帧：起笔视觉 + 清选区
+    const start = s.move({ x: a.x + 8, y: a.y });
+    expect(start.ops).toContainEqual({ t: 'setSelection', items: [] });
     expect(s.getSnapshot().penActive).toBe(true);
     expect(setCursor).toHaveBeenCalled();
     s.move(b);
@@ -638,6 +625,37 @@ describe('GestureSession · 画笔编排', () => {
     expect(setNotes).toBeDefined();
     if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
     expect(setNotes.notes.some((n) => n.type === 'Slide')).toBe(true);
+  });
+
+  it('单轴 7px（含对角 7,7）松手 = 单击挂锚点（不落自由段、不起画笔）', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve' });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const a = at(2, 40);
+    press(s, a, virt);
+    s.move({ x: a.x + 7, y: a.y + 7 });
+    expect(s.getSnapshot().penActive).toBe(false);
+    const r = s.end(up({ x: a.x + 7, y: a.y + 7 }));
+    expect(r.ops.some((op) => op.t === 'setNotes')).toBe(false);
+    expect(r.ops).toContainEqual({
+      t: 'setCurveBuffer',
+      draft: { points: [{ beat: 40, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+  });
+
+  it('单轴 8px = 起笔（与 7px 对照）', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve' });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const a = at(2, 40);
+    press(s, a, virt);
+    s.move({ x: a.x, y: a.y + 8 });
+    expect(s.getSnapshot().penActive).toBe(true);
+    s.end(up({ x: a.x, y: a.y + 20 }));
   });
 
   it('离开曲线工具清画笔预览', () => {
@@ -653,6 +671,128 @@ describe('GestureSession · 画笔编排', () => {
     s.onToolChange('single');
     expect(s.getSnapshot().penPreview).toBeNull();
     expect(s.getSnapshot().penActive).toBe(false);
+  });
+});
+
+describe('GestureSession · 草稿态第二击（issue 282）', () => {
+  const draft = (): CurveDraft => ({ points: [{ beat: 30, lane: 1, subBeat: 0 }], params: {}, noteIndex: null });
+
+  it('按住不动任意时长：penActive 恒 false、草稿保留、锁定按下点供预览', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve', curveDraft: draft() });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(3, 40);
+    press(s, p, virt);
+    expect(s.getSnapshot().penActive).toBe(false);
+    expect(s.getSnapshot().curveClickHeld).toBe(true);
+    expect(s.getSnapshot().lockedCurvePos).toEqual({ lane: 3, preciseBeat: 40 });
+    s.move({ x: p.x + 3, y: p.y + 3 });
+    expect(s.getSnapshot().penActive).toBe(false);
+    expect(s.getSnapshot().lockedCurvePos).toEqual({ lane: 3, preciseBeat: 40 });
+    s.cancel();
+  });
+
+  it('静止按住（未挪动）松手：仍按按下点成条并清草稿（视觉误报不再吞草稿）', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve', curveDraft: draft() });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(3, 40);
+    press(s, p, virt);
+    s.move({ x: p.x + 2, y: p.y + 2 });
+    const r = s.end(up({ x: p.x + 2, y: p.y + 2 }));
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    const slide = setNotes.notes.find((n) => n.type === 'Slide') as SlideNote | undefined;
+    expect(slide?.connections.at(-1)).toMatchObject({ lane: 3, beat: 40 });
+    expect(r.ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('按下点非法（轨道外）时按住：curveClickHeld 为 true 但无锁定落点', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve', curveDraft: draft() });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const { trackBgX } = world.geometry.trackGeometry(world.viewport.scale);
+    const p = { x: trackBgX - 5, y: at(3, 40).y };
+    press(s, p, virt);
+    expect(s.getSnapshot().curveClickHeld).toBe(true);
+    expect(s.getSnapshot().lockedCurvePos).toBeNull();
+    const r = s.end(up(p));
+    // 非法落点的第二击 = 清草稿（与现行单击语义一致）
+    expect(r.ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('按住挪动 ≥8px 后松手 = 按**按下点**成条并清 curveDraft（不启画笔、不进入框选）', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve', curveDraft: draft() });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(3, 40);
+    press(s, p, virt);
+    const moved = { x: p.x + 40, y: p.y + 40 };
+    s.move(moved);
+    expect(s.getSnapshot().penActive).toBe(false);
+    expect(s.getSnapshot().selectionBox).toBeNull();
+    const r = s.end(up(moved));
+    // 终点必须落在按下点 (lane 3, beat 40)，而不是松手点
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    expect(setNotes).toBeDefined();
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    const slide = setNotes.notes.find((n) => n.type === 'Slide') as SlideNote | undefined;
+    expect(slide?.connections.at(-1)).toMatchObject({ lane: 3, beat: 40 });
+    expect(r.ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+    expect(s.getSnapshot().lockedCurvePos).toBeNull();
+  });
+
+  it('Esc ②档取消本次按下：cursor 锁清除，草稿保留（不发 setCurveBuffer）', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve', curveDraft: draft() });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(3, 40);
+    press(s, p, virt);
+    const c = s.cancel();
+    expect(c.consumed).toBe(true);
+    expect(s.getSnapshot().lockedCurvePos).toBeNull();
+    const r = s.end(up({ x: p.x + 40, y: p.y + 40 }));
+    expect(r.ops.some((op) => op.t === 'setCurveBuffer' || op.t === 'setNotes')).toBe(false);
+  });
+
+  it('按住期间视口缩放/滚动 → 仍按 issue 197 作废本次单击（不落终点、不丢草稿）', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve', curveDraft: draft() });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(3, 40);
+    press(s, p, virt);
+    const zoomed = { ...world.viewport, scale: 1.5 };
+    s.bindWorld({ ...world, viewport: zoomed });
+    s.onViewportChange(zoomed, world.geometry, world.surface);
+    const r = s.end(up(p));
+    expect(r.ops).toEqual([]);
+  });
+
+  it('有 slideBuffer 但无 curveDraft → 仍是画笔（issue 282 Q9 只判 curveDraft）', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, {
+      armedTool: 'curve', slideBuffer: { beat: 20, lane: 2, subBeat: 0 },
+    });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const a = at(2, 40);
+    press(s, a, virt);
+    s.move({ x: a.x, y: a.y + 8 });
+    expect(s.getSnapshot().penActive).toBe(true);
+    s.end(up({ x: a.x, y: a.y + 20 }));
   });
 });
 

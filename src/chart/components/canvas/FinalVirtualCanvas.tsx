@@ -405,8 +405,6 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         setCursor: (style: string) => { if (canvasRef.current) canvasRef.current.style.cursor = style; },
         attachWindow: () => { /* 由下方 attachWindowGesture 回填 */ },
         detachWindow: () => { /* 由下方 detachWindowGesture 回填 */ },
-        setTimeout: (fn: () => void, ms: number) => window.setTimeout(fn, ms),
-        clearTimeout: (id: number) => window.clearTimeout(id),
     });
     const sessionRef = useRef<GestureSession | null>(null);
     if (!sessionRef.current) sessionRef.current = new GestureSession(sessionHostRef.current);
@@ -789,6 +787,8 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             curveDraft, curveConfig, // issue 09 S2：曲线工具预览
             penPreview: sessionSnap.penPreview,
             penActive: sessionSnap.penActive,
+            lockedCurvePos: sessionSnap.lockedCurvePos,
+            curveClickHeld: sessionSnap.curveClickHeld,
             spriteIcon: spriteIcon.current,
             noteIcons,
             zoomGesture: performance.now() < zoomGestureUntilRef.current, // 手势期间瓦片只 blit（issue 10）

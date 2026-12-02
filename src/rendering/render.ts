@@ -1505,6 +1505,10 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   const hasSlideAnchor = rc.slideBuffer != null;
   const hasCurveAnchor = (rc.curveDraft?.points.length ?? 0) > 0;
   const anchored = hasSlideAnchor || hasCurveAnchor;
+  // issue 282：草稿第二击按住期间，终点预览锁在按下点（hover 在按住时仍会更新，必须压住它）；
+  // 按下点非法（轨道外）时 `lockedCurvePos` 为 null，但按住态仍需让 hover 幽灵全部让位。
+  const lockedCurvePos = hasCurveAnchor ? (rc.lockedCurvePos ?? null) : null;
+  const curveClickHeld = hasCurveAnchor && rc.curveClickHeld === true;
 
   // ── 前半段：不依赖栅格落点 `pos` 的对象 / 手势预览 ──────────────────────────────
   // issue 09 验收反馈八轮 #2：**画笔草稿幽灵不依赖光标落点合法性**。
@@ -1534,7 +1538,8 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   const hasOppositeToolDraft =
     (rc.armedTool === 'slide' && hasCurveAnchor) ||
     (rc.armedTool === 'curve' && hasSlideAnchor);
-  if (!suppressTool && !hasOppositeToolDraft && drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
+  // issue 282：按住第二击时 hover 驱动的批量/段预览一律让位给锁定的草稿终点预览
+  if (!suppressTool && !hasOppositeToolDraft && !curveClickHeld && drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
 
   // issue 275：曲线工具态、**无任何挂起锚点**时悬停既有滑条段 = 就地重烘焙该段幽灵。
   if (!suppressTool && rc.armedTool === 'curve' && !rc.penActive && !anchored && rc.curveConfig) {
@@ -1563,7 +1568,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
 
   // livePos 合法与否都继续：越界时若有进行中锚点（含非 slide/curve 态经 Ctrl+E / Shift+W 挂起），冻结到最后合法位。
   const livePos = rc.hoverPos ? c.getLaneBeatFromCanvas(rc.hoverPos.cx, rc.hoverPos.cy) : null;
-  const pos = freezeGestureCursor(
+  const pos = lockedCurvePos ?? freezeGestureCursor(
     livePos,
     rc.frozenCursor ? { lane: rc.frozenCursor.lane, preciseBeat: rc.frozenCursor.preciseBeat } : null,
     anchored,
@@ -1581,7 +1586,8 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   }
 
   if (hasCurveAnchor) {
-    renderCurveDraftPreview(ctx, c, rc, pos);
+    // issue 282：第二击按住但按下点非法（轨道外）→ 松手只会清草稿，不画任何候选终点/缓动连线
+    if (!curveClickHeld || lockedCurvePos) renderCurveDraftPreview(ctx, c, rc, pos);
     ctx.restore();
     return;
   }

@@ -218,7 +218,13 @@ export type PressIntent =
     | { kind: 'drag'; anchor: DragAnchor }
     | { kind: 'marquee' }
     // issue 09 S2（ADR-0009 §3）：曲线工具态空白按下（无 Shift）= 画笔起手
-    | { kind: 'pen'; start: ChartPos };
+    | { kind: 'pen'; start: ChartPos }
+    /**
+     * issue 282：已挂 `curveDraft` 时无 Shift 按下 = **第二击（只等松手放终点）**，
+     * 按住期间无论移动多远都不起画笔、不起框。`pos` = 按下点吸附落点（非法落点 = null，
+     * 渲染层用它把终点幽灵锁定在按下点，不跟光标跑）。
+     */
+    | { kind: 'curveClick'; pos: ChartPos | null };
 
 /**
  * §6 按下意图仲裁：这一次按下是「拖拽移动」还是「框选」。
@@ -226,6 +232,8 @@ export type PressIntent =
  * 例外（issue 09 S2；2026-09-13 三轮扩订）：曲线工具态无 Shift 按下 = **画笔起手（任意位置）**——
  * 起点可落在已有音符/段上（重叠绘制）；**命中 ∈ 当前选区除外**（issue 137：不启画笔，松手未拖走
  * clickOps 整片组合 + 刷缓动，与 Slide / 曲线 Shift+框选对齐）。单击点选区外仍挂锚点/点段重应用。
+ * **issue 282**：已挂 `curveDraft`（首击锚点）时，同一按下改判 `curveClick`——第二击语义是
+ * "放终点"，不是起笔；只有 `hasCurveDraft` 为真，跨工具 `slideBuffer` 不阻挡画笔起笔（issue 280 清）。
  * Shift 交还既有仲裁（Shift+音符 = 移动逃生口、Shift+拖 = 框选）。
  */
 export function resolvePressIntent(input: {
@@ -238,6 +246,8 @@ export function resolvePressIntent(input: {
     deps: HitTestDeps;
     selectedItems: readonly SelectionItem[];
     chartEndBeat: number;
+    /** issue 282：曲线链式草稿已挂首击锚点（只判 `curveDraft`，不判 `slideBuffer`） */
+    hasCurveDraft?: boolean;
 }): PressIntent {
     const marquee: PressIntent = { kind: 'marquee' };
     // ADR-0009 §3：曲线工具态无 Shift 按下 = 画笔起手（合法落点即起）；选区内命中让给单击整片
@@ -246,6 +256,8 @@ export function resolvePressIntent(input: {
         const hit = findItemAt(input.cx, input.cy, input.deps);
         if (hit && selectionCoversHit(hit, input.selectedItems)) return marquee;
         const start = snapChartPos(input.deps, input.chartEndBeat, input.cx, input.cy);
+        // issue 282：草稿态第二击 = 放终点，不起画笔（落点非法也照样交给单击路径去清草稿）
+        if (input.hasCurveDraft) return { kind: 'curveClick', pos: start };
         return start ? { kind: 'pen', start } : marquee;
     }
     // §6（三轮修订）：指针态音符上拖拽 = 移动；**任意持工具态 Shift+按住音符 = 移动**；

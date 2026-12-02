@@ -117,6 +117,17 @@ export interface RenderCtx {
    * 曲线链草稿已挂点）时启用；纯 hover 无锚点 → 预览照旧隐藏（"这里不能放"的诚实信号）。
    */
   frozenCursor?: { lane: number; preciseBeat: number } | null;
+  /**
+   * issue 282：曲线草稿第二击**按住期间**锁定的按下点（lane + 吸附拍位）。非 null 时
+   * `renderToolPreview` 用它画草稿终点幽灵与缓动连线，而不是实时 `hoverPos`——
+   * 第二击松手必定落在按下点，预览不得跟光标跑。
+   */
+  lockedCurvePos?: { lane: number; preciseBeat: number } | null;
+  /**
+   * issue 282：曲线草稿第二击按住中（不论按下点是否合法）。为 true 且 `lockedCurvePos` 为 null
+   * （按在轨道外）时不画草稿终点预览——松手只会清草稿，画任何候选都会指东打西。
+   */
+  curveClickHeld?: boolean;
   /** issue 09 验收反馈 #6：画笔手势进行中（按下~松手）——端点幽灵让位给画笔光标，起手首采样前也不显示 */
   penActive?: boolean;
   spriteIcon: CanvasSpriteIcon;

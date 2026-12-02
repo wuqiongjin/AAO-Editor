@@ -38,6 +38,10 @@ interface SceneOpts {
   selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;
+  /** issue 282：曲线草稿第二击按住期间锁定的按下点 */
+  lockedCurvePos?: { lane: number; preciseBeat: number } | null;
+  /** issue 282：曲线草稿第二击按住中（含按下点非法） */
+  curveClickHeld?: boolean;
   /** issue 278：右键按住（点删预备 / 框删）→ 全程抑制工具幽灵 */
   rightButtonHeld?: boolean;
   /** issue 278：拖拽手势进行中（`dragGhost` 是否为 null 不影响抑制） */
@@ -77,6 +81,8 @@ function scene(opts: SceneOpts) {
     armedTool: opts.tool ?? 'mouse',
     curveDraft: opts.curveDraft ?? null,
     curveConfig: opts.curveConfig ?? null,
+    lockedCurvePos: opts.lockedCurvePos ?? null,
+    curveClickHeld: opts.curveClickHeld ?? false,
     spriteIcon: {
       render: (_ctx: unknown, cfg: unknown) => cap.renders.push(cfg),
       renderDecorator: (_ctx: unknown, _anchor: unknown, dec: unknown, scale?: number) => {
@@ -344,6 +350,61 @@ describe('曲线工具态悬停既有滑条段（issue 275）', () => {
     expectNode(s.cap.renders[0], s, 4, 52);
     expectNode(s.cap.renders[1], s, 2, 48);
     expectNode(s.cap.renders[2], s, 4, 52);
+  });
+});
+
+describe('issue 282 · 草稿第二击按住时锁定终点预览', () => {
+  const CFG: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
+  const draft: CurveDraft = { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null };
+
+  it('lockedCurvePos 覆盖实时 hoverPos：终点幽灵与缓动连线固定在按下点', () => {
+    const s = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 }, curveConfig: CFG, curveDraft: draft,
+      lockedCurvePos: { lane: 2, preciseBeat: 44 }, curveClickHeld: true,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    const atLocked = s.c.virtualToCanvas(s.c.getNoteVirtualX(2), s.c.getNoteVirtualY(44, 0));
+    const atHover = s.c.virtualToCanvas(s.c.getNoteVirtualX(4), s.c.getNoteVirtualY(52, 0));
+    expect(s.cap.renders[0]).toMatchObject({
+      src: ICONS.slideEndpointFor(2).src, canvasX: atLocked.x, canvasY: atLocked.y,
+    });
+    expect(s.cap.renders.some((r) => {
+      const cfg = r as { canvasX: number; canvasY: number };
+      return cfg.canvasX === atHover.x && cfg.canvasY === atHover.y;
+    })).toBe(false);
+  });
+
+  it('按住期间 hover 命中选区的批量幽灵让位（绘制只按锁定点）', () => {
+    const single = (beat: number, lane: number): ChartNote => ({ type: 'Single', beat, lane, subBeat: 0 });
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes, curveConfig: CFG, curveDraft: draft,
+      hoverItem: { kind: 'note', noteIndex: 0 },
+      selectedItems: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      lockedCurvePos: { lane: 2, preciseBeat: 44 }, curveClickHeld: true,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    const atBatch = s.c.virtualToCanvas(s.c.getNoteVirtualX(4), s.c.getNoteVirtualY(24, 0));
+    expect(s.cap.renders.some((r) => {
+      const cfg = r as { canvasX: number; canvasY: number };
+      return cfg.canvasX === atBatch.x && cfg.canvasY === atBatch.y;
+    })).toBe(false);
+    // 仍是草稿 live 预览：落点端点 + 曲线两端结点
+    expect(s.cap.renders).toHaveLength(3);
+  });
+
+  it('按住第二击但按下点非法（无锁定落点）→ 不画终点/连线，也不画 hover 幽灵', () => {
+    const single = (beat: number, lane: number): ChartNote => ({ type: 'Single', beat, lane, subBeat: 0 });
+    const notes = [single(20, 2), single(24, 4)];
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes, curveConfig: CFG, curveDraft: draft,
+      hoverItem: { kind: 'note', noteIndex: 0 },
+      selectedItems: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      curveClickHeld: true,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
+    // 松手只会清草稿，按住期间画任何候选都会指东打西
+    expect(s.cap.renders).toHaveLength(0);
   });
 });
 
