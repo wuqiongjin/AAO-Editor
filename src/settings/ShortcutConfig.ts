@@ -15,8 +15,8 @@ export type FunctionId =
   | 'switchRDirectional' | 'execRDirectional'
   | 'switchBpm' | 'execBpm'
   | 'switchSlide' | 'execSlide'
-  // issue 09 S2（ADR-0009 §3）：曲线工具。验收反馈 #9 起补执行键（Shift+W）：选区=组合+全部段应用 /
-  // 光标在段=重应用 / 空白=挂锚点续段（按光标分发，对齐 execSlide 双语义先例）。
+  // issue 09 S2（ADR-0009 §3）：曲线工具。验收反馈 #9 起补执行键（Shift+W）：有选区 = 按选区精确粒度应用
+  // （issue 279：≥2 来源先组合并保参）；无选区按光标分发：段=重应用 / 空白=挂锚点续段（对齐 execSlide 双语义先例）。
   // 默认键不用 Ctrl+W——浏览器保留键（关标签、preventDefault 拦不住）。
   | 'switchCurve' | 'execCurve'
   // issue 256 / ADR-0008 §2.1：复制/剪切进持工具态。切换键 C / X 只 arm；

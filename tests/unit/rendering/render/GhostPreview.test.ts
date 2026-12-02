@@ -8,8 +8,8 @@ import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/renderin
 import type { RenderCtx } from '@/src/rendering/types';
 import type { ChartNote, SelectionItem } from '@/src/chart/types';
 import type { CurveConfig, CurveDraft } from '@/src/chart/editing/CurveTool';
-import { spanParamFromCurveConfig } from '@/src/chart/editing/CurveTool';
-import { regenerateSpan } from '@/src/chart/editing/SpanCurve';
+import { curveBoxGhostNotes, spanParamFromCurveConfig } from '@/src/chart/editing/CurveTool';
+import { effectiveSpanParams, regenerateSpan } from '@/src/chart/editing/SpanCurve';
 import { makeNoopCtx } from '@/tests/support/canvas';
 
 const bpm120 = [{ beat: 0, bpm: 120 }];
@@ -756,5 +756,69 @@ describe('跨工具执行键（Ctrl+E / Shift+W）草稿锚点与移动幽灵预
     curve.rc.frozenCursor = { lane: 4, preciseBeat: 52 };
     renderToolPreview(stubCtx, curve.c, curve.rc);
     expect(curve.cap.renders).toHaveLength(3);
+  });
+});
+
+// issue 279：曲线批量幽灵按选区精确粒度（子段 / 大弧闭包 / 孤立结点），
+// 与 curveBoxOps 完全同源——未选中段不得被错画成当前配置。
+describe('issue 279 · 曲线批量幽灵的选区粒度', () => {
+  const CFG279: CurveConfig = { family: 'quad', type: 'in', precision: 16 };
+  const sineInOut = { kind: 'easing', family: 'sine', type: 'inOut', precision: 32 } as const;
+
+  /** 3 可见结点 / 2 逻辑段：两段各带既有 hidden，段序数可从形状反推 */
+  const multi = (): ChartNote => ({
+    type: 'Slide',
+    connections: [
+      { beat: 20, lane: 0, subBeat: 0 },
+      { beat: 20.5, lane: 1, subBeat: 0, hidden: true },
+      { beat: 21, lane: 2, subBeat: 0 },
+      { beat: 21.5, lane: 4, subBeat: 0, hidden: true },
+      { beat: 22, lane: 6, subBeat: 0 },
+    ],
+    spanParams: { visibleCount: 3, bySpan: { 0: sineInOut } },
+  });
+
+  it('悬停/框选单段 slideRegion → 幽灵只重烘焙该段，未选中段连接点与参数原样', () => {
+    const ghosts = curveBoxGhostNotes(
+      [multi()], [{ kind: 'slideRegion', noteIndex: 0, connIndex: 2 }], CFG279, BEAT_DISPLAY,
+    );
+    expect(ghosts).toHaveLength(1);
+    const g = ghosts[0]!;
+    expect(effectiveSpanParams(g)[0]).toEqual(sineInOut);
+    expect(g.connections[1]).toMatchObject({ beat: 20.5, lane: 1, hidden: true });
+    expect(effectiveSpanParams(g)[1]).toEqual({ kind: 'easing', ...CFG279 });
+  });
+
+  it('组合幽灵保留未选中既有段形态与参数，仅新连段/选中段用当前配置', () => {
+    const spine: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 20, lane: 0, subBeat: 0 },
+        { beat: 20.5, lane: 1, subBeat: 0, hidden: true },
+        { beat: 21, lane: 0, subBeat: 0 },
+        { beat: 21.5, lane: 2, subBeat: 0, hidden: true },
+        { beat: 22, lane: 0, subBeat: 0 },
+      ],
+      spanParams: { visibleCount: 3, bySpan: { 0: sineInOut } },
+    };
+    const tail: ChartNote = { type: 'Single', beat: 23, lane: 0, subBeat: 0 };
+    const ghosts = curveBoxGhostNotes(
+      [spine, tail],
+      [{ kind: 'note', noteIndex: 1 }, { kind: 'slideRegion', noteIndex: 0, connIndex: 2 }],
+      CFG279, BEAT_DISPLAY,
+    );
+    expect(ghosts).toHaveLength(1);
+    const g = ghosts[0]!;
+    const params = effectiveSpanParams(g);
+    expect(params[0]).toEqual(sineInOut);                       // 未选中 A→B intact → 保形保参
+    expect(params[1]).toEqual({ kind: 'easing', ...CFG279 });   // 选中 B→C
+    expect(params[2]).toEqual({ kind: 'easing', ...CFG279 });   // 新连段 C→单键(23)
+    expect(g.connections[1]).toMatchObject({ beat: 20.5, lane: 1, hidden: true });
+  });
+
+  it('仅孤立 slideNode → 幽灵为空（回落 curveToolClickOps 顺序分支）', () => {
+    expect(curveBoxGhostNotes(
+      [multi()], [{ kind: 'slideNode', noteIndex: 0, connIndex: 2 }], CFG279, BEAT_DISPLAY,
+    )).toEqual([]);
   });
 });

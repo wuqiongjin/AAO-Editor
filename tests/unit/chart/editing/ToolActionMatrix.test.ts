@@ -913,6 +913,47 @@ describe('§3 execSlideOps（Ctrl+E）', () => {
   });
 });
 
+// ══════════════════ issue 279：slideRegion 触碰来源 / Ctrl+E 组合保参 ══════════════════
+describe('issue 279 · slideRegion 作为组合来源（E / Ctrl+E / 框选）', () => {
+  const region = (noteIndex: number, connIndex: number): SelectionItem =>
+    ({ kind: 'slideRegion', noteIndex, connIndex });
+
+  it('boxSelectOps slide 行：slideRegion + 单键 → 组合成条', () => {
+    const notes: ChartNote[] = [slide(1, 1, 2, 2), single(3, 3)];
+    const ops = boxSelectOps('slide', notes, [region(0, 0), { kind: 'note', noteIndex: 1 }]);
+    expect(ops[0].t).toBe('setNotes');
+    const made = (ops[0] as { notes: ChartNote[] }).notes.at(-1) as SlideNote;
+    expect(made.connections.map(c => [c.beat, c.lane])).toEqual([[1, 1], [2, 2], [3, 3]]);
+  });
+
+  it('execSlideOps：仅选单条滑条的 slideRegion → 来源=1，无事发生（不落两击档）', () => {
+    const notes: ChartNote[] = [slide(1, 1, 2, 2)];
+    expect(execSlideOps({
+      notes, selectedItems: [region(0, 0)],
+      cursor: sp(5, 5), slideBuffer: null, lastBpm: 120, chartEndBeat: 16,
+    })).toEqual([]);
+  });
+
+  it('execSlideOps：slideRegion + 单键 → 组合', () => {
+    const notes: ChartNote[] = [slide(1, 1, 2, 2), single(3, 3)];
+    const ops = execSlideOps({
+      notes, selectedItems: [region(0, 0), { kind: 'note', noteIndex: 1 }],
+      cursor: null, slideBuffer: null, lastBpm: 120, chartEndBeat: 16,
+    });
+    expect(ops[0].t).toBe('setNotes');
+    expect(ops[1]).toEqual({ t: 'setSelection', items: [] });
+  });
+
+  it('clickOps slide 行：命中选区内 → 与框选同源组合（slideRegion 是触碰来源）', () => {
+    const notes: ChartNote[] = [slide(1, 1, 2, 2), single(3, 3)];
+    const ops = clickOps(input({
+      tool: 'slide', notes, hit: region(0, 0), pos: sp(1, 1),
+      selectedItems: [region(0, 0), { kind: 'note', noteIndex: 1 }],
+    }));
+    expect(ops[0].t).toBe('setNotes');
+  });
+});
+
 describe('§3 execBpmOps（Ctrl+`）', () => {
   it('光标处放置（同拍覆盖）→ 就地编辑 + 清选区，与 BPM 工具单击同函数（§3 / 原则 6）', () => {
     const ops = execBpmOps({

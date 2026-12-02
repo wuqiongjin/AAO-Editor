@@ -1,14 +1,14 @@
 // 曲线工具深模块（issue 136 / ADR-0009 §3）：配置、草稿、两击/框选/执行键/点段重应用、带组合落子。
 // 烘焙仍在 SpanCurve（hidden 采样点是唯一真相）。矩阵只调度持工具态行。
-// 单击选区内走曲线框选行（组合 + 刷缓动）；框选/执行键选区≥2 同 `curveBoxOps`。
+// 单击选区内走曲线框选行（组合 / 子段精确应用）；框选与执行键有选区同 `curveBoxOps`（issue 279）。
 import type { ChartNote, ConnectionNote, SelectionItem, SlideNote, LongNote, SpanParam, TemplateExtraValue } from '../types';
 import { removeOverlappedNotes } from './NoteReplacementRules';
 import { noteEqual } from './NotesEqual';
 import { combineSelectionGhost, combineSelectionIntoSlide, compareAbsorbable, mergeChainWithSlides } from './SlideCombination';
 import { slideSpans, regionIdentity } from './SlideSegments';
 import {
-  applyParamToAllSpans, bakeSpanPoints, connTrueBeat,
-  countVisibleNodes, effectiveSpanParams, regenerateSpan,
+  applyParamToSelectedSpans, bakeSpanPoints, connTrueBeat,
+  countVisibleNodes, effectiveSpanParams, regenerateSpan, spanSignature,
 } from './SpanCurve';
 import { CURVE_PRECISIONS, EASING_FAMILIES, EASING_TYPES, type CurvePrecision, type EasingFamily, type EasingType } from './Easing';
 import {
@@ -235,12 +235,11 @@ export interface CurveDraft {
 const samePos = (a: SlidePoint, b: SlidePoint) =>
   a.beat === b.beat && (a.subBeat || 0) === (b.subBeat || 0);
 
-/** 段端点签名（真拍位 + lane）——合并产物中按签名找回被消耗滑条的段参数（序数会平移，签名不会） */
-const spanSig = (a: { beat: number; lane: number; subBeat?: number }, b: { beat: number; lane: number; subBeat?: number }, beatDisplay: number) =>
-  `${connTrueBeat(a, beatDisplay)},${a.lane}|${connTrueBeat(b, beatDisplay)},${b.lane}`;
-
 const sameGridPos = (a: { beat: number; lane: number; subBeat?: number }, b: { beat: number; lane: number; subBeat?: number }) =>
   a.beat === b.beat && a.lane === b.lane && (a.subBeat || 0) === (b.subBeat || 0);
+
+const isSlideLike = (n: ChartNote | undefined): n is SlideNote | LongNote =>
+  !!n && (n.type === 'Slide' || n.type === 'Long');
 
 /**
  * **带组合的滑条落子**（issue 09 三/四轮，两击直放与画笔落子共用）：复用普通滑条的
@@ -298,7 +297,7 @@ export function placeSpanWithCombination(
     const cs = (s as SlideNote | LongNote).connections;
     slideSpans(cs).forEach((sp, i) => {
       const p = bySpan[i];
-      if (p) sigParams.set(spanSig(cs[sp.start]!, cs[sp.end]!, beatDisplay), p);
+      if (p) sigParams.set(spanSignature(cs[sp.start]!, cs[sp.end]!, beatDisplay), p);
     });
   }
   const bySpan: Record<number, SpanParam> = {};
@@ -308,7 +307,7 @@ export function placeSpanWithCombination(
   for (const cn of finalConns) {
     if (cn.hidden) continue;
     if (last !== null) {
-      const carried = sigParams.get(spanSig(last, cn, beatDisplay));
+      const carried = sigParams.get(spanSignature(last, cn, beatDisplay));
       if (carried) bySpan[ordinal] = carried;
       if (sameGridPos(last, start) && sameGridPos(cn, end)) chainOrdinal = ordinal;
       ordinal++;
@@ -367,11 +366,128 @@ export function curveChainClickOps(
 }
 
 /**
- * §4 曲线工具框选/执行键选区档（issue 09 验收反馈 #7 拍板）：**组合 + 全部段应用**——
- * 先走滑条组合（`combineSelectionIntoSlide`，与滑条工具框选同源），再对**被框涉及的每条滑条**
- * （组合产物写在被消耗滑条的最小下标，必属其中）的**每个逻辑段**应用当前曲线配置
- * （含覆盖既有缓动段参数的代价——用户知情拍板）。组合不成立时退化为纯批量应用
- * （框内已有滑条仍被施加配置），二者都未发生 = 无事发生。
+ * issue 279：选区 → 每条滑条被选中的逻辑段序数集合（曲线按选区精确粒度的唯一解析处）。
+ * - `{kind:'note'}` 整条 → 该条全部逻辑段；
+ * - `{kind:'slideRegion'}` → `regionIdentity` 对应到的单个逻辑段；
+ * - **大弧闭包**：某逻辑段两端可见结点（`sp.start` / `sp.end`）均以 `slideNode` 入选 → 选中该段
+ *   （弧顶 `hidden` 鼓出选框外时选区里没有 `slideRegion`，仍按两端结点认定）；
+ * - 仅孤立 `slideNode`（未覆盖任何逻辑段两端）→ 不构成段，无事发生。
+ */
+function selectedSpanOrdinals(
+  notes: readonly ChartNote[],
+  items: readonly SelectionItem[],
+): Map<number, Set<number>> {
+  const whole = new Set<number>();
+  const regions = new Map<number, number[]>();
+  const nodeSel = new Map<number, Set<number>>();
+  for (const it of items) {
+    if (it.kind === 'note') {
+      if (isSlideLike(notes[it.noteIndex])) whole.add(it.noteIndex);
+      continue;
+    }
+    if (!isSlideLike(notes[it.noteIndex])) continue;
+    if (it.kind === 'slideRegion') {
+      const arr = regions.get(it.noteIndex);
+      if (arr) arr.push(it.connIndex);
+      else regions.set(it.noteIndex, [it.connIndex]);
+    } else {
+      const set = nodeSel.get(it.noteIndex);
+      if (set) set.add(it.connIndex);
+      else nodeSel.set(it.noteIndex, new Set([it.connIndex]));
+    }
+  }
+  const out = new Map<number, Set<number>>();
+  for (const idx of new Set([...whole, ...regions.keys(), ...nodeSel.keys()])) {
+    const n = notes[idx];
+    if (!isSlideLike(n)) continue;
+    const spans = slideSpans(n.connections);
+    const ordinals = new Set<number>();
+    if (whole.has(idx)) {
+      spans.forEach((_, ordinal) => ordinals.add(ordinal));
+    } else {
+      for (const ci of regions.get(idx) ?? []) {
+        const id = regionIdentity(n.connections, ci);
+        if (id) ordinals.add(id.ordinal);
+      }
+      const nodes = nodeSel.get(idx);
+      if (nodes) {
+        spans.forEach((sp, ordinal) => {
+          if (nodes.has(sp.start) && nodes.has(sp.end)) ordinals.add(ordinal);
+        });
+      }
+    }
+    if (ordinals.size > 0) out.set(idx, ordinals);
+  }
+  return out;
+}
+
+/** 选区明确选中的既有段端点签名（组合路径下映射进产物，作为「本次选区选中」的判据） */
+function selectedSpanSigs(
+  notes: readonly ChartNote[],
+  selected: ReadonlyMap<number, ReadonlySet<number>>,
+  beatDisplay: number,
+): Set<string> {
+  const sigs = new Set<string>();
+  for (const [idx, ordinals] of selected) {
+    const n = notes[idx];
+    if (!isSlideLike(n)) continue;
+    const spans = slideSpans(n.connections);
+    for (const ordinal of ordinals) {
+      const sp = spans[ordinal];
+      if (sp) sigs.add(spanSignature(n.connections[sp.start]!, n.connections[sp.end]!, beatDisplay));
+    }
+  }
+  return sigs;
+}
+
+/** 被消耗滑条**全部既有段**的端点签名（产物中签名不在其中 = 新连段） */
+function consumedSpanSigs(
+  notes: readonly ChartNote[],
+  consumed: Iterable<number>,
+  beatDisplay: number,
+): Set<string> {
+  const sigs = new Set<string>();
+  for (const idx of consumed) {
+    const n = notes[idx];
+    if (!isSlideLike(n)) continue;
+    for (const sp of slideSpans(n.connections)) {
+      sigs.add(spanSignature(n.connections[sp.start]!, n.connections[sp.end]!, beatDisplay));
+    }
+  }
+  return sigs;
+}
+
+/**
+ * 组合产物中需刷当前配置的段序数（`curveBoxOps` 与 `curveBoxGhostNotes` 共用）：
+ * 新连段（签名不在任何被消耗滑条既有段中）∪ 本次选区明确选中的既有段；
+ * 其余未选中且未被内部插入结点打断的既有段保持原形状与原参数。
+ */
+function combinedApplyOrdinals(
+  made: SlideNote | LongNote,
+  notes: readonly ChartNote[],
+  consumed: Iterable<number>,
+  selected: ReadonlyMap<number, ReadonlySet<number>>,
+  beatDisplay: number,
+): Set<number> {
+  const oldSigs = consumedSpanSigs(notes, consumed, beatDisplay);
+  const selSigs = selectedSpanSigs(notes, selected, beatDisplay);
+  const ordinals = new Set<number>();
+  slideSpans(made.connections).forEach((sp, ordinal) => {
+    const sig = spanSignature(made.connections[sp.start]!, made.connections[sp.end]!, beatDisplay);
+    if (!oldSigs.has(sig) || selSigs.has(sig)) ordinals.add(ordinal);
+  });
+  return ordinals;
+}
+
+/**
+ * §4 曲线工具框选/执行键选区档（issue 09 验收反馈 #7；issue 279 起**按选区精确粒度**）：
+ * 先走滑条组合（`combineSelectionIntoSlide`，与滑条工具框选同源），再应用当前曲线配置：
+ * - **不触发组合**（`!comb.shouldCombine`）：每条滑条只重烘焙选区覆盖到的逻辑段
+ *   （`{kind:'note'}` 全条、`slideRegion` 该段、两端可见结点均入选的大弧逻辑段按闭包选中；
+ *   仅孤立 `slideNode` 无事发生）；未选中段保持原 `connections` 与 `spanParams`。
+ * - **触发组合**（来源 `≥ 2`）：产物中仅对「新连段 + 本次选区明确选中的既有段」应用当前配置；
+ *   未选中且未被内部插入结点打断的既有段保留原形状与原 `spanParams`（由组合按签名回收）。
+ * 两者都未发生 = 无事发生（空 op）。
  */
 export function curveBoxOps(
   notes: ChartNote[],
@@ -382,37 +498,44 @@ export function curveBoxOps(
 ): MatrixOp[] {
   if (items.length === 0) return [];
   const param = spanParamFromCurveConfig(config);
-  const comb = combineSelectionIntoSlide(notes, items);
+  const comb = combineSelectionIntoSlide(notes, items, beatDisplay);
   const newNotes = comb.shouldCombine ? comb.newNotes : notes;
   let changed = comb.shouldCombine;
-  // 目标滑条按**对象引用**定位（issue 276 自检 3）：组合会摘除被消耗音符，newNotes 下标整体前移，
-  // 沿用旧下标会指到别的音符 → 打偏或漏刷（框选天然含结点不触发，手工点选 slideRegion 加选可触发）。
-  const targets = new Set<ChartNote>();
-  for (const it of items) {
-    const n = notes[it.noteIndex];
-    if (n && (n.type === 'Slide' || n.type === 'Long')) targets.add(n);
-  }
+  const selected = selectedSpanOrdinals(notes, items);
+  const replacements = new Map<ChartNote, ChartNote>();
   if (comb.shouldCombine && comb.slideIndex !== undefined) {
     const made = newNotes[comb.slideIndex];
-    if (made) targets.add(made);
+    if (isSlideLike(made)) {
+      const applyOrdinals = combinedApplyOrdinals(made, notes, comb.consumed, selected, beatDisplay);
+      const applied = applyParamToSelectedSpans(made, applyOrdinals, param, beatDisplay);
+      if (!noteEqual(made, applied)) {
+        replacements.set(made, applied);
+        changed = true;
+      }
+    }
+  } else {
+    for (const [idx, ordinals] of selected) {
+      const n = notes[idx];
+      if (!isSlideLike(n)) continue;
+      const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
+      // 语义比对而非引用比对：等价重应用 = 无实际变更，不写快照（issue 275 同口径）
+      if (!noteEqual(n, applied)) {
+        replacements.set(n, applied);
+        changed = true;
+      }
+    }
   }
-  const next = newNotes.map((n) => {
-    if (!targets.has(n) || (n.type !== 'Slide' && n.type !== 'Long')) return n;
-    const applied = applyParamToAllSpans(n, param, beatDisplay);
-    // 语义比对而非引用比对（regenerateSpan 恒产新对象）：等价重应用 = 无实际变更，
-    // 不写快照（与 issue 275 点段重应用保 pristine 同口径）
-    if (noteEqual(n, applied)) return n;
-    changed = true;
-    return applied;
-  });
   if (!changed) return [];
+  // 目标滑条按**对象引用**定位（issue 276 自检 3）：组合会摘除被消耗音符，newNotes 下标整体前移，
+  // 沿用旧下标会指到别的音符 → 打偏或漏刷（框选天然含结点不触发，手工点选 slideRegion 加选可触发）。
+  const next = newNotes.map((n) => replacements.get(n) ?? n);
   return [{ t: 'setNotes', notes: next }, clearSel];
 }
 
 /**
- * issue 276：`curve` 的选区/框选批量结果幽灵（与 `curveBoxOps` **同一口径**，但不复制全谱）——
- * 组合产物 + 被选中既有滑条逐段应用当前配置，只返回**实际变更**的滑条。
- * 空数组 = 无实际变更（来源 < 2 且无滑条命中 / 配置与既有段等价），调用方按
+ * issue 276 / issue 279：`curve` 的选区/框选批量结果幽灵（与 `curveBoxOps` **同一口径**，
+ * 但不复制全谱）——组合产物 + 选区覆盖的逻辑段应用当前配置，只返回**实际变更**的滑条。
+ * 空数组 = 无实际变更（来源 < 2 且无滑条命中 / 选区无逻辑段 / 配置与既有段等价），调用方按
  * `curveToolClickOps` 顺序回落到单段重烘焙或光标端点预览。
  */
 export function curveBoxGhostNotes(
@@ -422,24 +545,27 @@ export function curveBoxGhostNotes(
   beatDisplay: number,
 ): (SlideNote | LongNote)[] {
   if (items.length === 0) return [];
-  const combined = combineSelectionGhost(notes, items);
+  const combined = combineSelectionGhost(notes, items, beatDisplay);
   const param = config ? spanParamFromCurveConfig(config) : null;
   const consumed = combined?.consumed;
+  const selected = selectedSpanOrdinals(notes, items);
   const out: (SlideNote | LongNote)[] = [];
-  const seen = new Set<number>();
-  for (const it of items) {
-    if (seen.has(it.noteIndex)) continue;
-    seen.add(it.noteIndex);
-    // 缺少配置 = `combineOps` 档（纯组合）；被组合吸收的既有滑条不再单独预览
-    if (!param || consumed?.has(it.noteIndex)) continue;
-    const n = notes[it.noteIndex];
-    if (!n || (n.type !== 'Slide' && n.type !== 'Long')) continue;
-    const applied = applyParamToAllSpans(n, param, beatDisplay);
-    if (!noteEqual(n, applied)) out.push(applied);
-  }
   if (combined) {
-    const made = param ? applyParamToAllSpans(combined.slide, param, beatDisplay) : combined.slide;
-    out.push(made);
+    if (!param) {
+      // 缺少配置 = `combineOps` 档（纯组合）；被组合吸收的既有滑条不再单独预览
+      out.push(combined.slide);
+    } else {
+      const applyOrdinals = combinedApplyOrdinals(combined.slide, notes, combined.consumed, selected, beatDisplay);
+      out.push(applyParamToSelectedSpans(combined.slide, applyOrdinals, param, beatDisplay) as SlideNote);
+    }
+  }
+  if (!param) return out;
+  for (const [idx, ordinals] of selected) {
+    if (consumed?.has(idx)) continue;
+    const n = notes[idx];
+    if (!isSlideLike(n)) continue;
+    const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
+    if (!noteEqual(n, applied)) out.push(applied);
   }
   return out;
 }
@@ -469,7 +595,7 @@ export function curveToolClickOps(
     const actionItems = expandWholeSlideItems(notes, selectedItems);
     const ops = input.curveConfig
       ? curveBoxOps(notes, actionItems, input.curveConfig, beatDisplay)
-      : combineOps(notes, actionItems);
+      : combineOps(notes, actionItems, beatDisplay);
     if (ops.length > 0) {
       // issue 276：批量动作已消费这一击 → 挂起的首击锚点一并清理
       // （同 `combineOps` 的 setSlideBuffer 口径，避免留下悬空草稿）
@@ -500,8 +626,10 @@ export function curveToolClickOps(
 }
 
 /**
- * §3 执行-曲线（Shift+W，验收反馈 #9）：执行键语义按光标分发（对齐 Ctrl+E 双语义先例）——
- * 选区 ≥2 → 组合 + 全部段应用（与框选同源 `curveBoxOps`）；否则光标不在画布/越末端 → 无事发生
+ * §3 执行-曲线（Shift+W，验收反馈 #9；issue 279 选区门槛对齐 Ctrl+E）：
+ * **有选区（`selectedItems.length > 0`）** → 优先按 `curveBoxOps` 精确粒度作用于当前选区
+ * （单选 1 个 `slideRegion` 或 `Ctrl+左键` 1 整条滑条均直接生效；无可作用对象 / 配置等价 →
+ * 静默返回 `[]`，**不回落**到光标处挂锚点）；**无选区** → 光标不在画布/越末端 → 无事发生
  * （issue 275 例外：无草稿锚点且命中合法 `slideRegion` 时，轨外大弧段 `cursor === null` 也按点段重应用）；
  * 否则与曲线工具**单击**完全同源（`clickOps` curve 行）。
  */
@@ -513,7 +641,8 @@ export function execCurveOps(input: ExecInput & {
   clipboard: ChartNote[];
 }): MatrixOp[] {
   const { notes, selectedItems, cursor, chartEndBeat, beatDisplay, curveDraft, curveConfig, hit } = input;
-  if (selectedItems.length >= 2 && curveConfig) {
+  if (selectedItems.length > 0) {
+    if (!curveConfig) return [];
     const ops = curveBoxOps(notes, selectedItems, curveConfig, beatDisplay);
     // issue 278：批量实际生效时清掉挂起草稿；无变更则保留，可继续连点。
     return ops.length > 0 && curveDraft ? [...ops, { t: 'setCurveBuffer', draft: null }] : ops;

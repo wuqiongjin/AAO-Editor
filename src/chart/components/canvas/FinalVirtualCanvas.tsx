@@ -135,8 +135,8 @@ export interface FinalVirtualCanvasHandle {
   execBpm?: () => void;
   /** Ctrl+E（§3）：有选区 → §4 组合成滑条；无选区 → 光标处放临时端点（与鼠标两击共用 slideBuffer） */
   execSlide?: () => void;
-  /** Shift+W（验收反馈 #9）：执行-曲线——选区≥2 = 组合+全部段应用；否则与曲线工具单击同源
-   *  （hover 在段上=重应用当前配置 / 空白=挂锚点续段，与单击共用 curveDraft） */
+  /** Shift+W（验收反馈 #9 / issue 279）：执行-曲线——有选区 = 按选区精确粒度应用（≥2 来源先组合）；
+   *  无选区与曲线工具单击同源（hover 在段上=重应用当前配置 / 空白=挂锚点续段，共用 curveDraft） */
   execCurve?: () => void;
   /** issue 59 §2：Ctrl+B —— 打开**光标处**音符的代码（不切工具的快捷版）；光标不在音符上 = 无事发生 */
   execNoteCode?: () => void;
@@ -964,6 +964,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             applyOps(execSlideOps({
                 notes, selectedItems, cursor: cursorChartPos(),
                 slideBuffer: bufferPoint, curveDraft, lastBpm: lastBpmRef.current, chartEndBeat,
+                beatDisplay,
             }));
         },
         // 验收反馈 #9（Shift+W）：执行-曲线，语义分发在 execCurveOps（CurveTool，可单测）。

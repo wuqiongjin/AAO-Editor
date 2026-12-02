@@ -600,8 +600,8 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
       case 'execBpm': virtualCanvasRef.current?.execBpm?.(); break;
       case 'switchSlide': setArmedTool('slide'); break;
       case 'execSlide': virtualCanvasRef.current?.execSlide?.(); break;
-      // issue 09 验收反馈 #9（Shift+W）：执行键按光标分发——选区≥2 = 组合+全部段应用；
-      // hover 在段上 = 重应用当前配置；空白 = 挂锚点/续段（与曲线工具单击共用草稿）
+      // issue 09 验收反馈 #9（Shift+W / issue 279）：执行键按选区优先——有选区 = 按选区精确粒度应用
+      // （≥2 来源先组合）；无选区按光标分发：段=重应用当前配置 / 空白=挂锚点/续段（与曲线工具单击共用草稿）
       case 'switchCurve': setArmedTool('curve'); break;
       case 'execCurve': virtualCanvasRef.current?.execCurve?.(); break;
       case 'switchMouse': setArmedTool(null); break;

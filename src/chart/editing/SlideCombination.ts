@@ -5,9 +5,11 @@
 // 形态归一表（connectionFromAbsorbedNote）与排序规则由单测逐行锁表（tests/unit/chart/editing/SlideCombination.test.ts），
 // 未来变动走 ADR-0008 流程后改本表。
 import type {
-  ChartNote, SelectionItem, SlideNote, ConnectionNote,
+  ChartNote, SelectionItem, SlideNote, ConnectionNote, SlideSpanParams, SpanParam,
   SingleNote, LDirectionalNote, RDirectionalNote,
 } from '../types';
+import { countVisibleNodes, effectiveSpanParams, spanSignature } from './SpanCurve';
+import { slideSpans } from './SlideSegments';
 
 /** 可被吸入组合的音符（"键型"音符）：单键（含 flick/skill 标记）与方向键 */
 export type AbsorbableNote = SingleNote | LDirectionalNote | RDirectionalNote;
@@ -99,6 +101,8 @@ export interface SlideCombineResult {
   newNotes: ChartNote[];
   /** 组合滑条在 newNotes 中的下标（push 在数组末尾；仅 shouldCombine 时有效） */
   slideIndex?: number;
+  /** 被消耗的原 `notes` 下标（键音符 + 被触碰滑条 + 级联接合的既有滑条）——curve 组合保参用 */
+  consumed: ReadonlySet<number>;
   message?: string;
 }
 
@@ -106,10 +110,12 @@ export interface SlideCombineResult {
 interface SlideCombineCore {
   /** 最终链接点（含与既有滑条的级联接合）；null = 组合不成立 */
   connections: ConnectionNote[] | null;
-  /** 被消耗的原 `notes` 下标（键音符 + 被触碰滑条 + 级联接合的既有滑条） */
-  consumed: Set<number>;
   /** 组合链的结点数（接合前，用于既有提示文案） */
   nodeCount: number;
+  /** 被消耗的原 `notes` 下标（键音符 + 被触碰滑条 + 级联接合的既有滑条） */
+  consumed: Set<number>;
+  /** 按段端点签名回收的未被打断既有段参数（issue 279；无 → 全部自由/直线段） */
+  spanParams?: SlideSpanParams;
 }
 
 const sameConn = (
@@ -118,57 +124,78 @@ const sameConn = (
 ) => a.beat === b.beat && a.lane === b.lane && (a.subBeat || 0) === (b.subBeat || 0);
 
 /**
- * 把选区组合成一条滑条（ADR-0008 §4，2026-09-08 五轮修订 = **触碰即整条入链**）。
- * 吸入来源 = ①kind:'note' 键型音符（本体消耗）；②滑条——**任一结点入框（slideNode）或整条选中
- * 即整条入链、本体消耗**（不再区分完整/部分覆盖，也不再拆条：组合 = 往滑条里并东西，不是切东西）。
+ * 把选区组合成一条滑条（ADR-0008 §4，2026-09-08 五轮修订 = **触碰即整条入链**；
+ * issue 279 起 `slideRegion` 同样是触碰来源）。
+ * 吸入来源 = ①kind:'note' 键型音符（本体消耗）；②滑条——**任一结点入框（slideNode）、
+ * 逻辑段入选（slideRegion）或整条选中即整条入链、本体消耗**（不再区分完整/部分覆盖，
+ * 也不再拆条：组合 = 往滑条里并东西，不是切东西）。
  * 排序 = **K 路保序归并**：每个被触碰滑条的结点序列是一整块（块内保原顺序，不重排宿主形状），
  * 键音符各为单例块，块间按 §4 排序规则（beat→subBeat→lane）取最小头 —— 于是"框 A + 中间的新音符"
  * → `A→新音符→B`（宿主残段不再被拆成孤立音符）。
- * slideRegion、BPM/System 不参与不消耗。来源对象（键音符 + 被触碰滑条）<2 → 无事发生。
+ * BPM/System 不参与不消耗。来源对象（键音符 + 被触碰滑条）<2 → 无事发生。
  * 同位结点重合 → 合并单结点（hidden:false 可见接合点）；与未被触碰的既有滑条仍走 §3 接合。
- * 结果 type：任一被吸入/消耗/接合滑条为 Long → Long。
+ * 结果 type：任一被吸入/消耗/接合滑条为 Long → Long（现实现固定 Slide，见 mergeChainWithSlides）。
+ * 既有段的 `spanParams` 按**段端点签名**回收（issue 279）：未被打断的既有段保留原配方，
+ * 被插入结点切开的旧段因签名消失自然拆为新段（无参数）。
  * 无就地变异：未受影响音符复用原引用（ADR-0001 §4 结构共享约束）。
+ * @param beatDisplay 子拍细分（段端点签名折算真拍位用；缺省 4，兼容旧调用签名）
  */
 export function combineSelectionIntoSlide(
   notes: ChartNote[],
   items: SelectionItem[],
+  beatDisplay = 4,
 ): SlideCombineResult {
-  const core = computeSlideCombine(notes, items);
+  const core = computeSlideCombine(notes, items, beatDisplay);
   if (!core.connections) {
-    return { shouldCombine: false, newNotes: notes, message: '组合来源不足 2 个' };
+    return { shouldCombine: false, newNotes: notes, consumed: new Set(), message: '组合来源不足 2 个' };
   }
   const newNotes: ChartNote[] = [];
   for (let i = 0; i < notes.length; i++) {
     if (!core.consumed.has(i)) newNotes.push(notes[i]!);
   }
-  newNotes.push({ type: 'Slide', connections: core.connections } as SlideNote);
+  newNotes.push({
+    type: 'Slide',
+    connections: core.connections,
+    ...(core.spanParams ? { spanParams: core.spanParams } : {}),
+  } as SlideNote);
   return {
     shouldCombine: true,
     newNotes,
     slideIndex: newNotes.length - 1,
+    consumed: core.consumed,
     message: `框选组合 ${core.nodeCount} 个来源成滑条`,
   };
 }
 
 /**
- * issue 276：组合的**幽灵预览**（与 `combineSelectionIntoSlide` 同一核心）。
+ * issue 276：组合的**幽灵预览**（与 `combineSelectionIntoSlide` 同一核心；
+ * issue 279 起同样携带按签名回收的既有段参数）。
  * 只产出组合后的滑条本身 + 被消耗的下标，不重建 `newNotes`（渲染热路径避免全谱数组复制）；
  * `consumed` 让 curve 幽灵跳过已被组合吸收的旧滑条，防止同一目标既画旧形态又画新形态。
  */
 export function combineSelectionGhost(
   notes: readonly ChartNote[],
   items: readonly SelectionItem[],
+  beatDisplay = 4,
 ): { slide: SlideNote; consumed: ReadonlySet<number> } | null {
-  const core = computeSlideCombine(notes, items);
+  const core = computeSlideCombine(notes, items, beatDisplay);
   return core.connections
-    ? { slide: { type: 'Slide', connections: core.connections } as SlideNote, consumed: core.consumed }
+    ? {
+        slide: {
+          type: 'Slide',
+          connections: core.connections,
+          ...(core.spanParams ? { spanParams: core.spanParams } : {}),
+        } as SlideNote,
+        consumed: core.consumed,
+      }
     : null;
 }
 
-/** 组合链核心：来源收集 → K 路保序归并 → 去重 → 与既有滑条级联接合 */
+/** 组合链核心：来源收集 → K 路保序归并 → 去重 → 与既有滑条级联接合 → 回收既有段参数 */
 function computeSlideCombine(
   notes: readonly ChartNote[],
   items: readonly SelectionItem[],
+  beatDisplay: number,
 ): SlideCombineCore {
   const keyIdxs = new Set<number>();
   const slideIdxs = new Set<number>();
@@ -176,10 +203,10 @@ function computeSlideCombine(
     if (it.kind === 'note') {
       if (isAbsorbable(notes[it.noteIndex])) keyIdxs.add(it.noteIndex);
       else if (isSlideLike(notes[it.noteIndex])) slideIdxs.add(it.noteIndex);
-    } else if (it.kind === 'slideNode' && isSlideLike(notes[it.noteIndex])) {
-      slideIdxs.add(it.noteIndex); // 触碰即整条入链（五轮修订）
+    } else if ((it.kind === 'slideNode' || it.kind === 'slideRegion') && isSlideLike(notes[it.noteIndex])) {
+      // 触碰即整条入链（issue 279：连接带 slideRegion 与结点等价）
+      slideIdxs.add(it.noteIndex);
     }
-    // slideRegion：不参与不消耗
   }
   // 来源计数（§4）：键音符 + 被触碰滑条 ≥2
   if (keyIdxs.size + slideIdxs.size < 2) return { connections: null, consumed: new Set(), nodeCount: 0 };
@@ -228,11 +255,45 @@ function computeSlideCombine(
   // 且 `merged.consumed` 天然是原下标，后续过滤一处即可。
   const consumedSources = [...keyIdxs, ...slideIdxs];
   const merged = mergeChainWithSlides(notes, conns, consumedSources);
+  const consumed = new Set([...consumedSources, ...merged.consumed]);
   return {
     connections: merged.connections,
-    consumed: new Set([...consumedSources, ...merged.consumed]),
+    consumed,
     nodeCount: conns.length,
+    spanParams: carryIntactSpanParams(notes, merged.connections, consumed, beatDisplay),
   };
+}
+
+/**
+ * issue 279 组合保参：被消耗滑条的既有段参数按**段端点签名**回收到组合产物上。
+ * 只有端点签名在产物中**原封不动**出现的段才携带参数——段内被插入结点打断的旧段
+ * 签名消失，自然拆为新段（无参数，符合 ADR-0009 §1「被修改/切开的新段参数清除」）。
+ * 性能：只扫描被消耗滑条的连接点；既有滑条全部无参数时仅一次轻量扫描后返回（零烘焙、零全谱复制）。
+ */
+function carryIntactSpanParams(
+  notes: readonly ChartNote[],
+  connections: ConnectionNote[],
+  consumed: ReadonlySet<number>,
+  beatDisplay: number,
+): SlideSpanParams | undefined {
+  const sigParams = new Map<string, SpanParam>();
+  for (const idx of consumed) {
+    const s = notes[idx];
+    if (!s || (s.type !== 'Slide' && s.type !== 'Long')) continue;
+    const bySpan = effectiveSpanParams(s);
+    slideSpans(s.connections).forEach((sp, ordinal) => {
+      const p = bySpan[ordinal];
+      if (p) sigParams.set(spanSignature(s.connections[sp.start]!, s.connections[sp.end]!, beatDisplay), p);
+    });
+  }
+  if (sigParams.size === 0) return undefined;
+  const bySpan: Record<number, SpanParam> = {};
+  slideSpans(connections).forEach((sp, ordinal) => {
+    const p = sigParams.get(spanSignature(connections[sp.start]!, connections[sp.end]!, beatDisplay));
+    if (p) bySpan[ordinal] = p;
+  });
+  if (Object.keys(bySpan).length === 0) return undefined;
+  return { visibleCount: countVisibleNodes(connections), bySpan };
 }
 
 /**

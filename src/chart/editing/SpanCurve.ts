@@ -80,6 +80,18 @@ export function countVisibleNodes(conns: ConnectionNote[]): number {
 }
 
 /**
+ * 段端点签名（真拍位 + lane，issue 279）：跨对象序数变化（组合吞并 / 并入结点）后
+ * 仍能定位"同一既有段"的唯一键。与 `connTrueBeat` 同口径，subBeat 折叠进真拍位。
+ */
+export function spanSignature(
+  a: { beat: number; lane: number; subBeat?: number },
+  b: { beat: number; lane: number; subBeat?: number },
+  beatDisplay: number,
+): string {
+  return `${connTrueBeat(a, beatDisplay)},${a.lane}|${connTrueBeat(b, beatDisplay)},${b.lane}`;
+}
+
+/**
  * 参数自失效护栏（ADR-0009 §1）：可见结点数与创建时不符 → 全部参数视为不存在。
  * 一切"读参数"的路径（重投影/就地编辑/导出判断）都必须经过本函数，不得直读 `slide.spanParams`。
  */
@@ -189,19 +201,46 @@ export function buildPenSlide(
 }
 
 /**
- * 对滑条**每个逻辑段**应用同一参数（issue 09 验收反馈 #7：曲线工具框选 = 组合 + 全部段应用）。
- * 逐段 `regenerateSpan`（段内 hidden 重烘焙、参数覆盖写入）；无段的滑条原样返回。
+ * 对滑条**选中的逻辑段**应用同一参数（issue 279：曲线工具按选区精确粒度重烘焙）。
+ * 未选中的段**原样保留**（含段内既有 hidden 与 `spanParams`）；
+ * 选中段的 hidden 重新烘焙、参数覆盖写入。一次扫描完成，禁止在循环内重复调用 `regenerateSpan`。
+ */
+export function applyParamToSelectedSpans(
+  slide: SlideNote | LongNote,
+  ordinals: ReadonlySet<number>,
+  param: SpanParam,
+  beatDisplay: number,
+): SlideNote | LongNote {
+  if (ordinals.size === 0) return slide;
+  return applyParamToSpans(slide, (ordinal) => ordinals.has(ordinal), param, beatDisplay);
+}
+
+/**
+ * 对滑条**每个逻辑段**应用同一参数（issue 09 验收反馈 #7：曲线工具整条目标 = 全部段应用）。
+ * 逐段选中的统一入口；无段的滑条原样返回。
  */
 export function applyParamToAllSpans(
   slide: SlideNote | LongNote,
   param: SpanParam,
   beatDisplay: number,
 ): SlideNote | LongNote {
-  // 单趟重建（issue 276 性能自检）：逐段调 `regenerateSpan` 会在每段复制整条
-  // connections，选区组合出的大滑条（段数 × 点数）呈超线性；这里一次扫描完成：
-  // 保留可见结点与段外 hidden，段内 hidden 换成按 param 重烘焙的点。
-  // 语义与逐段重烘焙一致：可见序列不变、段序数不变、bySpan 逐段覆盖为 param、
-  // 护栏 visibleCount 取重建后的可见数。
+  return applyParamToSpans(slide, () => true, param, beatDisplay);
+}
+
+/**
+ * 段应用的单趟核心（issue 276 性能自检 / issue 279 共用）：
+ * 逐段调 `regenerateSpan` 会在每段复制整条 connections，选区组合出的大滑条（段数 × 点数）
+ * 呈超线性；这里一次扫描完成：
+ * - 选中段：段内 hidden 换成按 param 重烘焙的点，`bySpan[ordinal] = param`；
+ * - 未选中段：段内既有 hidden 原样搬运，`bySpan` 保留原有有效参数；
+ * - 保留可见结点与段外 hidden，护栏 `visibleCount` 取重建后的可见数。
+ */
+function applyParamToSpans(
+  slide: SlideNote | LongNote,
+  shouldApply: (ordinal: number) => boolean,
+  param: SpanParam,
+  beatDisplay: number,
+): SlideNote | LongNote {
   const conns = slide.connections;
   const spans = slideSpans(conns);
   if (spans.length === 0) return slide;
@@ -211,12 +250,16 @@ export function applyParamToAllSpans(
   for (let ordinal = 0; ordinal < spans.length; ordinal++) {
     const sp = spans[ordinal]!;
     for (let i = cursor; i <= sp.start; i++) out.push(conns[i]!);
-    const from = conns[sp.start]!;
-    const to = conns[sp.end]!;
-    const fromBeat = connTrueBeat(from, beatDisplay);
-    const toBeat = connTrueBeat(to, beatDisplay);
-    if (toBeat > fromBeat) out.push(...bakeSpanPoints(from, to, fromBeat, toBeat, param));
-    bySpan[ordinal] = param;
+    if (shouldApply(ordinal)) {
+      const from = conns[sp.start]!;
+      const to = conns[sp.end]!;
+      const fromBeat = connTrueBeat(from, beatDisplay);
+      const toBeat = connTrueBeat(to, beatDisplay);
+      if (toBeat > fromBeat) out.push(...bakeSpanPoints(from, to, fromBeat, toBeat, param));
+      bySpan[ordinal] = param;
+    } else {
+      for (let i = sp.start + 1; i < sp.end; i++) out.push(conns[i]!);
+    }
     cursor = sp.end;
   }
   for (let i = cursor; i < conns.length; i++) out.push(conns[i]!);
