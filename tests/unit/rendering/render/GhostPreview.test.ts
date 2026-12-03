@@ -10,7 +10,7 @@ import type { ChartNote, SelectionItem } from '@/src/chart/types';
 import type { CurveConfig, CurveDraft } from '@/src/chart/editing/CurveTool';
 import { curveBoxGhostNotes, spanParamFromCurveConfig } from '@/src/chart/editing/CurveTool';
 import { effectiveSpanParams, regenerateSpan } from '@/src/chart/editing/SpanCurve';
-import { makeNoopCtx } from '@/tests/support/canvas';
+import { makeNoopCtx, makeRecordingCtx, propValues } from '@/tests/support/canvas';
 
 const bpm120 = [{ beat: 0, bpm: 120 }];
 const SURFACE = { w: 750, h: 900 };
@@ -52,6 +52,11 @@ interface SceneOpts {
   dragging?: boolean;
   /** 粘贴工具的剪贴板载荷 */
   clipboard?: ChartNote[];
+  /** issue 283：长压线不透明度（幽灵带体 α = 幽灵透明度 × slideOpacity） */
+  slideOpacity?: number;
+  /** issue 283：画笔轨迹预览（curve 态 penActive 时） */
+  penPreview?: { connections: { beat: number; lane: number; subBeat?: number; hidden?: boolean }[] } | null;
+  penActive?: boolean;
 }
 
 /** 搭一个最小渲染上下文并捕获 spriteIcon 的 render / renderDecorator 调用 */
@@ -89,6 +94,8 @@ function scene(opts: SceneOpts) {
     curveClickHeld: opts.curveClickHeld ?? false,
     penPending: opts.penPending ?? false,
     penPendingPos: opts.penPendingPos ?? null,
+    penActive: opts.penActive ?? false,
+    penPreview: opts.penPreview ?? null,
     spriteIcon: {
       render: (_ctx: unknown, cfg: unknown) => cap.renders.push(cfg),
       renderDecorator: (_ctx: unknown, _anchor: unknown, dec: unknown, scale?: number) => {
@@ -97,7 +104,7 @@ function scene(opts: SceneOpts) {
       },
     },
     noteIcons: ICONS,
-    display: { noteSize: opts.noteSize ?? 1, slideOpacity: 1, simultaneousClickLines: false, colorAssist: false },
+    display: { noteSize: opts.noteSize ?? 1, slideOpacity: opts.slideOpacity ?? 1, simultaneousClickLines: false, colorAssist: false },
   } as unknown as RenderCtx;
   return { c, rc, cap };
 }
@@ -282,7 +289,7 @@ describe('幽灵尺寸随节奏图示大小（issue 252）', () => {
   });
 });
 
-describe('曲线工具态悬停既有滑条段（issue 275）', () => {
+describe('曲线工具态悬停既有滑条段（issue 275 / 283）', () => {
   const CFG: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
   const bpmNote: ChartNote = { type: 'BPM', beat: 0, bpm: 120 };
   const segment: ChartNote = {
@@ -300,22 +307,18 @@ describe('曲线工具态悬停既有滑条段（issue 275）', () => {
     expect(render).toMatchObject({ src: ICONS.slideEndpointFor(lane).src, canvasX: p.x, canvasY: p.y });
   };
 
-  it('无锚点悬停选区外 slideRegion → 画该段按当前配置烘焙的曲线幽灵，不画光标处孤立端点', () => {
+  // issue 283（取代 issue 275 的重烘焙幽灵）：无锚点悬停既有 slideRegion 不再叠画任何幽灵
+  //（整段重烘焙 + 光标孤立端点都取消），反馈改由 `collectSelectionOutlines` 的浅黄段描边承担。
+  it('无锚点悬停选区外 slideRegion → 不画重烘焙幽灵，也不画光标孤立端点', () => {
     const s = scene({
       tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpmNote, segment],
       hoverItem: regionHit, curveConfig: CFG,
     });
     renderToolPreview(stubCtx, s.c, s.rc);
-    // SP 带在 node 环境不落 sprite（renderBandStrip 无 DOM 跳过）→ 只剩该段两端结点。
-    // 「没有普通带 sprite」同时锁住预览用的是**按当前配置重新烘焙**的含 hidden 点集：
-    // 若误画原段（2 个可见结点、无 hidden）会多出一枚 slideBand sprite。
-    expect(s.cap.renders).toHaveLength(2);
-    expect(s.cap.renders.some((r) => srcOf(r) === ICONS.slideBand.src)).toBe(false);
-    expectNode(s.cap.renders[0], s, 0, 48);
-    expectNode(s.cap.renders[1], s, 6, 52);
+    expect(s.cap.renders).toHaveLength(0);
   });
 
-  it('多逻辑段滑条：只预览命中的那一段（起终可见结点 = regionIdentity 的逻辑段）', () => {
+  it('多逻辑段滑条：悬停任一段同样零幽灵（不再按 regionIdentity 烘焙命中段）', () => {
     const multi: ChartNote = {
       type: 'Slide',
       connections: [
@@ -329,19 +332,16 @@ describe('曲线工具态悬停既有滑条段（issue 275）', () => {
       hoverItem: { kind: 'slideRegion', noteIndex: 1, connIndex: 1 }, curveConfig: CFG,
     });
     renderToolPreview(stubCtx, s.c, s.rc);
-    expect(s.cap.renders).toHaveLength(2);
-    expectNode(s.cap.renders[0], s, 2, 50);
-    expectNode(s.cap.renders[1], s, 6, 54);
+    expect(s.cap.renders).toHaveLength(0);
   });
 
-  it('hoverPos 在轨外（lane 超出 0..6 的大弧带体）→ 同样按段幽灵预览', () => {
+  it('hoverPos 在轨外（lane 超出 0..6 的大弧带体）→ 同样零幽灵', () => {
     const s = scene({
       tool: 'curve', hover: { lane: 12, beat: 50 }, notes: [bpmNote, segment],
       hoverItem: regionHit, curveConfig: CFG,
     });
     renderToolPreview(stubCtx, s.c, s.rc);
-    expect(s.cap.renders).toHaveLength(2);
-    expectNode(s.cap.renders[0], s, 0, 48);
+    expect(s.cap.renders).toHaveLength(0);
   });
 
   it('已挂首击锚点时悬停 slideRegion → 仍画锚点→光标的待落子曲线幽灵', () => {
@@ -356,6 +356,23 @@ describe('曲线工具态悬停既有滑条段（issue 275）', () => {
     expectNode(s.cap.renders[0], s, 4, 52);
     expectNode(s.cap.renders[1], s, 2, 48);
     expectNode(s.cap.renders[2], s, 4, 52);
+  });
+
+  it('悬停 slideNode / 空白 → 仍画光标端点幽灵（不属于段悬停豁免）', () => {
+    const nodeHit = scene({
+      tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpmNote, segment],
+      hoverItem: { kind: 'slideNode', noteIndex: 1, connIndex: 1 }, curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, nodeHit.c, nodeHit.rc);
+    expect(nodeHit.cap.renders).toHaveLength(1);
+    expectNode(nodeHit.cap.renders[0], nodeHit, 3, 50);
+
+    const blank = scene({
+      tool: 'curve', hover: { lane: 3, beat: 50 }, notes: [bpmNote, segment], curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, blank.c, blank.rc);
+    expect(blank.cap.renders).toHaveLength(1);
+    expectNode(blank.cap.renders[0], blank, 3, 50);
   });
 });
 
@@ -450,7 +467,7 @@ describe('issue 282 v3 · 画笔按下未起笔（pending）锁定按下点', ()
     expect(s.cap.renders).toHaveLength(1);
   });
 
-  it('pending 期间 hover 命中的既有段重烘焙幽灵让位（只画锁定的按下点端点）', () => {
+  it('pending 期间 hover 命中的既有段（issue 283 后已无段幽灵）→ 只画锁定的按下点端点', () => {
     const bpm: ChartNote = { type: 'BPM', beat: 0, bpm: 120 };
     const segment: ChartNote = {
       type: 'Slide',
@@ -463,7 +480,7 @@ describe('issue 282 v3 · 画笔按下未起笔（pending）锁定按下点', ()
       penPending: true, penPendingPos: { lane: 5, preciseBeat: 40 },
     });
     renderToolPreview(stubCtx, s.c, s.rc);
-    // 无 pending 时该场景会画 2 枚段结点；pending 期间段幽灵让位，只剩按下点端点
+    // issue 283 后无 pending 时该场景也是 0 幽灵（段悬停只留描边）；pending 期间只剩按下点端点
     expect(s.cap.renders).toHaveLength(1);
     const p = s.c.virtualToCanvas(s.c.getNoteVirtualX(5), s.c.getNoteVirtualY(40, 0));
     expect(s.cap.renders[0]).toMatchObject({
@@ -580,7 +597,7 @@ describe('issue 276 · slide / curve 命中选区与框选拖拽的批量预览'
     expectNodeAt(s.cap.renders[1], s, 6, 24);
   });
 
-  it('curve 选集与当前配置已等价（无实际变更）→ 回落单段重烘焙幽灵', () => {
+  it('curve 选集与当前配置已等价（无实际变更）→ no-op 回落也不画幽灵（issue 283）', () => {
     const base = {
       type: 'Slide' as const,
       connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 6, subBeat: 0 }],
@@ -592,7 +609,22 @@ describe('issue 276 · slide / curve 命中选区与框选拖拽的批量预览'
       selectedItems: [{ kind: 'slideRegion', noteIndex: 0, connIndex: 0 }], curveConfig: CFG,
     });
     renderToolPreview(stubCtx, s.c, s.rc);
-    // 批量档 no-op → 按 curveToolClickOps 顺序落回「命中段重烘焙」，仍是该段两端点
+    // 批量档 no-op 回落（'fallback'）后命中既有段：与点击只清选区、不挂锚点同口径 → 零幽灵
+    expect(s.cap.renders).toHaveLength(0);
+  });
+
+  it('curve 选中单段且配置不等价 → 仍画该段批量重烘焙幽灵（issue 283 只取消无变更档）', () => {
+    const base = {
+      type: 'Slide' as const,
+      connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 6, subBeat: 0 }],
+    };
+    const seeded = regenerateSpan(base, 0, spanParamFromCurveConfig({ family: 'sine', type: 'inOut', precision: 32 }), BEAT_DISPLAY) as ChartNote;
+    const s = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 }, notes: [seeded],
+      hoverItem: { kind: 'slideRegion', noteIndex: 0, connIndex: 0 },
+      selectedItems: [{ kind: 'slideRegion', noteIndex: 0, connIndex: 0 }], curveConfig: CFG,
+    });
+    renderToolPreview(stubCtx, s.c, s.rc);
     expect(s.cap.renders).toHaveLength(2);
     expectNodeAt(s.cap.renders[0], s, 0, 20);
     expectNodeAt(s.cap.renders[1], s, 6, 24);
@@ -954,5 +986,132 @@ describe('issue 279 · 曲线批量幽灵的选区粒度', () => {
     expect(curveBoxGhostNotes(
       [multi()], [{ kind: 'slideNode', noteIndex: 0, connIndex: 2 }], CFG279, BEAT_DISPLAY,
     )).toEqual([]);
+  });
+});
+
+// issue 283：所有滑条幽灵的连接带体统一「幽灵透明度 × slideOpacity」——
+// SP 扫描线光栅带（baseAlpha）与普通直滑条带（drawBandQuad 的 globalAlpha）都不再继承
+// 外层 ctx.globalAlpha，也不再以 100% 实绘亮度绘制。
+describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () => {
+  const CFG: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
+  const TOOL = 0.6;
+  const DRAG = 0.8;
+  /** 含 hidden 的 SP 滑条（>2 点 → renderSpanBands 走 renderBandStrip 光栅带） */
+  const spSlide = (): ChartNote => ({
+    type: 'Slide',
+    connections: [
+      { beat: 20, lane: 1, subBeat: 0 },
+      { beat: 20.5, lane: 3, subBeat: 0, hidden: true },
+      { beat: 21, lane: 5, subBeat: 0 },
+    ],
+  });
+  /** 两点普通滑条（走 drawBandQuad 贴图带） */
+  const straight = (): ChartNote => ({
+    type: 'Slide',
+    connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 6, subBeat: 0 }],
+  });
+
+  /** 在 node 环境临时补一个 document 壳，让 renderBandStrip 进入光栅参数捕获（rasterize 返回 null 即止） */
+  function withDomStub<T>(fn: () => T): T {
+    const g = globalThis as unknown as { document?: unknown };
+    const had = Object.prototype.hasOwnProperty.call(g, 'document');
+    const prev = g.document;
+    g.document = {};
+    try {
+      return fn();
+    } finally {
+      if (had) g.document = prev;
+      else delete g.document;
+    }
+  }
+
+  /** 跑一次绘制并捕获传给 rc.rasterizeBand 的 baseAlpha（SP 光栅带体透明度） */
+  function captureSpBaseAlpha(s: ReturnType<typeof scene>, run: (ctx: CanvasRenderingContext2D) => void): number[] {
+    const captured: number[] = [];
+    s.rc.rasterizeBand = (input) => {
+      captured.push(input.baseAlpha);
+      return null; // 无 DOM 位图也能在参数捕获处止步
+    };
+    const rec = makeRecordingCtx({ getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) });
+    withDomStub(() => run(rec.proxy));
+    return captured;
+  }
+
+  it('SP 曲线草稿 live 预览：baseAlpha = 0.6 × slideOpacity', () => {
+    for (const [slideOpacity, expected] of [[1, TOOL], [0.5, TOOL * 0.5]] as const) {
+      const s = scene({
+        tool: 'curve', hover: { lane: 4, beat: 52 }, curveConfig: CFG, slideOpacity,
+        curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
+      });
+      const base = captureSpBaseAlpha(s, (ctx) => renderToolPreview(ctx, s.c, s.rc));
+      expect(base).toEqual([expected]);
+    }
+  });
+
+  it('SP 选区批量 / 镜像 / 拖拽幽灵：0.6 / 0.8 × slideOpacity', () => {
+    // 选区批量（两枚单键组合成按配置烘焙的 SP）
+    const batch = scene({
+      tool: 'curve', hover: { lane: 3, beat: 22 },
+      notes: [
+        { type: 'Single', beat: 20, lane: 2, subBeat: 0 },
+        { type: 'Single', beat: 24, lane: 4, subBeat: 0 },
+      ],
+      hoverItem: { kind: 'note', noteIndex: 0 },
+      selectedItems: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      curveConfig: CFG, slideOpacity: 0.5,
+    });
+    expect(captureSpBaseAlpha(batch, (ctx) => renderToolPreview(ctx, batch.c, batch.rc))).toEqual([TOOL * 0.5]);
+
+    // 左右镜像（含 hidden 的 SP 被镜像后仍走光栅带）
+    const mirror = scene({
+      tool: 'mirror', hover: { lane: 3, beat: 20 }, notes: [spSlide()],
+      hoverItem: { kind: 'note', noteIndex: 0 }, slideOpacity: 0.5,
+    });
+    expect(captureSpBaseAlpha(mirror, (ctx) => renderToolPreview(ctx, mirror.c, mirror.rc))).toEqual([TOOL * 0.5]);
+
+    // 拖拽移动（0.5 档）
+    const drag = scene({ tool: 'mouse', dragGhost: [spSlide()], slideOpacity: 0.5 });
+    expect(captureSpBaseAlpha(drag, (ctx) => renderDragGhost(ctx, drag.c, drag.rc))).toEqual([DRAG * 0.5]);
+  });
+
+  it('普通直滑条幽灵：drawBandQuad 的 globalAlpha = 0.6 / 0.8 × slideOpacity（图标仍用幽灵透明度）', () => {
+    // 滑条工具两击 live 预览
+    const live = scene({
+      tool: 'slide', hover: { lane: 4, beat: 52 },
+      slideBuffer: { beat: 48, lane: 2, subBeat: 0 }, slideOpacity: 0.5,
+    });
+    const rec = makeRecordingCtx();
+    renderToolPreview(rec.proxy, live.c, live.rc);
+    const liveAlphas = propValues(rec.calls, 'globalAlpha');
+    expect(liveAlphas).toContain(TOOL * 0.5); // 带体
+    expect(liveAlphas).toContain(TOOL);       // 端点图标不乘 slideOpacity
+
+    // 左右镜像
+    const mirror = scene({
+      tool: 'mirror', hover: { lane: 3, beat: 22 }, notes: [straight()],
+      hoverItem: { kind: 'note', noteIndex: 0 }, slideOpacity: 0.5,
+    });
+    const recMirror = makeRecordingCtx();
+    renderToolPreview(recMirror.proxy, mirror.c, mirror.rc);
+    const mirrorAlphas = propValues(recMirror.calls, 'globalAlpha');
+    expect(mirrorAlphas).toContain(TOOL * 0.5);
+    expect(mirrorAlphas).toContain(TOOL);
+
+    // 拖拽移动（0.5 档）
+    const drag = scene({ tool: 'mouse', dragGhost: [straight()], slideOpacity: 0.5 });
+    const recDrag = makeRecordingCtx();
+    renderDragGhost(recDrag.proxy, drag.c, drag.rc);
+    const dragAlphas = propValues(recDrag.calls, 'globalAlpha');
+    expect(dragAlphas).toContain(DRAG * 0.5);
+    expect(dragAlphas).toContain(DRAG);
+  });
+
+  it('slideOpacity 缺省 = 1（幽灵带保持幽灵透明度本身）', () => {
+    const live = scene({
+      tool: 'slide', hover: { lane: 4, beat: 52 }, slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+    });
+    const rec = makeRecordingCtx();
+    renderToolPreview(rec.proxy, live.c, live.rc);
+    expect(propValues(rec.calls, 'globalAlpha')).toContain(TOOL);
   });
 });

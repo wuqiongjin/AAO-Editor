@@ -32,6 +32,15 @@ import type { FrameView, RenderCtx } from './types';
 import CanvasSpriteIcon, { type SpriteIconConfig } from '../ui/CanvasSpriteIcon';
 
 /**
+ * 幽灵透明度（issue 283：显式传参，**禁止隐式读取 `ctx.globalAlpha`** —— 单测的
+ * `makeNoopCtx()` Proxy 读属性会返回函数，`NaN` 会悄悄污染整个 alpha 链）。
+ * 连接带体按 `幽灵透明度 × slideOpacity` 绘制，结点图标只用幽灵透明度。
+ */
+const TOOL_GHOST_ALPHA = 0.6;
+/** 拖拽移动落点幽灵透明度（值见 ADR-0002 §4；交互语义见 ADR-0008 §6） */
+const DRAG_GHOST_ALPHA = 0.8;
+
+/**
  * 音符 / 滑条结点**选款**真正读到的输入：图标集 + 细分档 + 色觉辅助与镜向两个开关。
  * 收成结构子集是为了让**仿真场**（chart-preview 05）用同一份选款口径 —— 那边没有 `RenderCtx`
  * （不是编辑器画布），只有这几样；编辑器侧传完整帧天然满足，调用点不用改。
@@ -354,6 +363,21 @@ function hoverItemForRender(rc: RenderCtx): SelectionItem | null {
 }
 
 /**
+ * issue 283：曲线工具「无挂起锚点悬停既有滑条段」状态（= 单击就地重烘焙的反馈档）。
+ * 渲染侧据此抑制孤立端点幽灵（`renderToolPreview`），描边侧据此画浅黄段 hover
+ * （`collectSelectionOutlines`），两处共用一份判据避免漂移。
+ * 已挂首击锚点（`curveDraft` / 跨工具 `slideBuffer`）、画笔激活、或空白按下 `penPending`
+ * 拖到段上时一律退出，完整交还终点 / 轨迹预览；直接按在段上（`penPendingPos == null`）
+ * 仍属本档（描边保持连续不闪灭，直到起笔转 `penActive`）。
+ */
+function curveRegionHoverActive(rc: RenderCtx): boolean {
+  return rc.armedTool === 'curve' && !rc.penActive
+    && rc.slideBuffer == null
+    && !(rc.curveDraft?.points.length)
+    && !(rc.penPending && rc.penPendingPos != null);
+}
+
+/**
  * 收集本次要画的选中 / hover 描边（纯函数，供单测）：
  * 逐音符按「选中范围 ∪ hover 子部分」决定每条描边的模式，同一图形可叠两圈（选中 + hover 外圈）。
  */
@@ -380,6 +404,8 @@ export function collectSelectionOutlines(c: Coords, rc: RenderCtx, visibleNotes:
   const rightHeldDeletesSelection = rc.rightButtonHeld === true && !rc.selectionBox
     && selectionCoversHit(hover, rc.selectedItems);
   const wholeSelectionDanger = deleteToolArmed || rightHeldDeletesSelection;
+  // issue 283：曲线工具无挂起锚点时，悬停既有滑条段的反馈改为浅黄段描边（重烘焙幽灵已取消）。
+  const curveRegionHover = curveRegionHoverActive(rc);
   const out: SelectionOutline[] = [];
 
   for (const { note, index } of visibleNotes) {
@@ -524,12 +550,14 @@ export function collectSelectionOutlines(c: Coords, rc: RenderCtx, visibleNotes:
         // 段（连接带）默认不是可点对象 → 只在**会对它表态的工具**下给 hover 反馈：
         //   ① 删除工具：拆条语义需要"这一段会被拆"的预告（用户 2026-09-09）；
         //   ② 音符代码工具：点段会打开所属滑条的代码视图（§4 回退整条），段同样是"点得动"的目标；
-        //   ③ 复制 / 剪切（issue 256 / 276 A2）：无幽灵预览，段上必须补 hover 才不出现零反馈盲区。
-        // 其余工具态段完全不参与 hover，只有真正的结点有（镜像 / 曲线靠结果幽灵表达；指针态
+        //   ③ 复制 / 剪切（issue 256 / 276 A2）：无幽灵预览，段上必须补 hover 才不出现零反馈盲区；
+        //   ④ 曲线工具（issue 283）：无锚点时悬停段不再叠画重烘焙幽灵，改由浅黄段描边承担反馈
+        //      （单击 = 就地重烘焙）；已挂首击锚点 / 画笔激活 / 空白 penPending 时描边让位给终点预览。
+        // 其余工具态段完全不参与 hover，只有真正的结点有（镜像靠结果幽灵表达；指针态
         // 浏览谱面经过绿条不闪框——用户 2026-12-01 定案）。
         // 段被框选入选时照常按选中态绘制（inSel 分支，不受此限）。
         const isHoverPart = (dangerTool || rc.armedTool === 'noteCode'
-              || rc.armedTool === 'copy' || rc.armedTool === 'cut')
+              || rc.armedTool === 'copy' || rc.armedTool === 'cut' || curveRegionHover)
             && hv?.kind === 'slideRegion' && hv.connIndex === realStart;
         if (!inSel && !isHoverPart && !inPreview) continue;
         // 该段的轮廓 = **一整条封闭图形**（issue 77 三轮，用户截图反馈）：
@@ -960,7 +988,8 @@ function renderSpriteGhost(ctx: CanvasRenderingContext2D, rc: RenderCtx, icon: S
  * 中间虚"纵向渐变，SP 带沿长度恒定 = seamless）→ 世界段向。旋转映射会把亮边甩到斜边之外（带角缺色）故弃用；
  * 剪切把单位矩形精确铺成该平行四边形，连 clip 都不需要。
  * @param band 连接带材质（普通 `slideBand` / SP `slideBandSp`，ADR-0009 §5 整条传染，由调用方选择）
- * @param alpha 连接带不透明度；`undefined` = 沿用调用方的 `globalAlpha`（幽灵态由此继承 0.35/0.5）
+ * @param alpha 连接带不透明度（绝对赋值）；实绘传 `slideOpacity`，幽灵传 `幽灵透明度 × slideOpacity`
+ *   （issue 283：显式传参，不再靠外层 `globalAlpha` 隐式继承）
  */
 function drawBandQuad(
   ctx: CanvasRenderingContext2D,
@@ -1197,8 +1226,9 @@ function canvasClipCss(
  * 再按当前变换缩放 1:1 贴回（不重采样）。几何不变量（车道横向 ±half、端点水平封口、回折切分、
  * 顶点同源不细分）全部由纯函数 `rasterBandRuns` 承载并锁测。
  *
- * 亮度口径与七轮逐层 `globalAlpha=a` 一致：**不吃调用方 globalAlpha**（幽灵 0.35 只作用于
- * 结点图标与普通带贴图，SP 带体保持剖面本体亮度，slideOpacity 经 alpha 参数生效）。
+ * 亮度口径与七轮逐层 `globalAlpha=a` 一致：**不吃调用方 globalAlpha**，α 由显式 `alpha` 参数
+ * 决定并逐像素乘进缓冲（issue 283：幽灵态统一传 `幽灵透明度 × slideOpacity`，不再以 100% 实绘
+ * 亮度绘制；slideOpacity 语义由此在 SP 带体上生效）。
  * node 环境（单测/SSR）无 DOM/变换 → 静默跳过；离屏画布模块级复用，尺寸只增不减。
  */
 /**
@@ -1254,12 +1284,21 @@ function ensureRasterScratch(w: number, h: number): HTMLCanvasElement {
 }
 
 /** 渲染一条滑条的完整外观幽灵（连接带 + 各结点图标） */
-function renderSlideGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, note: { connections: SlideNote['connections'] }) {
+function renderSlideGhost(
+  ctx: CanvasRenderingContext2D,
+  c: Coords,
+  rc: RenderCtx,
+  note: { connections: SlideNote['connections'] },
+  ghostAlpha: number,
+) {
   const conns = note.connections;
   const ends = visibleEnds(conns);
   if (ends.first < 0) return; // issue 106：全 hidden → 幽灵也无（幽灵 = 实绘同形）
-  // 与实绘同口径（幽灵 = 实绘同形）：同一个 renderSpanBands（逻辑段分组 + SP 材质 + 车道横向截面）
-  renderSpanBands(ctx, c, rc, conns);
+  // 与实绘同口径（幽灵 = 实绘同形）：同一个 renderSpanBands（逻辑段分组 + SP 材质 + 车道横向截面）。
+  // issue 283：带体统一「幽灵透明度 × slideOpacity」——SP 光栅带不再以 100% 实绘亮度绘制。
+  renderSpanBands(ctx, c, rc, conns, ghostAlpha * (rc.display?.slideOpacity ?? 1));
+  ctx.save();
+  ctx.globalAlpha = ghostAlpha;
   conns.forEach((conn, i) => {
     if (conn.hidden) return; // 与 renderSlideBody 同口径：重合衔接点不画图标（幽灵 = 实绘同形）
     const cpt = c.virtualToCanvas(c.getNoteVirtualX(conn.lane), c.getNoteVirtualY(conn.beat, conn.subBeat || 0));
@@ -1267,16 +1306,19 @@ function renderSlideGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCt
     const icon = slideNodeIconConfig(rc, conn, i === ends.first, i === ends.last);
     renderSpriteGhost(ctx, rc, icon, cpt.x, cpt.y, SLIDE_ICON_SIZE, SLIDE_HEIGHT_SCALE);
   });
+  ctx.restore();
 }
 
 /** 渲染一个音符的完整外观幽灵（真实图标；方向键保留 length 变体） */
-function renderNoteGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, note: ChartNote) {
+function renderNoteGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, note: ChartNote, ghostAlpha: number) {
   const icons = rc.noteIcons;
   if (note.type === "Single") {
     const cpt = c.virtualToCanvas(c.getNoteVirtualX(note.lane), c.getNoteVirtualY(note.beat, note.subBeat || 0));
     // issue 147：选款并入 `singleIconConfig`（含色觉辅助的虚拍款），与实绘共用一份优先级，
     // 不再在这里重写一遍标记链（重写过一次就已经漂过一次的方向）。
     const icon = singleIconConfig(rc, note);
+    ctx.save();
+    ctx.globalAlpha = ghostAlpha;
     renderSpriteGhost(ctx, rc, icon, cpt.x, cpt.y, NOTE_ICON_SIZE, NOTE_HEIGHT_SCALE);
     // 滑键幽灵此前只有本体、缺顶部箭头（与画布实绘不一致）→ 补挂件，锚点口径同 renderNotes 的第二层
     if (note.flick && icons.flickTopDecorator) {
@@ -1287,13 +1329,17 @@ function renderNoteGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx
         drawH: flickCfg.out?.h ?? NOTE_ICON_SIZE * NOTE_HEIGHT_SCALE,
       }, icons.flickTopDecorator, noteSpriteScale(rc));
     }
+    ctx.restore();
   } else if (note.type === "LDirectional" || note.type === "RDirectional") {
     const cpt = c.virtualToCanvas(c.getNoteVirtualX(note.lane), c.getNoteVirtualY(note.beat, note.subBeat || 0));
     // issue 29：与 renderNotes 同构（扁平本体 ×N + 外侧箭头）；侧别交给 dirSideOf（镜像会互换）
     const len = note.length;
+    ctx.save();
+    ctx.globalAlpha = ghostAlpha;
     renderDirGroup(ctx, rc.spriteIcon, icons.dirGroup(dirSideOf(rc, note.type === "LDirectional"), len), cpt.x, cpt.y, noteSpriteScale(rc), rc.viewport.scale);
+    ctx.restore();
   } else if (note.type === "Slide" || note.type === "Long") {
-    renderSlideGhost(ctx, c, rc, note);
+    renderSlideGhost(ctx, c, rc, note, ghostAlpha);
   }
 }
 
@@ -1310,10 +1356,10 @@ function ghostNoteForTool(tool: string, lane: number, beat: number): ChartNote |
 }
 
 /** 按音符类型分派幽灵绘制（左右 / 上下镜像共用；core 已滤掉不可镜像类型） */
-function drawGhostNotes(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, notes: readonly ChartNote[]) {
+function drawGhostNotes(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, notes: readonly ChartNote[], ghostAlpha: number) {
   for (const note of notes) {
-    if (note.type === "Slide" || note.type === "Long") renderSlideGhost(ctx, c, rc, note);
-    else renderNoteGhost(ctx, c, rc, note);
+    if (note.type === "Slide" || note.type === "Long") renderSlideGhost(ctx, c, rc, note, ghostAlpha);
+    else renderNoteGhost(ctx, c, rc, note, ghostAlpha);
   }
 }
 
@@ -1325,11 +1371,11 @@ function drawGhostNotes(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx,
  * - 无变化的目标里只有点音符画原地幽灵（悬停反馈），自对称直滑条不叠画冗余带体。
  * 目标集由 `horizontalMirrorTargets` 解析（与单击同源），本函数只负责按音符类型分派绘制。
  */
-function drawHorizontalMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, items: SelectionItem[]) {
+function drawHorizontalMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, items: SelectionItem[], ghostAlpha: number) {
   drawGhostNotes(ctx, c, rc, horizontalMirrorGhostNotes(rc.notes, items, {
     beatDisplay: rc.beatDisplay,
     stretchCurveOnNodeDrag: rc.display?.stretchCurveOnNodeDrag,
-  }));
+  }), ghostAlpha);
 }
 
 /**
@@ -1337,11 +1383,11 @@ function drawHorizontalMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc
  * 只画 actionable 的结果（changed 的位移幽灵 + 无位移的原地幽灵）；`< 0` 拒绝时 actionable = [] → 不画。
  * 每帧只过滤已算好的选区条目，不重扫全谱。
  */
-function drawTimeMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, items: SelectionItem[]) {
+function drawTimeMirrorGhosts(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, items: SelectionItem[], ghostAlpha: number) {
   drawGhostNotes(ctx, c, rc, timeMirrorGhostNotes(rc.notes, items, {
     beatDisplay: rc.beatDisplay,
     isBeforeOrigin: (beat) => rc.geometry.isBeforeOrigin(beat),
-  }));
+  }), ghostAlpha);
 }
 
 /**
@@ -1366,24 +1412,24 @@ function previewHoverHit(rc: RenderCtx): SelectionItem | null {
  *   仅旧调用方未传（`undefined`）时兜底 `findItemAt`；显式 `null` = 已算过且无命中。
  * 目标集解析与点击执行同源：上下翻转 `verticalMirrorTargets` / 左右翻转 `horizontalMirrorTargets`。
  */
-function drawMirrorPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
+function drawMirrorPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, ghostAlpha: number) {
   const vertical = rc.mirrorMode === 'vertical';
   if (rc.selectionBox) {
     const boxItems = computeItemsInBox(rc.selectionBox, {
       geometry: rc.geometry, viewport: rc.viewport, beatDisplay: rc.beatDisplay, notes: rc.notes,
     });
-    if (vertical) drawTimeMirrorGhosts(ctx, c, rc, boxItems);
-    else drawHorizontalMirrorGhosts(ctx, c, rc, boxItems);
+    if (vertical) drawTimeMirrorGhosts(ctx, c, rc, boxItems, ghostAlpha);
+    else drawHorizontalMirrorGhosts(ctx, c, rc, boxItems, ghostAlpha);
     return;
   }
   const hit = previewHoverHit(rc);
   if (!hit) return;
   if (vertical) {
     const targets = verticalMirrorTargets(rc.notes, hit, rc.selectedItems);
-    if (targets) drawTimeMirrorGhosts(ctx, c, rc, targets);
+    if (targets) drawTimeMirrorGhosts(ctx, c, rc, targets, ghostAlpha);
   } else {
     const targets = horizontalMirrorTargets(rc.notes, hit, rc.selectedItems);
-    if (targets) drawHorizontalMirrorGhosts(ctx, c, rc, targets);
+    if (targets) drawHorizontalMirrorGhosts(ctx, c, rc, targets, ghostAlpha);
   }
 }
 
@@ -1433,21 +1479,19 @@ function drawSlideCurveBatchPreview(
   } else {
     ghosts = curveBoxGhostNotes(rc.notes, items, rc.curveConfig ?? null, rc.beatDisplay);
   }
-  if (ghosts.length > 0) {
-    ctx.save();
-    ctx.globalAlpha = 0.35;
-    drawGhostNotes(ctx, c, rc, ghosts);
-    ctx.restore();
-  }
+  if (ghosts.length > 0) drawGhostNotes(ctx, c, rc, ghosts, TOOL_GHOST_ALPHA);
   if (inBox) return 'handled';
   return ghosts.length > 0 ? 'handled' : 'fallback';
 }
 
 /** 绘制光标落点处的滑条端点幽灵（滑条 / 曲线工具及执行键草稿共用） */
-function renderSlideEndpointGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, lane: number, beat: number) {
+function renderSlideEndpointGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, lane: number, beat: number, ghostAlpha: number) {
   const cpt = c.virtualToCanvas(c.getNoteVirtualX(lane), c.getNoteVirtualY(beat, 0));
+  ctx.save();
+  ctx.globalAlpha = ghostAlpha;
   renderSpriteGhost(ctx, rc, slideNodeIconConfig(rc, { lane }, true, true),
     cpt.x, cpt.y, SLIDE_ICON_SIZE, SLIDE_HEIGHT_SCALE);
+  ctx.restore();
 }
 
 /** 绘制滑条两击草稿（`slideBuffer` → 当前落点）的 live 幽灵预览 */
@@ -1457,17 +1501,20 @@ function renderSlideDraftPreview(
   rc: RenderCtx,
   pos: { lane: number; preciseBeat: number },
   buf: NonNullable<RenderCtx['slideBuffer']>,
+  ghostAlpha: number,
 ) {
   const bufBeat = buf.beat + (buf.subBeat || 0) / rc.beatDisplay;
   // 与锚点同拍（含同轨同位与"横向段"）→ 第二击走的是取消/禁令分支，永远不成段 → 不画带子
   if (Math.abs(pos.preciseBeat - bufBeat) > 1e-6) {
-    // 两击预览 = 纯直线段（无 hidden）→ 恒普通带；曲线工具的缓动预览自带动材质（issue 09 S2）
+    // 两击预览 = 纯直线段（无 hidden）→ 恒普通带；曲线工具的缓动预览自带动材质（issue 09 S2）。
+    // issue 283：带体透明 = 幽灵透明度 × slideOpacity（不再继承调用方 globalAlpha）。
     renderSegmentBand(ctx, c, rc,
       { lane: buf.lane, beat: buf.beat, subBeat: buf.subBeat || 0 },
       { lane: pos.lane, beat: pos.preciseBeat, subBeat: 0 },
-      rc.noteIcons.slideBand);
+      rc.noteIcons.slideBand,
+      ghostAlpha * (rc.display?.slideOpacity ?? 1));
   }
-  renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat);
+  renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat, ghostAlpha);
 }
 
 /** 绘制曲线两击草稿（`curveDraft` 末点 → 当前落点）的 live 幽灵预览 */
@@ -1476,8 +1523,9 @@ function renderCurveDraftPreview(
   c: Coords,
   rc: RenderCtx,
   pos: { lane: number; preciseBeat: number },
+  ghostAlpha: number,
 ) {
-  renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat);
+  renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat, ghostAlpha);
   const anchor = rc.curveDraft?.points.at(-1) ?? null;
   const cfg = rc.curveConfig;
   if (!anchor || !cfg) return;
@@ -1493,7 +1541,7 @@ function renderCurveDraftPreview(
       ? { beat: cursorBeat, lane: pos.lane }
       : { beat: anchorBeat, lane: anchor.lane };
     const conns = previewSpanConnections(from, to, spanParamFromCurveConfig(cfg), rc.beatDisplay);
-    renderSlideGhost(ctx, c, rc, { connections: conns });
+    renderSlideGhost(ctx, c, rc, { connections: conns }, ghostAlpha);
   }
 }
 
@@ -1519,22 +1567,16 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   // ── 前半段：不依赖栅格落点 `pos` 的对象 / 手势预览 ──────────────────────────────
   // issue 09 验收反馈八轮 #2：**画笔草稿幽灵不依赖光标落点合法性**。
   if (rc.armedTool === 'curve' && rc.penActive) {
-    ctx.save();
-    ctx.globalAlpha = 0.35;
     if (rc.penPreview && rc.penPreview.connections.length >= 2) {
-      renderSlideGhost(ctx, c, rc, rc.penPreview);
+      renderSlideGhost(ctx, c, rc, rc.penPreview, TOOL_GHOST_ALPHA);
     }
-    ctx.restore();
     return;
   }
 
   // issue 272：镜像（左右 / 上下）的预览对象是**既有音符 / 框选结果**，与光标能否映射到 `(lane, beat)` 无关。
   // 非 slide/curve 态按 Ctrl+E / Shift+W 挂起草稿时，由挂起草稿的 live 预览优先接管光标反馈。
   if (!suppressTool && !anchored && rc.armedTool === 'mirror') {
-    ctx.save();
-    ctx.globalAlpha = 0.35;
-    drawMirrorPreview(ctx, c, rc);
-    ctx.restore();
+    drawMirrorPreview(ctx, c, rc, TOOL_GHOST_ALPHA);
     return;
   }
 
@@ -1548,25 +1590,17 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   if (!suppressTool && !hasOppositeToolDraft && !hoverPreviewHeld
     && drawSlideCurveBatchPreview(ctx, c, rc) === 'handled') return;
 
-  // issue 275：曲线工具态、**无任何挂起锚点**时悬停既有滑条段 = 就地重烘焙该段幽灵。
-  if (!suppressTool && rc.armedTool === 'curve' && !rc.penActive && !anchored && !hoverPreviewHeld && rc.curveConfig) {
+  // issue 283（取代 issue 275 的悬停重烘焙幽灵）：曲线工具态、**无任何挂起锚点**时悬停既有滑条段，
+  // 单击语义仍是「就地重烘焙该段」，但预览不再整段重烘焙叠画幽灵，也不画光标吸附位的孤立端点
+  // （否则看着像要放锚点、点下却改了滑条）。反馈改由 `collectSelectionOutlines` 的浅黄段描边承担。
+  // 覆盖批量档 no-op 回落（选区与该段配置已等价）的场景 —— 与点击只清选区、不挂锚点同口径。
+  if (!suppressTool && !anchored && !hoverPreviewHeld && rc.curveConfig && curveRegionHoverActive(rc)) {
     const hit = previewHoverHit(rc);
     if (hit?.kind === 'slideRegion') {
       const target = rc.notes[hit.noteIndex];
-      if (target && (target.type === 'Slide' || target.type === 'Long')) {
-        const id = regionIdentity(target.connections, hit.connIndex);
-        if (id) {
-          ctx.save();
-          ctx.globalAlpha = 0.35;
-          renderSlideGhost(ctx, c, rc, {
-            connections: previewSpanConnections(
-              target.connections[id.span.start]!, target.connections[id.span.end]!,
-              spanParamFromCurveConfig(rc.curveConfig), rc.beatDisplay,
-            ),
-          });
-          ctx.restore();
-          return;
-        }
+      if (target && (target.type === 'Slide' || target.type === 'Long')
+        && regionIdentity(target.connections, hit.connIndex)) {
+        return;
       }
     }
   }
@@ -1589,35 +1623,28 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   }
   if (!pos) return;
 
-  ctx.save();
-  ctx.globalAlpha = 0.35;
-
   // 已挂起锚点（来自工具点击或跨工具 Ctrl+E / Shift+W）优先画 live 预览，且在右键/拖拽中保持连续可见（issue 278）。
   if (hasSlideAnchor) {
-    renderSlideDraftPreview(ctx, c, rc, pos, rc.slideBuffer!);
-    ctx.restore();
+    renderSlideDraftPreview(ctx, c, rc, pos, rc.slideBuffer!, TOOL_GHOST_ALPHA);
     return;
   }
 
   if (hasCurveAnchor) {
     // issue 282：第二击按住但按下点非法（轨道外）→ 松手只会清草稿，不画任何候选终点/缓动连线
-    if (!curveClickHeld || lockedCurvePos) renderCurveDraftPreview(ctx, c, rc, pos);
-    ctx.restore();
+    if (!curveClickHeld || lockedCurvePos) renderCurveDraftPreview(ctx, c, rc, pos, TOOL_GHOST_ALPHA);
     return;
   }
 
   if (!suppressTool && (rc.armedTool === 'single' || rc.armedTool === 'flick' || rc.armedTool === 'skill'
       || rc.armedTool === 'ldirectional' || rc.armedTool === 'rdirectional')) {
     const ghost = ghostNoteForTool(rc.armedTool, pos.lane, pos.preciseBeat);
-    if (ghost) renderNoteGhost(ctx, c, rc, ghost);
-    ctx.restore();
+    if (ghost) renderNoteGhost(ctx, c, rc, ghost, TOOL_GHOST_ALPHA);
     return;
   }
 
   // issue 65④ / issue 09 S2：无锚点时的滑条 / 曲线工具态 hover 端点幽灵
   if (!suppressTool && (rc.armedTool === 'slide' || rc.armedTool === 'curve')) {
-    renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat);
-    ctx.restore();
+    renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat, TOOL_GHOST_ALPHA);
     return;
   }
 
@@ -1635,14 +1662,11 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
       const ghostCoords = bpmGhosts.length > 0 ? makeCoords(previewGeometry(rc, bpmGhosts), rc.viewport, rc.beatDisplay, rc.notes) : c;
       for (const n of shifted) {
         if (n.type === 'BPM') renderBpmGhost(ctx, ghostCoords, rc, n);
-        else renderNoteGhost(ctx, ghostCoords, rc, n);
+        else renderNoteGhost(ctx, ghostCoords, rc, n, TOOL_GHOST_ALPHA);
       }
-      ctx.restore();
       return;
     }
   }
-
-  ctx.restore();
 }
 
 /**
@@ -1652,10 +1676,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
  */
 export function renderDragGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
   if (!rc.dragGhost || rc.dragGhost.length === 0) return;
-  ctx.save();
-  ctx.globalAlpha = 0.5;
-  for (const n of rc.dragGhost) renderNoteGhost(ctx, c, rc, n);
-  ctx.restore();
+  for (const n of rc.dragGhost) renderNoteGhost(ctx, c, rc, n, DRAG_GHOST_ALPHA);
 }
 
 /** 片段粘贴的 BPM 幽灵色（issue 186）：中性白 —— 压得住"预览"的强度，又不至于像选中亮黄那样抢戏 */
@@ -1706,8 +1727,8 @@ function renderBpmGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx,
   ctx.restore();
 
   // 数值：与 renderBpmLabels 走**同一条**布局/绘制链（唯一差别是没有末条负值警示色）。
-  // alpha 必须回到 1：工具预览层整体是 0.35（幽灵档），数值若跟着压暗，就变成"旧值上面浮着
-  // 一层淡影"，与"同一个位置换个值"的观感正好相反。
+  // alpha 必须回到 1：幽灵档（0.35）若把数值一起压暗，就变成"旧值上面浮着一层淡影"，
+  // 与"同一个位置换个值"的观感正好相反。
   // 就地编辑那一条不画（与实线数值同一豁免，否则两个值叠在同一行）。
   if (rc.bpmEditBeat != null && Math.abs(note.beat - rc.bpmEditBeat) < 1e-9) return;
   const userLabelScale = rc.display?.labelScale ?? 1;

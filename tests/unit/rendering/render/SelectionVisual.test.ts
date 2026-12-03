@@ -33,6 +33,12 @@ interface Opts {
   rightButtonHeld?: boolean;
   /** issue 278：拖拽手势进行中 → 屏蔽单件 hover（含 BPM） */
   dragging?: boolean;
+  /** issue 283：曲线工具无锚点悬停段的浅黄描边（有锚点 / 画笔激活时让位） */
+  slideBuffer?: { beat: number; lane: number; subBeat?: number } | null;
+  curveDraft?: { points: { beat: number; lane: number; subBeat?: number }[] } | null;
+  penActive?: boolean;
+  penPending?: boolean;
+  penPendingPos?: { lane: number; preciseBeat: number } | null;
 }
 
 /** 收集本次描边（视口 scale=1 / scrollY=0，传入的全部音符都视为可见） */
@@ -49,7 +55,11 @@ function outlinesOf(o: Opts): SelectionOutline[] {
     notes: o.notes,
     selectedItems: o.select ?? [],
     selectionBox: o.selectionBox ?? null,
-    slideBuffer: null,
+    slideBuffer: o.slideBuffer ?? null,
+    curveDraft: o.curveDraft ?? null,
+    penActive: o.penActive ?? false,
+    penPending: o.penPending ?? false,
+    penPendingPos: o.penPendingPos ?? null,
     hoverPos: null,
     hoverItem: o.hover ?? null,
     clipboard: [],
@@ -276,7 +286,7 @@ describe('hover 描边层级（issue 56 c）', () => {
     expect(out.map(o => o.mode)).toEqual(['selected', 'hover']);
   });
 
-  it('hover 滑条：结点任何工具态都画；段只在删除 / 音符代码 / 复制 / 剪切工具下画（issue 56 / 276）', () => {
+  it('hover 滑条：结点任何工具态都画；段只在删除 / 音符代码 / 复制 / 剪切 / 曲线工具下画（issue 56 / 276 / 283）', () => {
     const notes = [slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }, { lane: 6, beat: 14 }])];
     const nodeHover: SelectionItem = { kind: 'slideNode', noteIndex: 0, connIndex: 1 };
     const regionHover: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
@@ -288,8 +298,8 @@ describe('hover 描边层级（issue 56 c）', () => {
       expect(out[0]!.shape).toBe('rect');
     }
     // 段（连接带）不是"所有工具都点得动" → 只有会对它表态的工具给 hover。
-    // 镜像 / 曲线靠结果幽灵表达；指针态浏览谱面经过绿条不闪框（issue 276 A2 定案）。
-    for (const tool of [null, 'single', 'mirror', 'curve', 'slide', 'bpm', 'paste']) {
+    // 镜像靠结果幽灵表达；指针态浏览谱面经过绿条不闪框（issue 276 A2 定案）。
+    for (const tool of [null, 'single', 'mirror', 'slide', 'bpm', 'paste']) {
       expect(outlinesOf({ notes, hover: regionHover, armedTool: tool }), `工具 ${String(tool)}`).toHaveLength(0);
     }
     // issue 256 / 276：复制 / 剪切无幽灵预览，段上必须补浅黄 hover（否则零反馈盲区）
@@ -299,10 +309,48 @@ describe('hover 描边层级（issue 56 c）', () => {
       expect(out[0]!.shape).toBe('quad');
       expect(out[0]!.mode).toBe('hover');
     }
+    // issue 283：曲线工具无锚点悬停既有段 → 取消重烘焙幽灵，改由同一道浅黄段描边承担反馈
+    const curve = outlinesOf({ notes, hover: regionHover, armedTool: 'curve' });
+    expect(curve).toHaveLength(1);
+    expect(curve[0]!.shape).toBe('quad');
+    expect(curve[0]!.mode).toBe('hover');
     const danger = outlinesOf({ notes, hover: regionHover, armedTool: 'delete' });
     expect(danger).toHaveLength(1);
     expect(danger[0]!.shape).toBe('quad');
     expect(danger[0]!.mode).toBe('danger');
+  });
+
+  // issue 283：曲线段 hover 描边只在「段悬停 = 单击就地重烘焙」语义成立时出现；
+  // 一旦有锚点 / 画笔轨迹接管，描边必须让位，避免双反馈打架。
+  it('issue 283：curve 段 hover 描边的门控（锚点 / 画笔 / penPending）', () => {
+    const notes = [slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }, { lane: 6, beat: 14 }])];
+    const regionHover: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
+
+    // 无锚点 → 画
+    expect(outlinesOf({ notes, hover: regionHover, armedTool: 'curve' }).map(o => o.mode)).toEqual(['hover']);
+    // 已选中 + hover → 两圈
+    const both = outlinesOf({
+      notes, select: [regionHover], hover: regionHover, armedTool: 'curve',
+    });
+    expect(both.map(o => o.mode)).toEqual(['selected', 'hover']);
+    // 右键按住 → danger（与 issue 74 同口径）
+    const danger = outlinesOf({ notes, hover: regionHover, armedTool: 'curve', rightButtonHeld: true });
+    expect(danger.map(o => o.mode)).toEqual(['danger']);
+
+    // 已挂首击锚点（curveDraft / 跨工具 slideBuffer）/ 画笔激活 / 空白按下 pending 拖到段上 → 不画段描边
+    const gated: Opts[] = [
+      { notes, hover: regionHover, armedTool: 'curve', curveDraft: { points: [{ beat: 10, lane: 0, subBeat: 0 }] } },
+      { notes, hover: regionHover, armedTool: 'curve', slideBuffer: { beat: 10, lane: 0, subBeat: 0 } },
+      { notes, hover: regionHover, armedTool: 'curve', penActive: true },
+      { notes, hover: regionHover, armedTool: 'curve', penPending: true, penPendingPos: { lane: 2, preciseBeat: 4 } },
+    ];
+    for (const o of gated) expect(outlinesOf(o), JSON.stringify(o)).toHaveLength(0);
+
+    // 直接按在段上（penPendingPos == null）→ 描边保持连续不闪灭（直到起笔转 penActive）
+    const pressedOnRegion = outlinesOf({
+      notes, hover: regionHover, armedTool: 'curve', penPending: true, penPendingPos: null,
+    });
+    expect(pressedOnRegion.map(o => o.mode)).toEqual(['hover']);
   });
 
   it('issue 276：复制 / 剪切悬停已选中的段 → selected + hover 两圈；右键按住仍优先 danger', () => {
