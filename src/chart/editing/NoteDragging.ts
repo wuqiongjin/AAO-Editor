@@ -115,6 +115,87 @@ const isSlideish = (n: ChartNote): n is SlideNote | LongNote => n.type === 'Slid
 
 const TOTAL_LANES = 7; // 与 NoteEditing.TOTAL_LANES 一致（此处内联避免引动历史模块）
 const EPS = 1e-6;
+/** 归零吸附容差（仅抹平非 2 幂 beatDisplay 夹取回拉时的 ±2.2e-16 二进制残差） */
+const ZERO_SNAP_EPS = 1e-10;
+/** 存量越界步进探测上限（超过时按粗步+边界种子探测并二分收口，避免 beatDisplay=192 单帧卡死） */
+const MAX_LINEAR_SCAN_STEPS = 2048;
+
+function minMaxBeat(values: readonly number[]): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of values) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return [lo, hi];
+}
+
+interface OutOfBoundsStepSearch {
+  totalSteps: number;
+  dir: number;
+  step: number;
+  dBeat: number;
+  beatRange: [number, number];
+  startBeat: number;
+  chartEndBeat: number;
+  cand: (m: number) => number;
+  fitsAt: (db: number) => boolean;
+}
+
+/**
+ * 在 `[0, totalSteps]` 内寻找最小合法回退步 `m`（`fitsAt(cand(m))`）。
+ * 步数小时精确逐格扫；步数超大时用粗步 + `[startBeat, chartEndBeat]` 边界种子探测再二分收口。
+ */
+function findFirstValidStep(q: OutOfBoundsStepSearch): number {
+  const { totalSteps, dir, step, dBeat, beatRange: [bMin, bMax], startBeat, chartEndBeat, cand, fitsAt } = q;
+  if (totalSteps <= MAX_LINEAR_SCAN_STEPS) {
+    for (let m = 0; m <= totalSteps; m++) {
+      if (fitsAt(cand(m))) return m;
+    }
+    return -1;
+  }
+  const stride = Math.ceil(totalSteps / MAX_LINEAR_SCAN_STEPS);
+  const seedSet = new Set<number>();
+  for (const edge of [startBeat, chartEndBeat]) {
+    for (const anchor of [bMin, bMax]) {
+      const mRaw = (dBeat - (edge - anchor)) / (dir * step);
+      if (!Number.isFinite(mRaw)) continue;
+      for (const m of [Math.floor(mRaw), Math.ceil(mRaw)]) {
+        if (m >= 0 && m <= totalSteps) seedSet.add(m);
+      }
+    }
+  }
+  const seeds = [...seedSet].sort((a, b) => a - b);
+  let si = 0;
+  let coarse = 0;
+  let prevM = -1;
+  let hitCoarse = -1;
+  while (coarse <= totalSteps || si < seeds.length) {
+    let m: number;
+    if (si < seeds.length && (coarse > totalSteps || seeds[si]! <= coarse)) {
+      m = seeds[si++]!;
+      if (m === coarse) coarse += stride;
+    } else {
+      m = coarse;
+      coarse += stride;
+    }
+    if (m <= prevM) continue;
+    if (fitsAt(cand(m))) {
+      hitCoarse = m;
+      break;
+    }
+    prevM = m;
+  }
+  if (hitCoarse < 0) return -1;
+  let lo = Math.max(0, prevM + 1);
+  let hi = hitCoarse;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fitsAt(cand(mid))) hi = mid;
+    else lo = mid + 1;
+  }
+  return hi;
+}
 
 
 const posKey = (beat: number, subBeat: number, lane: number) => `${beat}|${subBeat}|${lane}`;
@@ -318,21 +399,19 @@ export function planDragMove(
         dBeat = hit >= 0 ? cand(hit) : 0;
       } else {
         // 起点存量越界：仅当拖入合法区时夹到该侧边界，否则回弹（不凭空跳去其它合法区段）
-        let hit = -1;
-        for (let m = 0; m <= totalSteps; m++) {
-          if (fitsAt(cand(m))) { hit = m; break; }
-        }
+        const hit = findFirstValidStep({
+          totalSteps, dir, step, dBeat: delta.dBeat,
+          beatRange: minMaxBeat(checkedBeats),
+          startBeat: bounds.startBeat ?? 0,
+          chartEndBeat: bounds.chartEndBeat,
+          cand, fitsAt,
+        });
         if (hit < 0) return fail('out-of-bounds');
         dBeat = cand(hit);
       }
     } else {
       // 闭区间 [startBeat ?? 0, chartEndBeat]：O(1) 求最近合法网格步
-      let bMin = Infinity;
-      let bMax = -Infinity;
-      for (const b of checkedBeats) {
-        if (b < bMin) bMin = b;
-        if (b > bMax) bMax = b;
-      }
+      const [bMin, bMax] = minMaxBeat(checkedBeats);
       const dMin = (bounds.startBeat ?? 0) - bMin;
       const dMax = bounds.chartEndBeat - bMax;
       if (dMin > dMax + EPS) return fail('out-of-bounds');
@@ -348,7 +427,7 @@ export function planDragMove(
   }
   // 非 2 幂 `beatDisplay`（3 / 6 / 12…）的步长在二进制里不可精确表示，夹取回拉会留下
   // `±2.2e-16` 级残差；吸附到 0 才能兑现「贴墙空拖松手零副作用」（不破 `pristine`）。
-  if (Math.abs(dBeat) <= EPS) dBeat = 0;
+  if (Math.abs(dBeat) <= ZERO_SNAP_EPS) dBeat = 0;
   if (dBeat === 0 && dLane === 0) return { ok: true, notes, items, ghost: undefined };
 
   // ① 位移后的音符 + 越界 / 邻居序校验（无就地变异）

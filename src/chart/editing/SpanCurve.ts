@@ -10,13 +10,14 @@
 // 细分，p = 1..f-1 逐个生成 `{ beat: 起始拍 + p/precision, lane: clamp(起 lane + lane 差 × ease(p/f)), hidden: true }`。
 // beat/lane 用十进制小数（Bestdori 同构：官方 SP 谱大量小数 lane）。
 import type { ConnectionNote, SlideNote, LongNote, SpanEasingParam, SpanParam, SpanTemplateParam, SlideSpanParams } from '../types';
+import { trueBeat } from './ChartEndBounds';
 import { slideSpans, regionIdentity, type ConnSpan } from './SlideSegments';
 import { easing, type CurvePrecision } from './Easing';
 import { bakeTemplateParam, mirrorTemplateExtra, shapeTemplateById, templateSupportsMirror } from './ShapeTemplates';
 
-/** 连接点真实拍位（beat 十进制 + subBeat/beatDisplay 细分；导入谱 subBeat 缺省 → beat 即真值） */
+/** 连接点真实拍位（复用 `ChartEndBounds.trueBeat`：负 `subBeat` 归 0，且防护 `beatDisplay <= 0`） */
 export function connTrueBeat(conn: { beat: number; subBeat?: number }, beatDisplay: number): number {
-  return conn.beat + (conn.subBeat || 0) / beatDisplay;
+  return trueBeat(conn.beat, conn.subBeat, beatDisplay > 0 ? beatDisplay : 1);
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
@@ -241,6 +242,29 @@ function applyParamToSpans(
   param: SpanParam,
   beatDisplay: number,
 ): SlideNote | LongNote {
+  return rebuildSpans(slide, (ordinal) => (shouldApply(ordinal) ? param : undefined), beatDisplay);
+}
+
+/**
+ * 仅对指定段序数集合重烘焙（单趟扫描，$O(\sum P)$）：未在 `ordinals` 中或无参数的段原样搬运。
+ */
+function reprojectSelectedSpans(
+  slide: SlideNote | LongNote,
+  ordinals: ReadonlySet<number>,
+  beatDisplay: number,
+): SlideNote | LongNote {
+  if (ordinals.size === 0) return slide;
+  const bySpan = effectiveSpanParams(slide);
+  if (Object.keys(bySpan).length === 0) return slide;
+  return rebuildSpans(slide, (ordinal) => (ordinals.has(ordinal) ? bySpan[ordinal] : undefined), beatDisplay);
+}
+
+/** 单趟段重烘焙共享核心：按 `paramForOrdinal(ordinal)` 决定重烘焙该段或原样搬运既有 hidden。 */
+function rebuildSpans(
+  slide: SlideNote | LongNote,
+  paramForOrdinal: (ordinal: number) => SpanParam | undefined,
+  beatDisplay: number,
+): SlideNote | LongNote {
   const conns = slide.connections;
   const spans = slideSpans(conns);
   if (spans.length === 0) return slide;
@@ -250,7 +274,8 @@ function applyParamToSpans(
   for (let ordinal = 0; ordinal < spans.length; ordinal++) {
     const sp = spans[ordinal]!;
     for (let i = cursor; i <= sp.start; i++) out.push(conns[i]!);
-    if (shouldApply(ordinal)) {
+    const param = paramForOrdinal(ordinal);
+    if (param) {
       const from = conns[sp.start]!;
       const to = conns[sp.end]!;
       const fromBeat = connTrueBeat(from, beatDisplay);
@@ -306,14 +331,7 @@ export function reprojectSpanParams(slide: SlideNote | LongNote, beatDisplay: nu
   const bySpan = effectiveSpanParams(slide);
   const ordinals = Object.keys(bySpan);
   if (ordinals.length === 0) return slide;
-  let result: SlideNote | LongNote = slide;
-  // 逐段重烘焙（regenerateSpan 每次返回新对象；ordinal 不因 hidden 增删而变——按可见结点序数键）
-  for (const key of ordinals) {
-    const ordinal = Number(key);
-    const param = bySpan[ordinal]!;
-    result = regenerateSpan(result, ordinal, param, beatDisplay);
-  }
-  return result;
+  return reprojectSelectedSpans(slide, new Set(ordinals.map(Number)), beatDisplay);
 }
 
 /** 抓取点归一化位置的兜底下限（防止 `t_grab` 落在 0/1 时分段线性除零） */
@@ -556,7 +574,8 @@ function bumpBasis(b0: number, c: number, b1: number, b: number): number {
  * 或检查/写回错位的 hidden 点。
  */
 export function remapVisibleIndex(conns: ConnectionNote[], origConns: ConnectionNote[], ci: number): number {
-  if (conns[ci] && !conns[ci]!.hidden) return ci; // 未被重烘焙挪动（同数组 / 整条平移）
+  if (conns === origConns) return ci; // 未被重烘焙挪动（同数组引用）
+  if (ci < 0 || ci >= origConns.length) return ci;
   let ord = 0;
   for (let k = 0; k < ci; k++) if (!origConns[k]!.hidden) ord++;
   let seen = 0;
@@ -603,7 +622,7 @@ export function followSpanCurves(
   const stretch = !!options.stretchCurveOnNodeDrag;
   const nextBySpan: Record<number, SpanParam> = hasParams ? { ...bySpan } : {};
   let conns = connections;
-  let needsReproject = false;
+  const reprojectOrdinals = new Set<number>();
 
   for (let ordinal = 0; ordinal < spans.length; ordinal++) {
     const sp = spans[ordinal]!;
@@ -620,18 +639,20 @@ export function followSpanCurves(
     if (stretch || !bySpan[ordinal]) {
       conns = remapFreeSpanHidden(conns, slide.connections, sp, options.beatDisplay);
     } else {
-      needsReproject = true;
+      reprojectOrdinals.add(ordinal);
     }
     if (stretch) delete nextBySpan[ordinal];
   }
 
   let spanParams: SlideSpanParams | undefined;
-  if (needsReproject) {
-    // 先把"两端同动段的参数镜像"写进临时快照，再统一重烘焙（ordinal 不因 hidden 增删而变）
-    const source: SlideNote | LongNote = hasParams
-      ? { ...slide, connections: conns, spanParams: { visibleCount: countVisibleNodes(conns), bySpan: nextBySpan } }
-      : { ...slide, connections: conns };
-    const projected = reprojectSpanParams(source, options.beatDisplay);
+  if (reprojectOrdinals.size > 0) {
+    // 先把"两端同动段的参数镜像"写进临时快照，再只重烘焙单端移动段（两端同动与未动段原样保真）
+    const source: SlideNote | LongNote = {
+      ...slide,
+      connections: conns,
+      spanParams: { visibleCount: countVisibleNodes(conns), bySpan: nextBySpan },
+    };
+    const projected = reprojectSelectedSpans(source, reprojectOrdinals, options.beatDisplay);
     conns = projected.connections;
     spanParams = projected.spanParams;
   } else if (hasParams) {

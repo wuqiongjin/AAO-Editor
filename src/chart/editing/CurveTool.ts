@@ -4,11 +4,14 @@
 import type { ChartNote, ConnectionNote, SelectionItem, SlideNote, LongNote, SpanParam, TemplateExtraValue } from '../types';
 import { removeOverlappedNotes } from './NoteReplacementRules';
 import { noteEqual } from './NotesEqual';
-import { combineSelectionGhost, combineSelectionIntoSlide, compareAbsorbable, mergeChainWithSlides } from './SlideCombination';
+import {
+  carriedSpanParams, combineSelectionGhost, combineSelectionIntoSlide, compareAbsorbable,
+  mergeChainWithSources, resolveIntactSpans, type NodeSource, type SpanOrigin,
+} from './SlideCombination';
 import { slideSpans, regionIdentity } from './SlideSegments';
 import {
   applyParamToSelectedSpans, bakeSpanPoints, connTrueBeat,
-  countVisibleNodes, effectiveSpanParams, regenerateSpan, spanSignature,
+  countVisibleNodes, regenerateSpan,
 } from './SpanCurve';
 import { CURVE_PRECISIONS, EASING_FAMILIES, EASING_TYPES, type CurvePrecision, type EasingFamily, type EasingType } from './Easing';
 import {
@@ -19,7 +22,6 @@ import {
 import {
   clickOps,
   combineOps,
-  expandWholeSlideItems,
   selectionCoversHit,
   type ExecInput,
   type MatrixOp,
@@ -235,9 +237,6 @@ export interface CurveDraft {
 const samePos = (a: SlidePoint, b: SlidePoint) =>
   a.beat === b.beat && (a.subBeat || 0) === (b.subBeat || 0);
 
-const sameGridPos = (a: { beat: number; lane: number; subBeat?: number }, b: { beat: number; lane: number; subBeat?: number }) =>
-  a.beat === b.beat && a.lane === b.lane && (a.subBeat || 0) === (b.subBeat || 0);
-
 const isSlideLike = (n: ChartNote | undefined): n is SlideNote | LongNote =>
   !!n && (n.type === 'Slide' || n.type === 'Long');
 
@@ -246,8 +245,8 @@ const isSlideLike = (n: ChartNote | undefined): n is SlideNote | LongNote =>
  * `removeOverlappedNotes`（端点覆盖键型音符）+ `mergeChainWithSlides`（链端与既有滑条头/尾
  * 相接 = 合并，双向级联）；链自身的可见端点为 [start, end]，`hidden` 为调用方预烘焙的段内
  * 采样点（两击 = 缓动/模板烘焙；画笔 = 轨迹采样，可倒序反转后传入）；`param` = 新段参数
- * （画笔自由段传 null）。被消耗滑条的既有段参数按**段端点签名**找回（合并后序数平移不影响
- * 签名匹配），找不到签名的段退化为自由段。端点不相接任何滑条 = 独立新滑条（重叠位置合法）。
+ * （画笔自由段传 null）。被消耗滑条的既有段参数按**源段身份（`resolveIntactSpans`）**找回（合并后序数平移与同位重合不影响
+ * 源段匹配），被插断或修改的段退化为自由段。端点不相接任何滑条 = 独立新滑条（重叠位置合法）。
  * @returns 落子后的完整音符数组（合并结果写回首条被消耗滑条原下标，与普通两击路径同口径）
  */
 export function placeSpanWithCombination(
@@ -256,65 +255,44 @@ export function placeSpanWithCombination(
   end: { beat: number; lane: number; subBeat?: number },
   hidden: ConnectionNote[],
   param: SpanParam | null,
-  beatDisplay: number,
 ): ChartNote[] {
   const work = [...notes];
   removeOverlappedNotes(work, start);
   removeOverlappedNotes(work, end);
-  const merged = mergeChainWithSlides(work, [
+  const chain: ConnectionNote[] = [
     { beat: start.beat, lane: start.lane, subBeat: start.subBeat || 0 },
+    ...hidden,
     { beat: end.beat, lane: end.lane, subBeat: end.subBeat || 0 },
-  ]);
+  ];
+  const chainSources: (readonly NodeSource[] | undefined)[] = [
+    [{ kind: 'new', tag: 'start' }],
+    ...hidden.map(() => undefined),
+    [{ kind: 'new', tag: 'end' }],
+  ];
+  const merged = mergeChainWithSources(work, chain, chainSources);
 
   if (merged.consumed.length === 0) {
-    const connections: ConnectionNote[] = [
-      { beat: start.beat, lane: start.lane, subBeat: start.subBeat || 0 },
-      ...hidden,
-      { beat: end.beat, lane: end.lane, subBeat: end.subBeat || 0 },
-    ];
     const slide: SlideNote = {
       type: 'Slide',
-      connections,
+      connections: chain,
       ...(param ? { spanParams: { visibleCount: 2, bySpan: { 0: param } } } : {}),
     } as SlideNote;
     return [...work, slide];
   }
 
-  const conns = merged.connections;
-  let at = -1;
-  for (let i = 0; i + 1 < conns.length; i++) {
-    if (sameGridPos(conns[i]!, start) && sameGridPos(conns[i + 1]!, end)) { at = i; break; }
-  }
-  const finalConns = at >= 0
-    ? [...conns.slice(0, at + 1), ...hidden, ...conns.slice(at + 1)]
-    : conns;
-  const consumedSet = new Set(merged.consumed);
-  const sigParams = new Map<string, SpanParam>();
-  for (const idx of merged.consumed) {
-    const s = work[idx];
-    if (!s || (s.type !== 'Slide' && s.type !== 'Long')) continue;
-    const bySpan = effectiveSpanParams(s as SlideNote | LongNote);
-    const cs = (s as SlideNote | LongNote).connections;
-    slideSpans(cs).forEach((sp, i) => {
-      const p = bySpan[i];
-      if (p) sigParams.set(spanSignature(cs[sp.start]!, cs[sp.end]!, beatDisplay), p);
+  const finalConns = merged.connections;
+  const intactSpans = resolveIntactSpans(work, finalConns, merged.sources);
+  const bySpan = carriedSpanParams(work, intactSpans);
+  if (param) {
+    slideSpans(finalConns).forEach((sp, ordinal) => {
+      if (intactSpans.has(ordinal)) return;
+      const isNewChain =
+        merged.sources[sp.start]?.some((src) => src.kind === 'new' && src.tag === 'start') &&
+        merged.sources[sp.end]?.some((src) => src.kind === 'new' && src.tag === 'end');
+      if (isNewChain) bySpan[ordinal] = param;
     });
   }
-  const bySpan: Record<number, SpanParam> = {};
-  let last: ConnectionNote | null = null;
-  let ordinal = 0;
-  let chainOrdinal = -1;
-  for (const cn of finalConns) {
-    if (cn.hidden) continue;
-    if (last !== null) {
-      const carried = sigParams.get(spanSignature(last, cn, beatDisplay));
-      if (carried) bySpan[ordinal] = carried;
-      if (sameGridPos(last, start) && sameGridPos(cn, end)) chainOrdinal = ordinal;
-      ordinal++;
-    }
-    last = cn;
-  }
-  if (param && chainOrdinal >= 0) bySpan[chainOrdinal] = param;
+  const consumedSet = new Set(merged.consumed);
   const hasParams = Object.keys(bySpan).length > 0;
   const slide: SlideNote = {
     type: merged.type,
@@ -359,7 +337,7 @@ export function curveChainClickOps(
   const toBeat = connTrueBeat(end, beatDisplay);
   const baked = toBeat > fromBeat ? bakeSpanPoints(start, end, fromBeat, toBeat, param) : [];
   return [
-    { t: 'setNotes', notes: placeSpanWithCombination(notes, start, end, baked, param, beatDisplay) },
+    { t: 'setNotes', notes: placeSpanWithCombination(notes, start, end, baked, param) },
     { t: 'setCurveBuffer', draft: null },
     clearSel,
   ];
@@ -421,60 +399,20 @@ function selectedSpanOrdinals(
   return out;
 }
 
-/** 选区明确选中的既有段端点签名（组合路径下映射进产物，作为「本次选区选中」的判据） */
-function selectedSpanSigs(
-  notes: readonly ChartNote[],
-  selected: ReadonlyMap<number, ReadonlySet<number>>,
-  beatDisplay: number,
-): Set<string> {
-  const sigs = new Set<string>();
-  for (const [idx, ordinals] of selected) {
-    const n = notes[idx];
-    if (!isSlideLike(n)) continue;
-    const spans = slideSpans(n.connections);
-    for (const ordinal of ordinals) {
-      const sp = spans[ordinal];
-      if (sp) sigs.add(spanSignature(n.connections[sp.start]!, n.connections[sp.end]!, beatDisplay));
-    }
-  }
-  return sigs;
-}
-
-/** 被消耗滑条**全部既有段**的端点签名（产物中签名不在其中 = 新连段） */
-function consumedSpanSigs(
-  notes: readonly ChartNote[],
-  consumed: Iterable<number>,
-  beatDisplay: number,
-): Set<string> {
-  const sigs = new Set<string>();
-  for (const idx of consumed) {
-    const n = notes[idx];
-    if (!isSlideLike(n)) continue;
-    for (const sp of slideSpans(n.connections)) {
-      sigs.add(spanSignature(n.connections[sp.start]!, n.connections[sp.end]!, beatDisplay));
-    }
-  }
-  return sigs;
-}
-
 /**
  * 组合产物中需刷当前配置的段序数（`curveBoxOps` 与 `curveBoxGhostNotes` 共用）：
- * 新连段（签名不在任何被消耗滑条既有段中）∪ 本次选区明确选中的既有段；
+ * 新连段（未保留原段身份）∪ 本次选区明确选中的既有段；
  * 其余未选中且未被内部插入结点打断的既有段保持原形状与原参数。
  */
 function combinedApplyOrdinals(
   made: SlideNote | LongNote,
-  notes: readonly ChartNote[],
-  consumed: Iterable<number>,
+  intactSpans: ReadonlyMap<number, SpanOrigin> | undefined,
   selected: ReadonlyMap<number, ReadonlySet<number>>,
-  beatDisplay: number,
 ): Set<number> {
-  const oldSigs = consumedSpanSigs(notes, consumed, beatDisplay);
-  const selSigs = selectedSpanSigs(notes, selected, beatDisplay);
   const ordinals = new Set<number>();
-  slideSpans(made.connections).forEach((sp, ordinal) => {
-    const sig = spanSignature(made.connections[sp.start]!, made.connections[sp.end]!, beatDisplay);
-    if (!oldSigs.has(sig) || selSigs.has(sig)) ordinals.add(ordinal);
+  slideSpans(made.connections).forEach((_, ordinal) => {
+    const origin = intactSpans?.get(ordinal);
+    if (!origin || selected.get(origin.noteIndex)?.has(origin.ordinal)) ordinals.add(ordinal);
   });
   return ordinals;
 }
@@ -498,7 +436,7 @@ export function curveBoxOps(
 ): MatrixOp[] {
   if (items.length === 0) return [];
   const param = spanParamFromCurveConfig(config);
-  const comb = combineSelectionIntoSlide(notes, items, beatDisplay);
+  const comb = combineSelectionIntoSlide(notes, items);
   const newNotes = comb.shouldCombine ? comb.newNotes : notes;
   let changed = comb.shouldCombine;
   const selected = selectedSpanOrdinals(notes, items);
@@ -506,7 +444,7 @@ export function curveBoxOps(
   if (comb.shouldCombine && comb.slideIndex !== undefined) {
     const made = newNotes[comb.slideIndex];
     if (isSlideLike(made)) {
-      const applyOrdinals = combinedApplyOrdinals(made, notes, comb.consumed, selected, beatDisplay);
+      const applyOrdinals = combinedApplyOrdinals(made, comb.intactSpans, selected);
       const applied = applyParamToSelectedSpans(made, applyOrdinals, param, beatDisplay);
       if (!noteEqual(made, applied)) {
         replacements.set(made, applied);
@@ -545,7 +483,7 @@ export function curveBoxGhostNotes(
   beatDisplay: number,
 ): (SlideNote | LongNote)[] {
   if (items.length === 0) return [];
-  const combined = combineSelectionGhost(notes, items, beatDisplay);
+  const combined = combineSelectionGhost(notes, items);
   const param = config ? spanParamFromCurveConfig(config) : null;
   const consumed = combined?.consumed;
   const selected = selectedSpanOrdinals(notes, items);
@@ -555,7 +493,7 @@ export function curveBoxGhostNotes(
       // 缺少配置 = `combineOps` 档（纯组合）；被组合吸收的既有滑条不再单独预览
       out.push(combined.slide);
     } else {
-      const applyOrdinals = combinedApplyOrdinals(combined.slide, notes, combined.consumed, selected, beatDisplay);
+      const applyOrdinals = combinedApplyOrdinals(combined.slide, combined.intactSpans, selected);
       out.push(applyParamToSelectedSpans(combined.slide, applyOrdinals, param, beatDisplay) as SlideNote);
     }
   }
@@ -592,10 +530,9 @@ export function curveToolClickOps(
   const { notes, hit, pos, selectedItems, beatDisplay } = input;
   const hitInSelection = selectionCoversHit(hit, selectedItems);
   if (hitInSelection) {
-    const actionItems = expandWholeSlideItems(notes, selectedItems);
     const ops = input.curveConfig
-      ? curveBoxOps(notes, actionItems, input.curveConfig, beatDisplay)
-      : combineOps(notes, actionItems, beatDisplay);
+      ? curveBoxOps(notes, selectedItems, input.curveConfig, beatDisplay)
+      : combineOps(notes, selectedItems);
     if (ops.length > 0) {
       // issue 276：批量动作已消费这一击 → 挂起的首击锚点一并清理
       // （同 `combineOps` 的 setSlideBuffer 口径，避免留下悬空草稿）

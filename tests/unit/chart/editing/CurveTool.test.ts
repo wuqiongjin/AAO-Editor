@@ -1054,7 +1054,7 @@ describe('issue 09 四轮 · 画笔落子自动组合（placeSpanWithCombination
       { beat: 4, lane: 2, hidden: true as const },
       { beat: 4.5, lane: 1, hidden: true as const },
     ];
-    const result = placeSpanWithCombination(notes, { beat: 3, lane: 4 }, { beat: 5, lane: 0 }, hidden, null, 4);
+    const result = placeSpanWithCombination(notes, { beat: 3, lane: 4 }, { beat: 5, lane: 0 }, hidden, null);
     const slides = result.filter((n) => n.type === 'Slide') as SlideNote[];
     expect(slides).toHaveLength(1);
     const merged = slides[0]!;
@@ -1072,7 +1072,7 @@ describe('issue 09 四轮 · 画笔落子自动组合（placeSpanWithCombination
     const existing: SlideNote = { type: 'Slide', connections: [{ beat: 1, lane: 2, subBeat: 0 }, { beat: 2, lane: 3, subBeat: 0 }] };
     const result = placeSpanWithCombination(
       [bpmAt0, existing], { beat: 4, lane: 0 }, { beat: 5, lane: 1 },
-      [{ beat: 4.5, lane: 0.5, hidden: true }], null, 4,
+      [{ beat: 4.5, lane: 0.5, hidden: true }], null,
     );
     expect(result.filter((n) => n.type === 'Slide')).toHaveLength(2);
   });
@@ -1318,5 +1318,73 @@ describe('issue 279 · 组合（1=1）保参：新连段 + 选中既有段刷配
     expect(params[3]).toEqual({ kind: 'easing', ...CFG279 }); // 新连段 D→单键(5)
     expect(params[4]).toEqual(p1);                            // 级联滑条 (5)→(6) intact → 原配方
     expect(combined.connections.filter((c) => !c.hidden).map((c) => c.beat)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('issue 285 #4：curveToolClickOps 与 execCurveOps 对非单调 {kind:note} 滑条选区口径一致', () => {
+    const nonMono: SlideNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 3, lane: 0 },
+        { beat: 1, lane: 2 },
+        { beat: 2, lane: 4 },
+      ],
+    };
+    const notes: ChartNote[] = [bpmAt0, nonMono];
+    const sel: SelectionItem[] = [{ kind: 'note', noteIndex: 1 }];
+    const clickResult = clickOps({
+      tool: 'curve', notes, hit: { kind: 'slideNode', noteIndex: 1, connIndex: 0 },
+      pos: { beat: 3, lane: 0 }, slideBuffer: null, lastBpm: 120, clipboard: [],
+      chartEndBeat: 16, beatDisplay: 4, selectedItems: sel, curveDraft: null, curveConfig: CFG279,
+    });
+    const execResult = execCurveOps({
+      notes, selectedItems: sel, cursor: { beat: 3, lane: 0 },
+      slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG279, hit: null,
+    });
+    expect(clickResult).toEqual(execResult);
+
+    const hiddenSlide: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 1, lane: 1, hidden: true }, { beat: 2, lane: 2, hidden: true }],
+    };
+    const notesDeg: ChartNote[] = [bpmAt0, hiddenSlide, { type: 'Single', beat: 3, lane: 3, subBeat: 0 }];
+    const selDeg: SelectionItem[] = [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }];
+    const clickDeg = clickOps({
+      tool: 'curve', notes: notesDeg, hit: { kind: 'note', noteIndex: 2 },
+      pos: { beat: 3, lane: 3 }, slideBuffer: null, lastBpm: 120, clipboard: [],
+      chartEndBeat: 16, beatDisplay: 4, selectedItems: selDeg, curveDraft: null, curveConfig: CFG279,
+    });
+    const execDeg = execCurveOps({
+      notes: notesDeg, selectedItems: selDeg, cursor: { beat: 3, lane: 3 },
+      slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG279, hit: null,
+    });
+    expect(clickDeg).toEqual(execDeg);
+    expect(clickDeg.some((o) => o.t === 'setNotes')).toBe(true);
+  });
+
+  it('issue 285 #6：重合端点滑条组合应用曲线时按源段身份定位，不因坐标签名碰撞误刷未选中同位段', () => {
+    const coincident: SlideNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1 },
+        { beat: 1.5, lane: 2, hidden: true },
+        { beat: 2, lane: 3 },
+        { beat: 1, lane: 1 },
+        { beat: 2, lane: 3 }, // span 2 与 span 0 端点坐标完全重合，但未选中且无参数
+      ],
+      spanParams: { visibleCount: 4, bySpan: { 0: p0 } },
+    };
+    const notes: ChartNote[] = [bpmAt0, coincident, { type: 'Single', beat: 4, lane: 4, subBeat: 0 }];
+    const ops = boxSelectOps('curve', notes, [
+      { kind: 'slideRegion', noteIndex: 1, connIndex: 0 }, // 只选中 span 0
+      { kind: 'note', noteIndex: 2 },
+    ], [], CFG279, 4);
+    const combined = combinedSlide(ops);
+    const params = effectiveSpanParams(combined);
+    expect(params[0]).toEqual({ kind: 'easing', ...CFG279 }); // 选中段 0 刷当前配置
+    expect(params[1]).toBeUndefined();                         // 未选中段 1 原样无参
+    expect(params[2]).toBeUndefined();                         // 未选中同位段 2 保持原样无参，不被误刷
+    expect(params[3]).toEqual({ kind: 'easing', ...CFG279 }); // 新连段 (2,3)→(4,4)
   });
 });

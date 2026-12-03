@@ -10,6 +10,7 @@ import type { ChartNote, SelectionItem } from '@/src/chart/types';
 import type { CurveConfig, CurveDraft } from '@/src/chart/editing/CurveTool';
 import { curveBoxGhostNotes, spanParamFromCurveConfig } from '@/src/chart/editing/CurveTool';
 import { effectiveSpanParams, regenerateSpan } from '@/src/chart/editing/SpanCurve';
+import { combineSelectionGhost } from '@/src/chart/editing/SlideCombination';
 import { makeNoopCtx, makeRecordingCtx, propValues } from '@/tests/support/canvas';
 
 const bpm120 = [{ beat: 0, bpm: 120 }];
@@ -56,6 +57,7 @@ interface SceneOpts {
   slideOpacity?: number;
   /** issue 283：画笔轨迹预览（curve 态 penActive 时） */
   penPreview?: { connections: { beat: number; lane: number; subBeat?: number; hidden?: boolean }[] } | null;
+  beatDisplay?: number;
   penActive?: boolean;
 }
 
@@ -64,7 +66,8 @@ function scene(opts: SceneOpts) {
   const geometry = new ChartGeometry(bpm120, { endBeat: 100 } , SURFACE);
   const viewport = { scrollX: 0, scrollY: 0, scale: 1, virtualWidth: 0, virtualHeight: 0 };
   const notes: ChartNote[] = opts.notes ?? [];
-  const c = makeCoords(geometry, viewport, BEAT_DISPLAY, notes);
+  const bd = opts.beatDisplay ?? BEAT_DISPLAY;
+  const c = makeCoords(geometry, viewport, bd, notes);
   const cap: Capture = { renders: [], decorators: [], decoratorScales: [] };
   const at = opts.hover
     ? c.virtualToCanvas(c.getNoteVirtualX(opts.hover.lane), c.getNoteVirtualY(opts.hover.beat))
@@ -74,7 +77,7 @@ function scene(opts: SceneOpts) {
     viewport,
     surface: SURFACE,
     dpr: 1,
-    beatDisplay: BEAT_DISPLAY,
+    beatDisplay: bd,
     chartEndBeat: 100,
     notes,
     selectedItems: opts.selectedItems ?? [],
@@ -1149,6 +1152,36 @@ describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () =>
     });
     const rec = makeRecordingCtx();
     renderToolPreview(rec.proxy, live.c, live.rc);
+    expect(propValues(rec.calls, 'globalAlpha')).toContain(TOOL);
+  });
+
+  it('issue 285 #3：slide 态批量预览按源段身份保参（含 subBeat>0 与 beatDisplay=8 场景）', () => {
+    const sp = spanParamFromCurveConfig(CFG);
+    const notes: ChartNote[] = [
+      { type: 'Single', beat: 20, lane: 2, subBeat: 2 },
+      {
+        type: 'Slide',
+        connections: [
+          { beat: 24, lane: 4, subBeat: 0 },
+          { beat: 26, lane: 3, subBeat: 0, hidden: true },
+          { beat: 28, lane: 2, subBeat: 0 },
+        ],
+        spanParams: { visibleCount: 2, bySpan: { 0: sp } },
+      },
+    ];
+    const s = scene({
+      tool: 'slide',
+      hover: { lane: 2, beat: 20 },
+      notes,
+      hoverItem: { kind: 'note', noteIndex: 0 },
+      selectedItems: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      beatDisplay: 8,
+    });
+    const ghost = combineSelectionGhost(notes, s.rc.selectedItems);
+    expect(ghost).not.toBeNull();
+    expect(ghost?.slide.spanParams?.bySpan[1]).toEqual(sp);
+    const rec = makeRecordingCtx();
+    renderToolPreview(rec.proxy, s.c, s.rc);
     expect(propValues(rec.calls, 'globalAlpha')).toContain(TOOL);
   });
 });

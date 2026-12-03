@@ -1095,10 +1095,40 @@ describe('GestureSession · 右键双模态（issue 158）', () => {
     expect(hit).toBeTruthy();
     // issue 278：右键点删保留挂起的 slideBuffer / curveDraft（不发送清理 op）
     expect(r.ops).toEqual([
-      ...actionOnTargetsOps('delete', notes, resolveActionTargets(hit, [], notes)),
+      ...actionOnTargetsOps('delete', notes, resolveActionTargets(hit, [])),
       { t: 'closeBpmEditor' },
     ]);
     expect(s.getSnapshot().rightButtonHeld).toBe(false);
+  });
+
+  it('issue 285 #4：右键点删选区内音符时，同选区 {kind:note} 全 hidden 退化滑条一并移除', () => {
+    // 已知选区含同组 Single 与仅余全 hidden 连接点的退化 Slide，右键点删 Single 时走 selectedItems 直传并同时删掉退化 Slide
+    const notes: ChartNote[] = [
+      bpmNote(0, 120),
+      single(2, 50),
+      {
+        type: 'Slide',
+        connections: [
+          { beat: 50, lane: 4, subBeat: 0, hidden: true },
+          { beat: 52, lane: 4, subBeat: 0, hidden: true },
+        ],
+      },
+    ];
+    const selectedItems = [
+      { kind: 'note' as const, noteIndex: 1 },
+      { kind: 'note' as const, noteIndex: 2 },
+    ];
+    const { world, at, virt } = worldOf(notes, { surface: TALL_SURFACE, selectedItems });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(2, 50);
+    press(s, p, virt, { button: 2 });
+    const r = s.end(up(p, { button: 2 }));
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    expect(setNotes).toBeDefined();
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    expect(setNotes.notes.filter((n) => n.type !== 'BPM')).toEqual([]);
   });
 
   it('位移 8px → setNotes 删框内且 setSelection []', () => {

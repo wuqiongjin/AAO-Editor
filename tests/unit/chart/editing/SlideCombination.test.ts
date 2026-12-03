@@ -464,7 +464,7 @@ describe('issue 279 · slideRegion 触碰来源与组合保参', () => {
     const r = combineSelectionIntoSlide(notes, [
       { kind: 'slideNode', noteIndex: 0, connIndex: 0 },
       { kind: 'note', noteIndex: 1 },
-    ], 4);
+    ]);
     const s = r.newNotes[r.slideIndex!] as SlideNote;
     // A→B 未动 → 保参；B→C 被切开 → 旧签名消失，两侧新段无参
     expect(s.spanParams?.bySpan[0]).toEqual(p0);
@@ -505,5 +505,37 @@ describe('issue 279 · slideRegion 触碰来源与组合保参', () => {
     const s = r.newNotes[r.slideIndex!] as SlideNote;
     expect(s.connections.map(c => [c.beat, c.lane])).toEqual([[1, 1], [2, 2], [3, 3]]);
     expect(s.spanParams?.bySpan[1]).toEqual(pC);
+  });
+
+  it('issue 285 #6：重合端点滑条段按源段身份回收参数，不因 spanSignature 碰撞串用参数', () => {
+    const p0 = { kind: 'easing', family: 'sine', type: 'inOut', precision: 32 } as const;
+    // s1 含 1→2(p0)；级联滑条 s2 含 2→1→2（末段同位 1→2 但无参数）
+    const s1: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1, subBeat: 0 },
+        { beat: 1.5, lane: 2, subBeat: 0, hidden: true },
+        { beat: 2, lane: 3, subBeat: 0 },
+      ],
+      spanParams: { visibleCount: 2, bySpan: { 0: p0 } },
+    } as ChartNote;
+    const s2: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 2, lane: 3, subBeat: 0 },
+        { beat: 1, lane: 1, subBeat: 0 },
+        { beat: 2, lane: 3, subBeat: 0 },
+      ],
+    } as ChartNote;
+    const notes: ChartNote[] = [single(0, 0), s1, s2];
+    const r = combineSelectionIntoSlide(notes, [
+      { kind: 'note', noteIndex: 0 },
+      { kind: 'slideNode', noteIndex: 1, connIndex: 0 },
+    ]);
+    expect(r.shouldCombine).toBe(true);
+    const made = r.newNotes[r.slideIndex!] as SlideNote;
+    // span 0: 0→1（新）；span 1: s1 的 1→2（保 p0）；span 2: s2 的 2→1（无）；span 3: s2 的 1→2（必须保持无参）
+    expect(made.spanParams?.bySpan[1]).toEqual(p0);
+    expect(made.spanParams?.bySpan[3]).toBeUndefined();
   });
 });

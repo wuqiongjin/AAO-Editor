@@ -3,8 +3,8 @@ import { describe, it, expect } from 'vitest';
 import type { ConnectionNote, SlideNote, SpanEasingParam } from '@/src/chart/types';
 import {
   applyParamToAllSpans,
-  bakeEasingPoints, bakeSpanPoints, bendSpan, buildChainedSlide, buildPenSlide, effectiveSpanParams,
-  regenerateSpan, remapFreeSpanHidden, reprojectSpanParams, connTrueBeat, pinchWeight, smoothBendSpan,
+  bakeEasingPoints, bakeSpanPoints, bendSpan, buildChainedSlide, buildPenSlide, effectiveSpanParams, followSpanCurves,
+  regenerateSpan, remapFreeSpanHidden, remapVisibleIndex, reprojectSpanParams, connTrueBeat, pinchWeight, smoothBendSpan,
   mirrorSpanParam, pruneSpanParam,
 } from '@/src/chart/editing/SpanCurve';
 import { convertNotesToChartCode, convertChartCodeToNotes, validateChartCode } from '@/src/chart/editing/ChartConverter';
@@ -51,9 +51,11 @@ describe('issue 09 · bakeEasingPoints（Bestdori 生成语义）', () => {
     expect(bakeEasingPoints({ lane: 1 }, { lane: 2 }, 1, 1 + 1 / 64, param({ precision: 16 }))).toHaveLength(0);
   });
 
-  it('connTrueBeat：beat 十进制 + subBeat/beatDisplay 细分', () => {
+  it('connTrueBeat：beat 十进制 + subBeat/beatDisplay 细分（负 subBeat 归 0，beatDisplay<=0 兜底 1）', () => {
     expect(connTrueBeat({ beat: 1.25 }, 4)).toBe(1.25);
     expect(connTrueBeat({ beat: 1, subBeat: 2 }, 4)).toBe(1.5);
+    expect(connTrueBeat({ beat: 1, subBeat: -2 }, 4)).toBe(1);
+    expect(connTrueBeat({ beat: 1, subBeat: 2 }, 0)).toBe(3);
   });
 });
 
@@ -822,5 +824,47 @@ describe('issue 225 · mirrorSpanParam & pruneSpanParam 工具函数', () => {
       },
     };
     expect(pruneSpanParam(sSingle, 0)).toBeUndefined();
+  });
+
+  it('issue 285 #1：remapVisibleIndex 前段删去 hidden 后不短路错指后续可见结点', () => {
+    const origConns: ConnectionNote[] = [
+      { beat: 1, lane: 1 },
+      { beat: 1.5, lane: 3, hidden: true },
+      { beat: 2, lane: 5 }, // B（ci=2，可见序数 1）
+      { beat: 3, lane: 2 }, // C（ci=3，可见序数 2）
+    ];
+    const newConns: ConnectionNote[] = [
+      { beat: 1, lane: 5 },
+      { beat: 2, lane: 5 }, // B（新 ci=1）
+      { beat: 3, lane: 2 }, // C（新 ci=2，恰好占住原 ci=2）
+    ];
+    expect(remapVisibleIndex(newConns, origConns, 2)).toBe(1);
+    expect(remapVisibleIndex(origConns, origConns, 2)).toBe(2);
+  });
+
+  it('issue 285 #2：followSpanCurves 仅重烘焙单端移动段，未动段与两端同动段原样保真', () => {
+    const untouchedHidden: ConnectionNote = { beat: 1.5, lane: -1.5, hidden: true };
+    const orig: SlideNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 0 },
+        untouchedHidden,
+        { beat: 2, lane: 0 },
+        { beat: 2.5, lane: 2, hidden: true },
+        { beat: 3, lane: 4 },
+      ],
+      spanParams: {
+        visibleCount: 3,
+        bySpan: {
+          0: { kind: 'template', templateId: 'arc', precision: 16, mirrored: true },
+          1: param(),
+        },
+      },
+    };
+    const nextConns = orig.connections.map((c, idx) => (idx === 4 ? { ...c, beat: 4 } : { ...c }));
+    const out = followSpanCurves(orig, nextConns, new Set([4]), { beatDisplay: 4 });
+    expect(out.connections[1]).toBe(nextConns[1]); // 未动段 hidden 原对象引用搬运，未被重烘焙 clamp
+    expect(out.connections.filter((c) => c.hidden && c.beat > 2).length).toBe(31); // 段 1 按新跨度重烘焙（2 拍 × 1/16 → 31 点）
+    expect(out.spanParams?.bySpan[0]).toEqual(orig.spanParams!.bySpan[0]);
   });
 });

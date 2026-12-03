@@ -1693,4 +1693,98 @@ describe('planDragMove · 纵向刚体贴边（issue 277）', () => {
     expect(smooth.ghost).toBeUndefined();
     expect(smooth.notes).toBe(notes);
   });
+
+  it('issue 285 #1：重烘焙缩减 hidden 后，选区重映射不短路错指未动结点触发伪自碰撞', () => {
+    const notes: ChartNote[] = [{
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1 },
+        { beat: 1.0625, lane: 1.1, hidden: true },
+        { beat: 1.125, lane: 2, hidden: true },
+        { beat: 1.1875, lane: 3.5, hidden: true },
+        { beat: 1.25, lane: 5 }, // B (4)
+        { beat: 2, lane: 2 },    // C (5)
+        { beat: 3, lane: 4 },    // D (6)
+        { beat: 4, lane: 3 },    // E (7)
+      ],
+      spanParams: { visibleCount: 5, bySpan: { 0: { kind: 'easing', family: 'sine', type: 'in', precision: 16 } } },
+    }];
+    const sel: SelectionItem[] = [
+      { kind: 'slideNode', noteIndex: 0, connIndex: 0 },
+      { kind: 'slideNode', noteIndex: 0, connIndex: 5 },
+    ];
+    const r = planDragMove(notes, sel, { dBeat: 0.125, dLane: 0 }, { chartEndBeat: 16, beatDisplay: 8 });
+    expect(r.ok).toBe(true);
+    expect(r.items).toEqual([
+      { kind: 'slideNode', noteIndex: 0, connIndex: 0 },
+      { kind: 'slideNode', noteIndex: 0, connIndex: 3 }, // C 从 5 映射到 3，不指到 5(E)
+    ]);
+  });
+
+  it('issue 285 #2：拖单端重烘焙时不连带洗掉未动段的 ADR-0014 越界 hidden 采样点', () => {
+    const notes: ChartNote[] = [{
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 0 }, // A
+        { beat: 2, lane: -2, hidden: true }, // 段 0 未动且含有限越界 hidden
+        { beat: 3, lane: 0 }, // B
+        { beat: 4, lane: 2, hidden: true },
+        { beat: 5, lane: 4 }, // C（仅拖它）
+      ],
+      spanParams: {
+        visibleCount: 3,
+        bySpan: {
+          0: { kind: 'template', templateId: 'arc', precision: 16, mirrored: true },
+          1: { kind: 'easing', family: 'quad', type: 'in', precision: 16 },
+        },
+      },
+    }];
+    const r = planDragMove(notes, [{ kind: 'slideNode', noteIndex: 0, connIndex: 4 }], { dBeat: 1, dLane: 0 }, B);
+    expect(r.ok).toBe(true);
+    const conns = (r.notes[0] as SlideNote).connections;
+    expect(conns[1]).toEqual({ beat: 2, lane: -2, hidden: true }); // 段 0 原样保留，不被 clamp 回 0
+    expect(conns[conns.length - 1]!.beat).toBe(6);
+  });
+
+  it('issue 285 #5：beatDisplay=192 大位移拖动存量越界音符有界收敛且不漏窄合法区间', () => {
+    let calls = 0;
+    const boundedIn = (end: number) => (b: number) => {
+      calls++;
+      return b >= -1e-6 && b <= end + 1e-6;
+    };
+
+    // A：越过末端 500 拍往下拖过原点到 -50（totalSteps = 105,600）→ 精确定位 beat 0，判定次数有界
+    calls = 0;
+    const rA = planDragMove([single(500, 2)], noteSel(0), { dBeat: -550, dLane: 0 }, {
+      chartEndBeat: 100, beatDisplay: 192, startBeat: 0, isBeatInBounds: boundedIn(100),
+    });
+    expect(rA.ok).toBe(true);
+    expect(rA.notes[0]).toMatchObject({ beat: 0, lane: 2 });
+    expect(calls).toBeLessThanOrEqual(4096);
+
+    // B：起点与落点全越界且全过程无合法点（totalSteps = 192,000）→ 快速回弹
+    calls = 0;
+    const rB = planDragMove([single(500, 2)], noteSel(0), { dBeat: 1000, dLane: 0 }, {
+      chartEndBeat: 1, beatDisplay: 192, startBeat: 0, isBeatInBounds: boundedIn(1),
+    });
+    expect(rB.ok).toBe(false);
+    expect(rB.reason).toBe('out-of-bounds');
+    expect(calls).toBeLessThanOrEqual(4096);
+
+    // C：0.5 拍极窄合法区 [0, 0.5] 嵌在 5000 拍大拖拽里 → 靠边界种子探测不跨漏
+    calls = 0;
+    const rC = planDragMove([single(-2000, 2)], noteSel(0), { dBeat: 5000, dLane: 0 }, {
+      chartEndBeat: 0.5, beatDisplay: 192, startBeat: 0, isBeatInBounds: boundedIn(0.5),
+    });
+    expect(rC.ok).toBe(true);
+    expect((rC.notes[0] as { beat: number }).beat).toBeCloseTo(0.5, 9);
+    expect(calls).toBeLessThanOrEqual(4096);
+  });
+
+  it('issue 285 #5：极小合法拍位移（> 1e-10 且 <= 1e-6）不被误归零，仅抹平浮点残差', () => {
+    const notes: ChartNote[] = [single(1, 2)];
+    const r = planDragMove(notes, noteSel(0), { dBeat: 1e-8, dLane: 0 }, B);
+    expect(r.ok).toBe(true);
+    expect((r.notes[0] as { beat: number }).beat).toBeCloseTo(1 + 1e-8, 12);
+  });
 });

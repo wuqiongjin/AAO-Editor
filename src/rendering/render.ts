@@ -21,7 +21,6 @@ import { bandPolygonAt, rasterBandRuns, splitBandAtFolds, type BandRasterClipCss
 import { previewSpanConnections } from '../chart/editing/SpanCurve';
 import { curveBoxGhostNotes, spanParamFromCurveConfig } from '../chart/editing/CurveTool';
 import { combineSelectionGhost } from '../chart/editing/SlideCombination';
-import { expandWholeSlideItems } from '../chart/editing/ToolActionMatrix';
 import { bufferSizeFor } from './rasterScale';
 import type { RenderTarget } from './RenderTarget';
 import { drawGutterLabel, drawBpmSummary, layoutGutterLabel, layoutGutterLabelRight, layoutBpmGutter, clampGutterLabelX, clampGutterLabelRightX, clampGutterLabelY, bpmGutterYIntersectsCanvas, bpmLabelAnchorY, measureGutterLabelWidth, GUTTER_LABEL_FONT_PX } from './gutterLabels';
@@ -1485,9 +1484,9 @@ function drawSlideCurveBatchPreview(
   } else {
     const hit = previewHoverHit(rc);
     if (!hit || !selectionCoversHit(hit, rc.selectedItems)) return null;
-    // 与执行同源：curve 的单击档先展开整条滑条（`curveToolClickOps`），slide 的
-    // `combineSelectionIntoSlide` 直接把整条 `{kind:'note'}` 滑条当吸入来源。
-    items = curving ? expandWholeSlideItems(rc.notes, rc.selectedItems) : rc.selectedItems;
+    // 与执行同源：`curveBoxOps`（`curveToolClickOps`）与 `combineSelectionIntoSlide`
+    // 均原生支持 `{kind:'note'}` 整条滑条，不再展开（issue 285 #4）。
+    items = rc.selectedItems;
   }
 
   let ghosts: ChartNote[];

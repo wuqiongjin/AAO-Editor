@@ -667,7 +667,7 @@ export class GestureSession {
     if (!hit) return this.result();
     // issue 278：右键点删保留纯坐标的两击锚点（slideBuffer / curveDraft），可中途修错。
     return this.result([
-      ...actionOnTargetsOps('delete', w.notes, resolveActionTargets(hit, w.selectedItems, w.notes)),
+      ...actionOnTargetsOps('delete', w.notes, resolveActionTargets(hit, w.selectedItems)),
       { t: 'closeBpmEditor' },
     ]);
   }
@@ -864,7 +864,7 @@ export class GestureSession {
     const stroke = raw ? finalizePenStrokeCommit(pen.start, raw, w.beatDisplay) : null;
     if (!stroke) return [];
     const samples = stroke.middles.map((s) => ({ beat: s.beat, lane: s.lane, hidden: true as const }));
-    const notes = placeSpanWithCombination(w.notes, stroke.from, stroke.to, samples, null, w.beatDisplay);
+    const notes = placeSpanWithCombination(w.notes, stroke.from, stroke.to, samples, null);
     const ops: GestureOp[] = [{ t: 'setNotes', notes }];
     if (w.curveDraft) ops.push({ t: 'setCurveBuffer', draft: null });
     if (w.slideBuffer) ops.push({ t: 'setSlideBuffer', point: null });

@@ -106,8 +106,8 @@ function mirrorOne(
   else delete next.spanParams;
 
   if (noteEqual(note, next)) return { note };
-  // 只有重烘焙增删 hidden（可见序数不变、下标平移）才需要重映射选区 connIndex
-  const connRemap = follow.connections.length !== conns.length
+  // 只有重烘焙产出新连接数组（可见序数不变、下标可能平移，含总长恰巧不变的场景）才需要重映射选区 connIndex
+  const connRemap = follow.connections !== nextConns
     ? (ci: number) => remapVisibleIndex(follow.connections, conns, ci)
     : undefined;
   return { note: next, connRemap };

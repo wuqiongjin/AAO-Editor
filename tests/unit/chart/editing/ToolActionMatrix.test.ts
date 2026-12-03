@@ -298,10 +298,9 @@ describe('§2 delete/mirror 单击', () => {
 // 这是 §2 原则 6「非指针态单击 = 清选区」的新例外：这一击被选区消费 → 不清（清不清由动作自身决定）。
 describe('issue 88 命中 ∈ 选区 → 整片执行', () => {
   it('resolveActionTargets：命中 ∈ 选区取整片；否则只取命中；无命中取空', () => {
-    const notes: ChartNote[] = [single(1, 1), single(2, 2), single(3, 3)];
-    expect(resolveActionTargets(noteSel(1)[0], noteSel(0, 1, 2), notes)).toEqual(noteSel(0, 1, 2));
-    expect(resolveActionTargets(noteSel(2)[0], noteSel(0, 1), notes)).toEqual(noteSel(2));
-    expect(resolveActionTargets(null, noteSel(0), notes)).toEqual([]);
+    expect(resolveActionTargets(noteSel(1)[0], noteSel(0, 1, 2))).toEqual(noteSel(0, 1, 2));
+    expect(resolveActionTargets(noteSel(2)[0], noteSel(0, 1))).toEqual(noteSel(2));
+    expect(resolveActionTargets(null, noteSel(0))).toEqual([]);
   });
 
   it('delete：命中 ∈ 选区 → 整片删除 + 清选区', () => {
@@ -371,7 +370,7 @@ describe('issue 88 命中 ∈ 选区 → 整片执行', () => {
   it('右键删除（画布侧同源调用）：命中 ∈ 选区 → 整片删除', () => {
     const notes: ChartNote[] = [single(1, 1), single(2, 2), single(3, 3)];
     const hit: SelectionItem = { kind: 'note', noteIndex: 1 };
-    expect(actionOnTargetsOps('delete', notes, resolveActionTargets(hit, noteSel(0, 1), notes)))
+    expect(actionOnTargetsOps('delete', notes, resolveActionTargets(hit, noteSel(0, 1))))
       .toEqual([
         { t: 'setNotes', notes: [single(3, 3)] },
         { t: 'setSelection', items: [] },
@@ -549,7 +548,7 @@ describe('issue 254 Ctrl+左键整条选中后再点端点 → 整片执行', ()
   });
 
   it('右键点删：命中被 {kind:note} 覆盖 → 整条删除', () => {
-    expect(actionOnTargetsOps('delete', notes, resolveActionTargets(hitStart, ctrlSel, notes)))
+    expect(actionOnTargetsOps('delete', notes, resolveActionTargets(hitStart, ctrlSel)))
       .toEqual([
         { t: 'setNotes', notes: [] },
         { t: 'setSelection', items: [] },
@@ -1139,6 +1138,24 @@ describe('issue 281 · 动作族执行键（Ctrl+Q/K/T/C/X）无选区回落 hov
       ]);
       expect(execDeleteOps({ notes, selectedItems: noteSel(0), hit })).toEqual([
         { t: 'setNotes', notes: [bpm(0, 120), single(4, 3), bpm(6, 150)] },
+        { t: 'setSelection', items: [] },
+      ]);
+    });
+
+    it('issue 285 #4：resolveActionTargets 不展开整条滑条，全 hidden 退化滑条可被右键点删正常移除', () => {
+      const hiddenSlide: ChartNote = {
+        type: 'Slide',
+        connections: [
+          { beat: 1, lane: 1, hidden: true },
+          { beat: 2, lane: 2, hidden: true },
+        ],
+      };
+      const notesWithHidden = [hiddenSlide, single(4, 3)];
+      const sel = noteSel(0, 1);
+      const targets = resolveActionTargets(noteSel(1)[0], sel);
+      expect(targets).toEqual(sel);
+      expect(actionOnTargetsOps('delete', notesWithHidden, targets)).toEqual([
+        { t: 'setNotes', notes: [] },
         { t: 'setSelection', items: [] },
       ]);
     });

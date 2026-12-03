@@ -197,10 +197,9 @@ export function slideSecondClickOps(
  *  组合是一次性动作 → 完成后**清空选区**（§2 原则 4 的例外，三轮修订：来源已消耗、
  *  结果滑条不自动进入选中态，避免"组合后多出选中描边"）；
  *  顺带清两击锚点（其位置可能已被本次组合消耗，保留会产生悬空端点）。
- *  issue 279：透传 `beatDisplay` 给 `combineSelectionIntoSlide`，使既有段的
- *  `spanParams` 按精确真拍位签名回收（缺省 4 兼容旧调用）。 */
-export function combineOps(notes: ChartNote[], items: SelectionItem[], beatDisplay = 4): MatrixOp[] {
-  const r = combineSelectionIntoSlide(notes, items, beatDisplay);
+ *  issue 279 / 285 #6：既有段 `spanParams` 由 `combineSelectionIntoSlide` 按源段身份回收。 */
+export function combineOps(notes: ChartNote[], items: SelectionItem[]): MatrixOp[] {
+  const r = combineSelectionIntoSlide(notes, items);
   if (!r.shouldCombine) return [];
   return [
     { t: 'setNotes', notes: r.newNotes },
@@ -265,7 +264,7 @@ export function clickOps(input: ClickInput): MatrixOp[] {
   // 作用域只到**非放置类**工具：键型 / Slide / 粘贴是栅格位放置，BPM 线不拦放置
   //（否则 lane 0 上恰好有 BPM 的拍就永远放不下音符）。
   if (hit && hitIsBpm(notes, hit)) {
-    if (tool === 'delete') return actionOnTargetsOps('delete', notes, resolveActionTargets(hit, selectedItems, notes));
+    if (tool === 'delete') return actionOnTargetsOps('delete', notes, resolveActionTargets(hit, selectedItems));
     // issue 256：复制 / 剪切对 BPM 走镜像档（受限：无效果、清选区、不写剪贴板）
     if (tool === 'bpm' || tool === 'mirror' || tool === 'copy' || tool === 'cut') return [clearSel];
   }
@@ -289,7 +288,7 @@ export function clickOps(input: ClickInput): MatrixOp[] {
     // 直接复用框选矩阵 slide 行的同一入口 `combineOps`（§4 组合，**同拍横向合法**，与框选组合一致）。
     // 来源 <2 时 `combineOps` 返回空 → 回落到下面的两击直放（可组合就组合，否则当普通单击）。
     if (hitInSelection) {
-      const ops = combineOps(notes, actionItems, beatDisplay);
+      const ops = combineOps(notes, actionItems);
       if (ops.length > 0) return ops;
     }
     // 非法位置点击 = 取消待连接锚点（issue 57 bug2 语义保留）+ 清选区
@@ -403,13 +402,13 @@ export function boxSelectOps(
   if (tool === 'bpm') return [];
   // issue 72：粘贴态在画布侧**根本不启动框选**（`canStartMarquee`），此处只是兜底无效果
   if (tool === 'paste') return [];
-  if (tool === 'slide') return combineOps(notes, items, beatDisplay ?? 4); // §4 组合成滑条
+  if (tool === 'slide') return combineOps(notes, items); // §4 组合成滑条
   // issue 09 验收反馈 #7：曲线工具态框选（Shift+拖）= 按选区精确粒度应用当前曲线配置
   // （issue 279：≥2 来源先组合并保参，未选中既有段保形保参）
   // （配置/beatDisplay 缺席时兜底退回纯组合，与 S2 口径一致）
   if (tool === 'curve') {
     if (curveConfig && beatDisplay !== undefined) return curveBoxOps(notes, items, curveConfig, beatDisplay);
-    return combineOps(notes, items, beatDisplay ?? 4);
+    return combineOps(notes, items);
   }
   if (tool === 'delete') {
     // issue 71 例外（用户拍板 A）：删除是"批量执行"不是建选区 → 被整条框住的 BPM 线照删。
@@ -442,10 +441,9 @@ export function boxSelectOps(
  * 是否额外清理悬垂 UI 态（Slide 锚点 / BPM 就地编辑框）——那是 UI 态，不进矩阵。
  */
 /**
- * issue 88 / 254：单击的**目标集合** —— 该工具的"待作用对象"。
- * 命中项 ∈ 当前选区（含被整条 `{kind:'note'}` 覆盖的子件）→ 作用于**整片选区**；
- * 否则只作用于被点那一个（issue 83 现状）。`notes` 用于把整条滑条展开成结点+段
- * （`keyTargetsFromItems` 会跳过 `{kind:'note'}` 滑条）。
+ * issue 88 / 254 / 285 #4：单击的**目标集合** —— 供删除路径（右键点删 / 删除工具点 BPM 线）使用。
+ * 命中项 ∈ 当前选区（含被整条 `{kind:'note'}` 覆盖的子件）→ 作用于**整片选区**（保留 `{kind:'note'}`
+ * 原样，不展开成子件——全 hidden 退化滑条才不会被展开成空数组）；否则只作用于被点那一个（issue 83）。
  *
  * 这是 §2 原则 6「非指针态单击 = 清选区」的**新例外**：这一击被选区消费 → 不清，
  * 清不清由动作自身决定（删除清 / 镜像→ 选区 = 镜像产物 / 键型保留 / 组合清）。
@@ -453,11 +451,10 @@ export function boxSelectOps(
 export function resolveActionTargets(
   hit: SelectionItem | null,
   selectedItems: readonly SelectionItem[],
-  notes: readonly ChartNote[],
 ): SelectionItem[] {
   if (!hit) return [];
   if (!selectionCoversHit(hit, selectedItems)) return [hit];
-  return expandWholeSlideItems(notes, selectedItems);
+  return [...selectedItems];
 }
 
 /** 动作族作用于一组目标条目（删除 / 剪切 → 清选区；镜像 / 复制 → 选区 = 本次产物） */
@@ -657,7 +654,7 @@ export interface ExecInput {
 /** §3 Ctrl+E：有选区 → 组合（<2 无事发生，不落两击档）；无选区 → 光标处临时端点（与鼠标两击共用 buffer） */
 export function execSlideOps(input: ExecInput): MatrixOp[] {
   const { notes, selectedItems, cursor, slideBuffer, chartEndBeat } = input;
-  if (selectedItems.length > 0) return combineOps(notes, selectedItems, input.beatDisplay ?? 4);
+  if (selectedItems.length > 0) return combineOps(notes, selectedItems);
   if (!cursor || cursor.beat > chartEndBeat + 1e-6) return [];
   const point: SlidePoint = { beat: cursor.beat, lane: cursor.lane, subBeat: 0 };
   // 与 clickOps 同口径：挂锚点也清选区（§2 原则 6），且与 curveDraft 互斥

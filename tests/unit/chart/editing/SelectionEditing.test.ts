@@ -467,6 +467,77 @@ describe('mirrorSelection · issue 273 边界', () => {
     expect(rSlide.changed).toBe(false);
     expect(rSlide.notes[0]).toBe(straight);
   });
+
+  it('issue 285 #1：5 结点滑条前段退化去 hidden 后，选区 C 不短路错跳到 E', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1 }, // A (0)
+        { beat: 1.3, lane: 1, hidden: true },
+        { beat: 1.7, lane: 5, hidden: true },
+        { beat: 2, lane: 5 }, // B (3)
+        { beat: 3, lane: 2 }, // C (4)
+        { beat: 4, lane: 4 }, // D (5)
+        { beat: 5, lane: 3 }, // E (6)
+      ],
+      spanParams: { visibleCount: 5, bySpan: { 0: { kind: 'template', templateId: 'step', precision: 16 } } },
+    };
+    const r = horizontalMirrorSelection([s], [node(0), node(4)], { beatDisplay: 4 });
+    expect((r.notes[0] as any).connections).toHaveLength(5);
+    expect(r.selection).toEqual([node(0), node(2)]);
+  });
+
+  it('issue 285 #1：前段减 hidden、后段等量增 hidden（总长不变）镜像后，中间结点 connIndex 精确跟随', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 5 }, // A (0)
+        { beat: 2, lane: 5 }, // B (1)
+        { beat: 2.3, lane: 5, hidden: true },
+        { beat: 2.7, lane: 1, hidden: true },
+        { beat: 3, lane: 1 }, // C (4)
+      ],
+      spanParams: {
+        visibleCount: 3,
+        bySpan: {
+          0: { kind: 'template', templateId: 'step', precision: 16, densityScale: 0.5 },
+          1: { kind: 'template', templateId: 'step', precision: 16, densityScale: 0.5 },
+        },
+      },
+    };
+    const r = horizontalMirrorSelection([s], [node(1)], { beatDisplay: 4 });
+    const conns = (r.notes[0] as any).connections;
+    expect(conns).toHaveLength(5); // 等长：段 0 增 2 hidden，段 1 减 2 hidden
+    expect(r.selection).toEqual([node(3)]); // B 从 1 移到 3，不能留在 hidden 下标 1
+    expect(conns[3].hidden).toBeUndefined();
+    expect(conns[3].lane).toBe(1);
+  });
+
+  it('issue 285 #2：多段滑条一段两端同动含越界 hidden + 另一段单端移动 → 仅单端段重烘焙，越界段不 clamp', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 6 }, // A (0)
+        { beat: 2, lane: 8, hidden: true }, // 两端同动：镜像应到 -2，不得被 clamp 成 0
+        { beat: 3, lane: 6 }, // B (2)
+        { beat: 4, lane: 6, hidden: true },
+        { beat: 5, lane: 4 }, // C (4，不选)
+      ],
+      spanParams: {
+        visibleCount: 3,
+        bySpan: {
+          0: { kind: 'template', templateId: 'arc', precision: 16 },
+          1: { kind: 'easing', family: 'quad', type: 'in', precision: 16 },
+        },
+      },
+    };
+    const r = horizontalMirrorSelection([s], [node(0), node(2)], { beatDisplay: 4 });
+    const conns = (r.notes[0] as any).connections;
+    expect(conns[0].lane).toBe(0);
+    expect(conns[1]).toMatchObject({ beat: 2, lane: -2, hidden: true });
+    expect((r.notes[0] as any).spanParams.bySpan[0].mirrored).toBe(true);
+    expect((r.notes[0] as any).spanParams.bySpan[1]).toEqual({ kind: 'easing', family: 'quad', type: 'in', precision: 16 });
+  });
 });
 
 // ---- remapSelection（ADR-0008 §2.4 批量后选区保留；Issue 55）----
