@@ -622,7 +622,8 @@ export function curveToolClickOps(
     if (input.slideBuffer) ops.push({ t: 'setSlideBuffer', point: null });
     return ops;
   }
-  return curveChainClickOps(notes, draft, point, input.curveConfig!, beatDisplay, clearSel);
+  if (!input.curveConfig) return [{ t: 'setCurveBuffer', draft: null }, clearSel];
+  return curveChainClickOps(notes, draft, point, input.curveConfig, beatDisplay, clearSel);
 }
 
 /**

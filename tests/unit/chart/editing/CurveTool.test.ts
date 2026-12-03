@@ -176,6 +176,8 @@ describe('issue 09 · 画笔采样（beat 单调 = 数据模型硬约束；方�
     expect(penAppendSamples({ beat: 1.5, lane: 3 }, { beat: 2, lane: 1 }, 0.25, -1).samples).toEqual([]);
     // 尚未落采样（|delta| < step）→ 方向保持未定
     expect(penAppendSamples({ beat: 1, lane: 0 }, { beat: 1.1, lane: 2 }, 0.25, 0)).toEqual({ samples: [], dir: 0 });
+    // 纯横向零拍差 → 方向同样保持未定（不得误锁正向 1）
+    expect(penAppendSamples({ beat: 1, lane: 0 }, { beat: 1, lane: 2 }, 0.25, 0)).toEqual({ samples: [], dir: 0 });
   });
 
   it('lane 钳制 0..6（自由段小数但不越界）', () => {
@@ -1012,6 +1014,24 @@ describe('issue 278 · execCurveOps 批量档的曲线草稿清理', () => {
       { t: 'setSelection', items: [] },
       { t: 'setSlideBuffer', point: null },
     ]);
+  });
+
+  it('curveToolClickOps：已挂草稿但 curveConfig 为 null → 安全清草稿与选区且不抛异常（issue 284 #4）', () => {
+    const ops = clickOps({
+      tool: 'curve',
+      notes: [bpmAt0],
+      hit: null,
+      pos: { beat: 4, lane: 2 },
+      slideBuffer: null,
+      lastBpm: 120,
+      clipboard: [],
+      chartEndBeat: 16,
+      beatDisplay: 4,
+      selectedItems: [{ kind: 'note', noteIndex: 0 }],
+      curveDraft: { points: [{ beat: 2, lane: 1, subBeat: 0 }], params: {}, noteIndex: null },
+      curveConfig: null,
+    });
+    expect(ops).toEqual([{ t: 'setCurveBuffer', draft: null }, { t: 'setSelection', items: [] }]);
   });
 });
 

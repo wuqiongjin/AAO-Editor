@@ -136,6 +136,8 @@ export interface RenderCtx {
   penPending?: boolean;
   /** issue 282 v3：pending 期间锁定的按下点（lane + 吸附拍位） */
   penPendingPos?: { lane: number; preciseBeat: number } | null;
+  /** issue 284 #3：按在既有滑条段上进入 pending 时锁定的段（不漂移到邻段、不灭） */
+  penPendingRegion?: SelectionItem | null;
   /** issue 09 验收反馈 #6：画笔手势进行中（按下~松手）——端点幽灵让位给画笔光标，起手首采样前也不显示 */
   penActive?: boolean;
   spriteIcon: CanvasSpriteIcon;

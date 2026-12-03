@@ -171,6 +171,24 @@ describe('Slide 工具态 hover 幽灵（issue 65④）', () => {
     expect(s.cap.renders).toHaveLength(1);
     expect(s.cap.renders[0]).toMatchObject({ src: endpoint.src, x: endpoint.x, y: endpoint.y });
   });
+
+  it('issue 284 · W 态触发画笔（penActive）拖动期间暂隐 Ctrl+E 实心锚点，未成条取消后可恢复', () => {
+    const sActive = scene({
+      tool: 'curve', hover: null,
+      slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+      penActive: true,
+    });
+    renderSlideBuffer(stubCtx, sActive.c, sActive.rc);
+    expect(sActive.cap.renders).toHaveLength(0);
+
+    const sRestored = scene({
+      tool: 'curve', hover: null,
+      slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
+      penActive: false,
+    });
+    renderSlideBuffer(stubCtx, sRestored.c, sRestored.rc);
+    expect(sRestored.cap.renders).toHaveLength(1);
+  });
 });
 
 describe('越界冻结的放置/链式 live 预览（issue 09 九轮 #2：freezeGestureCursor 消费侧）', () => {
@@ -495,6 +513,25 @@ describe('issue 282 v3 · 画笔按下未起笔（pending）锁定按下点', ()
     });
     renderToolPreview(stubCtx, s.c, s.rc);
     expect(s.cap.renders).toHaveLength(0);
+  });
+
+  it('issue 284 #2 + A1：W 态挂起跨工具 slideBuffer 后进入 penPending（无论按在段上或空白），slideBuffer live 预览继续跟随实时光标不闪断', () => {
+    const buf = { beat: 36, lane: 1, subBeat: 0 };
+    for (const penPendingPos of [null, { lane: 2, preciseBeat: 40 }]) {
+      const s = scene({
+        tool: 'curve',
+        hover: { lane: 4, beat: 48 },
+        slideBuffer: buf,
+        penPending: true,
+        penPendingPos,
+      });
+      renderToolPreview(stubCtx, s.c, s.rc);
+      const atHover = s.c.virtualToCanvas(s.c.getNoteVirtualX(4), s.c.getNoteVirtualY(48, 0));
+      expect(s.cap.renders.some((r) => {
+        const cfg = r as { canvasX: number; canvasY: number };
+        return cfg.canvasX === atHover.x && cfg.canvasY === atHover.y;
+      })).toBe(true);
+    }
   });
 });
 

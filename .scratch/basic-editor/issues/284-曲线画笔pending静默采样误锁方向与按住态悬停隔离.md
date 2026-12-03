@@ -1,7 +1,7 @@
 # 284 · 曲线画笔 pending 静默采样误锁方向、跨工具草稿闪断与按住态悬停隔离
 
 Type: bug
-Status: open
+Status: resolved（2026-12-04 已实现 + 锁测 + 双轴 `/code-review` 收口）
 Blocked by: none
 Related: [ADR-0002 §4](../../../docs/adr/0002-快捷键系统与自定义配置.md) · [ADR-0008](../../../docs/adr/0008-工具交互机制.md) · [ADR-0009 §3](../../../docs/adr/0009-SP绿条与段曲线模型.md) · [278](./278-右键与拖拽手势下的幽灵抑制、框选高亮隔离及曲线草稿清理边界.md) · [280](./280-跨工具CtrlE与ShiftW草稿锚点及移动幽灵预览.md) · [282](./282-曲线工具画笔误触.md) · [283](./283-曲线工具悬停滑条段去幽灵改描边与SP幽灵带体半透明化.md)
 
@@ -48,14 +48,36 @@ Related: [ADR-0002 §4](../../../docs/adr/0002-快捷键系统与自定义配置
 - **待确认 B（联动 #3）**：`W` 态直接按在既有 `slideRegion` A 上进入 `penPending` 后，若未起笔前鼠标移出 A 擦到 B，描边是「锁定在按下点 A 不漂移（直到起笔转 `penActive` 或松手）」，还是「离开 A 即灭、绝不亮 B」？前者更贴合「松手必改 A」的所见即所得，后者更贴合「光标已离开 A」直觉，需在实现时结合 `GestureSnapshot` 复杂度评估。
 - **待调查 C（联动 #1）**：pending 期间发生视口缩放/滚动后再触发 200ms+8px 起笔时，`rawTrail` 应存画布坐标还是按当时视口已换算的 `PenPoint`（保留 issue 282 v3「按当时视口转 chart 坐标」的既有意图），需在写锁测前核实 `onViewportChange` 交互。
 
-## 锁测（规划）
+## 锁测（已落盘）
 
 1. `tests/unit/chart/editing/GestureSession.test.ts`：
-   - `precision = 64` 下按下先反向移动 2px（`< 200ms`）→ 200ms 后正向移动 50px → 正常起笔、方向锁定为正向、产出完整正向自由段（回归 P0-1）；
-   - `curveClickHeld` / `penPending` 期间触发 `onViewportChange` → 锁定落点同步清理（回归 P2-4）。
-2. `tests/unit/rendering/render/GhostPreview.test.ts`：
-   - `armedTool === 'curve'` + `slideBuffer !== null` + `penPending: true, penPendingPos: null` → `renderSlideDraftPreview` 照常渲染不消失（回归 P1-1）。
-3. `tests/unit/rendering/render/SelectionVisual.test.ts`：
-   - `penPending`（按在段 A 上）或 `curveClickHeld` 期间 `hoverItem` 指向邻段 B / 其他音符 → B 不亮 `hover` 描边（回归 P1-4）。
-4. `tests/unit/chart/editing/CurveTool.test.ts`：
-   - `curveToolClickOps` 在 `curveDraft !== null` 且 `curveConfig: null` 时安全清草稿、不抛异常（回归 P1-7）。
+   - `1/64` 精度下 pending 期间反向微抖 2px（`< 200ms`）→ arm 后正向划出曲线 → 正常起笔并锁定正向、产出正向自由段（回归 #1）；
+   - pending 先反向抖动再横向回正到起点 1 步以内起笔 → 清掉亚步长抖动、保持 `dir = 0` 不被旧抖动锁反（回归 #1 边界）；
+   - 按在 `slideRegion` A 上进入 pending → 快照 `penPendingRegion` 锁定 A，`end`/`cancel`/`onToolChange`/起笔同步清空（回归 #3 B1）；
+   - `penPending`（空白与 `slideRegion`）与 `curveClickHeld` 期间触发 `onViewportChange` → 解除按下点视觉锁定（`CLEARED_CURVE_HOLD`，恢复跟随实时光标不断流），同时仍作废单击、阻止框选且续拖仍可起笔（回归 #5 方案 A）。
+2. `tests/unit/chart/editing/CurveTool.test.ts`：
+   - `penAppendSamples` 零拍差且 `dir === 0` 时返回 `{ samples: [], dir: 0 }` 不误锁 `1`（回归 #1）；
+   - `curveToolClickOps` 在 `curveDraft !== null` 且 `curveConfig: null` 时安全清草稿与选区、不抛异常（回归 #4）。
+3. `tests/unit/rendering/render/GhostPreview.test.ts`：
+   - `armedTool === 'curve'` + `slideBuffer !== null` + `penPending: true`（无论 `penPendingPos: null` 或非空）→ `renderSlideDraftPreview` 继续跟随实时光标不闪断（回归 #2 + A1）；
+   - `W` 态触发画笔（`penActive === true`）拖动期间，`renderSlideBuffer` 暂隐 `Ctrl+E` 实心锚点，未成条取消归 `false` 后恢复（回归用户实测追加）。
+4. `tests/unit/rendering/render/SelectionVisual.test.ts`：
+   - `penPending` 按在段 A 锁定 `penPendingRegion` 时，`hoverItem` 漂移到邻段 B / 单键 C 仍只亮 A；视口作废清 `penPendingRegion: null` 后灭；空白 `penPending` / `penActive` / `curveClickHeld` 均屏蔽 live `hover`（回归 #3 + B1 + #5）。
+5. `tests/unit/rendering/cache/HighZoomPausedHover.test.ts`：
+   - 瓦片模式下无选区且 `hoverItem = null` 时，`penPendingRegion` 锁定段仍触发 `renderSelectionOverlay` 描边（`/code-review` Spec 评审补齐）。
+
+## Comments
+
+- **2026-12-03（代码调研补充根因）**：
+  - #1 另查出两处放大/同源点：① `pen.start.beat` 为 `snapChartPos` 量化拍位而 `samplePen` 取未量化 `rawBeat`，当落点偏网格线且 `precision = 64` 时哪怕纯横向微动 1px 也可能因量化差 `>= 1/64` 提前锁错方向；② `CanvasGesture.ts` `penAppendSamples` 在 `dir === 0 && |delta| <= 1e-9` 时错返回 `dir: 1`（已收口为返回 `dir: 0`）。
+- **2026-12-03（用户拍板待确认 A / B 及 C 口径定案）**：
+  - **待确认 A → A1**：`W` 态挂起 `Ctrl+E`（`slideBuffer`）后进入 `penPending`（无论按在段上还是空白处），`slideBuffer` live 预览统一继续跟随实时光标 `livePos`（与 `E` 态一致）。
+  - **待确认 B → B1**：`W` 态按在既有 `slideRegion` A 上进入 `penPending` 时，浅黄描边锁定在 A 上不熄灭也不亮邻段 B/其它音符，直到起笔或松手（所见即所得）。
+  - **待调查 C**：pending 阶段按**当时视口**将每次移动转成 `{ target: PenPoint, maxBeats }` 存入 `pendingTrail`；起笔帧净拍差 `>= stepBeat` 时定方向并回放，`< stepBeat` 时清空亚步长抖动保持 `dir = 0`。
+- **2026-12-04（实现 + 双轴 `/code-review` 收口）**：
+  - Spec 评审检出 `src/rendering/pipeline/noteLayerCache.ts:1161` 瓦片模式叠加层门控漏判 `penPendingRegion`，已补齐 `|| (rc.penPending && rc.penPendingRegion != null)` 与锁测；Standards 评审建议抽取 `GestureSession.ts` `CLEARED_CURVE_HOLD` 常量消除 6 处重复重置字段，已同步收敛。
+  - 验证：`tsc -p tsconfig.app.json --noEmit` 0 错误；相关文件 ESLint 0 error（仅 `FinalVirtualCanvas.tsx` 存量 hook warning）；全量 `npm test` 490/491 文件（5990/5991 用例）通过，仅 `tests/perf/SimChartScale.test.ts` 在并发下触发 31ms vs 20ms 阈值，单独复跑 3/3 通过。
+- **2026-12-04（用户手工验收反馈追加调整）**：
+  - **#5 改为方案 A（防幽灵闪断回退）**：此前在 `onViewportChange` 仅清 `lockedCurvePos: null` 而保留 `curveClickHeld: true`，会导致滚轮缩放时 `curveDraft` 缓动连线预览突然消失、松手再闪回（违背 issue 278 连续性原则）。改为 `onViewportChange`（`!this.moved`）直接下发 `CLEARED_CURVE_HOLD` 解除按下点视觉锁定，使预览平滑跟随实时光标，同时保留内部 `this.curveClick` / `this.pen` 占位（仍按 issue 197 作废单击、不进入框选、续拖可起笔）。
+  - **追加视觉收口（`W` 态 `Ctrl+E` + `penActive`）**：`renderSlideBuffer` 在 `rc.armedTool === 'curve' && rc.penActive` 时暂隐 `Ctrl+E` 实心锚点，避免画笔拖动中旁边残留孤立端点；若中途 `Esc` / 无效笔画取消未成条，`penActive` 归 `false` 后自然恢复。
+  - 复验：`tsc -p tsconfig.app.json --noEmit` 0 错误；改动文件 ESLint 0 error（仅存量 hook warning）；定向 5 文件 282 测全绿；全量 `npm test` 489/491 文件（5990/5992 用例）通过，并发竞争导致的两条耗时敏感用例（`tests/perf/SimChartScale.test.ts`、`tests/dom/preview/VideoExportFlow.test.tsx`）单独复跑 44/44 全通过。

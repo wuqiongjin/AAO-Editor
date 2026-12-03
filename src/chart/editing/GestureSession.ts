@@ -42,6 +42,7 @@ import {
   nextBpmGutterAction,
   type DragAnchor,
   type BpmGutterHit,
+  type PenPoint,
 } from './CanvasGesture';
 
 /** 画笔光标（验收反馈 #6）：内联 data-uri SVG（铅笔、笔尖为热点） */
@@ -100,6 +101,8 @@ export interface GestureSnapshot {
   penPending: boolean;
   /** issue 282 v3：pending 期间锁定的按下点（= 未起笔松手单击的真实落点） */
   penPendingPos: { lane: number; preciseBeat: number } | null;
+  /** issue 284 #3：按在既有滑条段上进入 pending 时锁定的段（不漂移到邻段、不灭） */
+  penPendingRegion: SelectionItem | null;
 }
 
 export interface GestureResult {
@@ -187,6 +190,8 @@ type PenState = {
   armed: boolean;
   /** issue 282 v3：arm 时刻的指针画布坐标（armed 后 8px 确认的基准） */
   armPx: { x: number; y: number } | null;
+  /** issue 284 #1：pending 阶段按当时视口换算的原始轨迹点（起笔帧才定方向并回放采样） */
+  pendingTrail: { target: PenPoint; maxBeats: number }[];
 };
 
 /**
@@ -205,6 +210,14 @@ type DragMoveCacheEntry = {
   result: DragMoveResult;
 };
 
+const CLEARED_CURVE_HOLD = {
+  lockedCurvePos: null,
+  curveClickHeld: false,
+  penPending: false,
+  penPendingPos: null,
+  penPendingRegion: null,
+} as const;
+
 const emptySnapshot = (): GestureSnapshot => ({
   dragGhost: null,
   dragging: false,
@@ -213,10 +226,7 @@ const emptySnapshot = (): GestureSnapshot => ({
   selectionBox: null,
   rightButtonHeld: false,
   cursorStyle: '',
-  lockedCurvePos: null,
-  curveClickHeld: false,
-  penPending: false,
-  penPendingPos: null,
+  ...CLEARED_CURVE_HOLD,
 });
 
 export interface GestureStartAnchor {
@@ -379,10 +389,7 @@ export class GestureSession {
         dragging: false,
         penPreview: null,
         penActive: false,
-        lockedCurvePos: null,
-        curveClickHeld: false,
-        penPending: false,
-        penPendingPos: null,
+        ...CLEARED_CURVE_HOLD,
       });
       this.host.attachWindow();
       return this.result();
@@ -392,7 +399,7 @@ export class GestureSession {
     }
     this.patchSnap({
       dragGhost: null, dragging: false, penPreview: null, penActive: false, selectionBox: null,
-      lockedCurvePos: null, curveClickHeld: false, penPending: false, penPendingPos: null,
+      ...CLEARED_CURVE_HOLD,
     });
     this.start = { x: input.x, y: input.y, vx: input.vx, vy: input.vy, pos };
     this.moved = false;
@@ -420,15 +427,16 @@ export class GestureSession {
     // - 按住满 200ms 惰性 arm（以本次 move 前最近一次指针位置为基准）；
     // - arm 后单轴 8px、或按下点欧氏 24px 才真正起笔；未起笔松手保持 moved=false → 单击。
     if (this.pen && !this.moved) {
-      this.samplePen(input.x, input.y, false);
+      this.recordPendingPen(input.x, input.y);
       if (!this.pen.armed && this.penElapsed() >= PEN_ARM_MS) {
         this.pen.armed = true;
         this.pen.armPx = prevPx ?? { x: input.x, y: input.y };
       }
       if (!this.penCanStart(input.x, input.y)) return this.result();
       this.moved = true;
+      this.replayPendingPen();
       this.activatePenVisual();
-      this.patchSnap({ penPending: false, penPendingPos: null });
+      this.patchSnap({ penPending: false, penPendingPos: null, penPendingRegion: null });
       // issue 282 Q6：选区在**真正起笔**这一帧才清（按下/arm 均不提前清，单击结果不变）。
       const ops: GestureOp[] = w.selectedItems.length > 0 ? [{ t: 'setSelection', items: [] }] : [];
       this.refreshPenPreview();
@@ -507,10 +515,7 @@ export class GestureSession {
       penActive: false,
       selectionBox: null,
       cursorStyle: '',
-      lockedCurvePos: null,
-      curveClickHeld: false,
-      penPending: false,
-      penPendingPos: null,
+      ...CLEARED_CURVE_HOLD,
     });
     this.host.detachWindow();
 
@@ -559,10 +564,7 @@ export class GestureSession {
       selectionBox: null,
       rightButtonHeld: false,
       cursorStyle: '',
-      lockedCurvePos: null,
-      curveClickHeld: false,
-      penPending: false,
-      penPendingPos: null,
+      ...CLEARED_CURVE_HOLD,
     });
     this.host.detachWindow();
     return { ...this.result(), consumed: true };
@@ -585,6 +587,10 @@ export class GestureSession {
         const pos = geometry.posOfVirtualY(v.y, viewport.scale);
         this.start = { x: cursor.x, y: cursor.y, vx: v.x, vy: v.y, pos };
       }
+      // issue 284 #5（方案 A）：视口变化已使未起笔的本次单击作废，解除按下点视觉锁定
+      // 恢复跟随实时光标（不断流、不闪回）；保留 this.curveClick / this.pen 占位拦截框选或允许起笔。
+      if (this.curveClick) this.curveClick.pos = null;
+      this.patchSnap(CLEARED_CURVE_HOLD);
       return this.result();
     }
 
@@ -620,10 +626,7 @@ export class GestureSession {
           penPreview: null,
           penActive: false,
           cursorStyle: dropPenCursor ? '' : this.snap.cursorStyle,
-          lockedCurvePos: null,
-          curveClickHeld: false,
-          penPending: false,
-          penPendingPos: null,
+          ...CLEARED_CURVE_HOLD,
         });
       }
     }
@@ -716,6 +719,7 @@ export class GestureSession {
       // 按下点命中既有滑条段时，单击语义是「重烘焙该段」而非「挂锚点」——
       // pending 期间不画端点幽灵，避免把整段重烘焙的单击画成挂锚点（所见即所得）。
       const pressHit = intent.hit;
+      const pendingRegion = pressHit?.kind === 'slideRegion' ? pressHit : null;
       this.pen = {
         start: { beat: intent.start.beat, lane: intent.start.lane, subBeat: 0 },
         samples: [],
@@ -727,13 +731,15 @@ export class GestureSession {
         pressAt: this.nowMs(),
         armed: false,
         armPx: null,
+        pendingTrail: [],
       };
       this.patchSnap({
         penPreview: null,
         penPending: true,
-        penPendingPos: pressHit?.kind === 'slideRegion'
+        penPendingPos: pendingRegion
           ? null
           : { lane: intent.start.lane, preciseBeat: intent.start.beat },
+        penPendingRegion: pendingRegion,
       });
     }
     return ops;
@@ -762,12 +768,11 @@ export class GestureSession {
     return hasMovedBeyondThreshold(pen.armPx, { x: cx, y: cy }, PEN_THRESHOLD_PX);
   }
 
-  /** issue 282 v3：pending 阶段 `publish=false` 只静默累积采样，不刷新预览。 */
-  private samplePen(mouseX: number, mouseY: number, publish = true): void {
+  /** 按当时视口把光标换算为画笔采样点与跨层 Δy 上限（pending 记录与实时采样共用）。 */
+  private resolvePenStep(mouseX: number, mouseY: number): { target: PenPoint; maxBeats: number } | null {
     const w = this.requireWorld();
     const pen = this.pen;
-    if (!pen) return;
-    const step = 1 / w.curveConfig.precision;
+    if (!pen) return null;
     const oracle = (cx: number, cy: number) =>
       penCursorAt({ geometry: w.geometry, viewport: w.viewport, beatDisplay: w.beatDisplay }, w.chartEndBeat, cx, cy);
     const prevCanvasY = pen.lastValid.y;
@@ -784,16 +789,57 @@ export class GestureSession {
         pen.lastValid = { x: hit.x, y: hit.y };
       }
     }
-    if (!target) return;
+    if (!target) return null;
     const maxBeats = penMaxBeatsForCanvasDy(
       { geometry: w.geometry, viewport: w.viewport }, target.beat, Math.abs(mouseY - prevCanvasY));
-    const { samples: appended, dir } = penAppendSamples(pen.last, target, step, pen.dir, maxBeats);
+    return { target, maxBeats };
+  }
+
+  private appendPenStep(pen: PenState, stepBeat: number, entry: { target: PenPoint; maxBeats: number }): void {
+    const { samples: appended, dir } = penAppendSamples(pen.last, entry.target, stepBeat, pen.dir, entry.maxBeats);
     pen.dir = dir;
     for (const s of appended) {
       pen.samples.push(s);
       pen.last = s;
     }
-    if (publish) this.refreshPenPreview();
+  }
+
+  /** issue 284 #1：pending 阶段只按当时视口记录原始轨迹点，不提前写 pen.dir。 */
+  private recordPendingPen(mouseX: number, mouseY: number): void {
+    const pen = this.pen;
+    if (!pen) return;
+    const step = this.resolvePenStep(mouseX, mouseY);
+    if (step) pen.pendingTrail.push(step);
+  }
+
+  /** issue 284 #1：真正起笔帧以净拍差定方向并回放 pendingTrail（净拍差不足 1 步则清掉亚步长抖动）。 */
+  private replayPendingPen(): void {
+    const w = this.requireWorld();
+    const pen = this.pen;
+    if (!pen || pen.pendingTrail.length === 0) return;
+    const stepBeat = 1 / w.curveConfig.precision;
+    const endPt = pen.pendingTrail[pen.pendingTrail.length - 1]!.target;
+    const netBeat = endPt.beat - pen.start.beat;
+    if (Math.abs(netBeat) < stepBeat) {
+      pen.pendingTrail = [];
+      return;
+    }
+    pen.dir = netBeat > 0 ? 1 : -1;
+    for (const entry of pen.pendingTrail) {
+      this.appendPenStep(pen, stepBeat, entry);
+    }
+    pen.pendingTrail = [];
+  }
+
+  /** 已起笔：实时采样并刷新画笔轨迹预览。 */
+  private samplePen(mouseX: number, mouseY: number): void {
+    const w = this.requireWorld();
+    const pen = this.pen;
+    if (!pen) return;
+    const entry = this.resolvePenStep(mouseX, mouseY);
+    if (!entry) return;
+    this.appendPenStep(pen, 1 / w.curveConfig.precision, entry);
+    this.refreshPenPreview();
   }
 
   /** issue 282 v3：按当前采样序列刷新画笔轨迹预览（起笔帧回溯 pending 采样后复用）。 */

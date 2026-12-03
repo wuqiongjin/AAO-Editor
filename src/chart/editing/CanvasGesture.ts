@@ -455,13 +455,13 @@ export function penAppendSamples(
     stepBeat: number,
     dir: 0 | 1 | -1,
     maxBeatsThisFrame = Number.POSITIVE_INFINITY,
-): { samples: PenPoint[]; dir: 1 | -1 } {
+): { samples: PenPoint[]; dir: 0 | 1 | -1 } {
     const delta = cursor.beat - last.beat;
     if (stepBeat <= 0 || Math.abs(delta) <= 1e-9) {
-        return { samples: [], dir: dir === 0 ? 1 : (dir as 1 | -1) };
+        return { samples: [], dir };
     }
     const locked: 1 | -1 = dir !== 0 ? dir : delta > 0 ? 1 : -1;
-    if (dir !== 0 && (delta > 0 ? 1 : -1) !== dir) return { samples: [], dir: dir as 1 | -1 };
+    if (dir !== 0 && (delta > 0 ? 1 : -1) !== dir) return { samples: [], dir };
     // 跨层跳变步：不补中间点（issue 106 修法 6）——补的话画布上会凭空多出一段手没画过的尖峰。
     // 判据要带上一个 step 的余量：`delta` 是"距上一个已落采样点"的位移（慢速绘制时它天然带
     // 最多一个 step 的滞后），而 `maxBeatsThisFrame` 只覆盖"本帧的 Δ 画布 y"——不加余量会把
@@ -477,7 +477,7 @@ export function penAppendSamples(
         out.push({ beat, lane: clampLane(last.lane + (cursor.lane - last.lane) * t) });
     }
     // 第一步采样落地才锁方向——此前的小幅抖动不主导整笔方向
-    if (out.length === 0) return { samples: [], dir: dir as 1 | -1 };
+    if (out.length === 0) return { samples: [], dir };
     return { samples: out, dir: locked };
 }
 

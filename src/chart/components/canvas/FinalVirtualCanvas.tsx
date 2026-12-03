@@ -428,8 +428,14 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
     // issue 56 c)：hover 命中项 —— 只在 hoverPos 变化时重算（findItemAt 不进每帧渲染路径，C6）。
     // noteSize 与点选/工具点击同口径，否则命中盒与视觉不符；hidden 结点由 findItemAt 侧跳过（A6）。
     const hoverItem = useMemo(() => {
-        // issue 278：框选 / 拖拽期间无单件 hover（只认框选命中集与既有选区）。
-        if (gestureSnap.selectionBox || gestureSnap.dragging) return null;
+        // issue 278 / 284 #3：框选 / 拖拽 / 曲线按住态无 live 单件 hover，避免按住微移时误亮其它音符/段。
+        if (
+            gestureSnap.selectionBox ||
+            gestureSnap.dragging ||
+            gestureSnap.penPending ||
+            gestureSnap.penActive ||
+            gestureSnap.curveClickHeld
+        ) return null;
         if (!hoverPos) return null;
         const deps = hitDeps();
         const hit = findItemAt(hoverPos.cx, hoverPos.cy, deps);
@@ -439,7 +445,11 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             return findBpmLineAt(hoverPos.cx, hoverPos.cy, deps);
         }
         return null;
-    }, [hoverPos, geometry, viewport, beatDisplay, notes, display.noteSize, armedTool, gestureSnap.rightButtonHeld, gestureSnap.selectionBox, gestureSnap.dragging]);
+    }, [
+        hoverPos, geometry, viewport, beatDisplay, notes, display.noteSize, armedTool,
+        gestureSnap.rightButtonHeld, gestureSnap.selectionBox, gestureSnap.dragging,
+        gestureSnap.penPending, gestureSnap.penActive, gestureSnap.curveClickHeld,
+    ]);
 
     // 坐标变换（薄封装，保持既有调用签名不变；内部均为 O(log BPM) 缓存查询）
     const getScaledVirtualBounds = (scale: number) => geometry.scaledVirtualBounds(scale);
@@ -791,6 +801,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             curveClickHeld: sessionSnap.curveClickHeld,
             penPending: sessionSnap.penPending,
             penPendingPos: sessionSnap.penPendingPos,
+            penPendingRegion: sessionSnap.penPendingRegion,
             spriteIcon: spriteIcon.current,
             noteIcons,
             zoomGesture: performance.now() < zoomGestureUntilRef.current, // 手势期间瓦片只 blit（issue 10）

@@ -39,6 +39,8 @@ interface Opts {
   penActive?: boolean;
   penPending?: boolean;
   penPendingPos?: { lane: number; preciseBeat: number } | null;
+  penPendingRegion?: SelectionItem | null;
+  curveClickHeld?: boolean;
 }
 
 /** 收集本次描边（视口 scale=1 / scrollY=0，传入的全部音符都视为可见） */
@@ -60,6 +62,8 @@ function outlinesOf(o: Opts): SelectionOutline[] {
     penActive: o.penActive ?? false,
     penPending: o.penPending ?? false,
     penPendingPos: o.penPendingPos ?? null,
+    ...(o.penPendingRegion !== undefined ? { penPendingRegion: o.penPendingRegion } : {}),
+    curveClickHeld: o.curveClickHeld ?? false,
     hoverPos: null,
     hoverItem: o.hover ?? null,
     clipboard: [],
@@ -351,6 +355,49 @@ describe('hover 描边层级（issue 56 c）', () => {
       notes, hover: regionHover, armedTool: 'curve', penPending: true, penPendingPos: null,
     });
     expect(pressedOnRegion.map(o => o.mode)).toEqual(['hover']);
+  });
+
+  it('issue 284 #3 + B1：penPending 按在段 A 时锁亮 A、不亮邻段 B/单键；空白 pending / curveClickHeld / penActive / 视口作废均屏蔽 live hover', () => {
+    const notes = [
+      slide([{ lane: 0, beat: 10 }, { lane: 0, beat: 14 }]),
+      slide([{ lane: 3, beat: 10 }, { lane: 3, beat: 14 }]),
+      single(12, 5),
+    ];
+    const segA: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
+    const segB: SelectionItem = { kind: 'slideRegion', noteIndex: 1, connIndex: 0 };
+    const noteC: SelectionItem = { kind: 'note', noteIndex: 2 };
+
+    // 1. 按在段 A 进入 penPending 后拖擦到邻段 B 或单键 C → 只亮 A（不熄灭、也不漂移亮 B/C）
+    for (const driftHover of [segB, noteC, null]) {
+      const out = outlinesOf({
+        notes, hover: driftHover, armedTool: 'curve',
+        penPending: true, penPendingPos: null, penPendingRegion: segA,
+      });
+      expect(out).toHaveLength(1);
+      expect(out[0]!.shape).toBe('quad');
+      expect(out[0]!.mode).toBe('hover');
+    }
+
+    // 2. 视口变化作废后（penPendingRegion: null, penPendingPos: null）→ 不画段描边也不画 live hover
+    expect(outlinesOf({
+      notes, hover: segB, armedTool: 'curve',
+      penPending: true, penPendingPos: null, penPendingRegion: null,
+    })).toHaveLength(0);
+
+    // 3. 空白 penPending / penActive / curveClickHeld → 无论 hover 指向单键还是段，均不画 hover 描边
+    for (const h of [noteC, segA]) {
+      expect(outlinesOf({
+        notes, hover: h, armedTool: 'curve',
+        penPending: true, penPendingPos: { lane: 2, preciseBeat: 8 }, penPendingRegion: null,
+      })).toHaveLength(0);
+      expect(outlinesOf({
+        notes, hover: h, armedTool: 'curve', penActive: true,
+      })).toHaveLength(0);
+      expect(outlinesOf({
+        notes, hover: h, armedTool: 'curve', curveClickHeld: true,
+        curveDraft: { points: [{ beat: 8, lane: 2, subBeat: 0 }] },
+      })).toHaveLength(0);
+    }
   });
 
   it('issue 276：复制 / 剪切悬停已选中的段 → selected + hover 两圈；右键按住仍优先 danger', () => {

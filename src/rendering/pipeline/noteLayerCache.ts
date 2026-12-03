@@ -1158,7 +1158,8 @@ export function createNoteLayerCache(options: {
     // F1：选中/hover 叠加层（瓦片不含选中态，O(选中∩可见) 逐帧绘制，与瓦片 blit 逐像素对齐）
     // issue 67：`|| rc.selectionBox` —— 框选手势期间 selectedItems 还是空的（选区要等 mouseup）、
     // hoverItem 也常为 null，漏了这一项会让"框选实时预览"整个不画（首版就栽在这里）。
-    if (rc.selectedItems.length > 0 || rc.hoverItem || rc.selectionBox) {
+    // issue 284 #3：按在滑条段上进入 penPending 时 hoverItem 已置 null，需由 penPendingRegion 触发描边。
+    if (rc.selectedItems.length > 0 || rc.hoverItem || rc.selectionBox || (rc.penPending && rc.penPendingRegion != null)) {
       const c = getFrameCoords();
       renderSelectionOverlay(ctx, c, rc, c.getVisibleNotes());
     }

@@ -374,7 +374,22 @@ function curveRegionHoverActive(rc: RenderCtx): boolean {
   return rc.armedTool === 'curve' && !rc.penActive
     && rc.slideBuffer == null
     && !(rc.curveDraft?.points.length)
-    && !(rc.penPending && rc.penPendingPos != null);
+    && !(rc.penPending && (rc.penPendingPos != null || rc.penPendingRegion === null));
+}
+
+/**
+ * issue 284 #3：按住态（框选/拖拽/草稿第二击/画笔起笔与 pending）下隔离 live hover：
+ * - `curveClickHeld` / `penActive` / `selectionBox` / `dragging`：一律不画 live hover；
+ * - `penPending`：显式传入 `penPendingRegion` 时锁定该按下段（不灭、不漂移到邻段或其它音符）；
+ *   未传时保持旧口径仅在 `penPendingPos == null` 兜底 `hoverItem`。
+ */
+function resolveOutlineHover(rc: RenderCtx): SelectionItem | null {
+  if (rc.selectionBox || rc.dragging || rc.curveClickHeld || rc.penActive) return null;
+  if (rc.penPending) {
+    if (rc.penPendingRegion !== undefined) return rc.penPendingRegion;
+    return rc.penPendingPos != null ? null : hoverItemForRender(rc);
+  }
+  return hoverItemForRender(rc);
 }
 
 /**
@@ -383,8 +398,8 @@ function curveRegionHoverActive(rc: RenderCtx): boolean {
  */
 export function collectSelectionOutlines(c: Coords, rc: RenderCtx, visibleNotes: { note: ChartNote; index: number }[]): SelectionOutline[] {
   const sel = buildSelectionSets(rc);
-  // issue 278：框选 / 拖拽期间屏蔽单件 hover —— 只认选框命中集与既有选区，避免框外擦边误亮。
-  const hover = (rc.selectionBox || rc.dragging) ? null : hoverItemForRender(rc);
+  // issue 278 / 284 #3：框选 / 拖拽 / 曲线按住态屏蔽无关 live hover，避免漂移误亮。
+  const hover = resolveOutlineHover(rc);
   // issue 67：框选预览集（按住未松手期间实时算"框里有什么"），null = 无框选手势
   const preview = buildPreviewSets(rc);
   if (sel.notes.size === 0 && sel.slideNodes.size === 0 && sel.slideRegions.size === 0 && !hover && !preview) return [];
@@ -946,6 +961,9 @@ function renderAnchorSprite(
  */
 export function renderSlideBuffer(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
   if (!rc.slideBuffer) return;
+  // issue 284 验收追加：W 态进入画笔拖动（penActive）期间暂隐 Ctrl+E 实心锚点，
+  // 避免画笔旁残留孤立端点；中途 Esc / 无效笔画取消未成条时 penActive 归 false 自然恢复。
+  if (rc.armedTool === 'curve' && rc.penActive) return;
   renderAnchorSprite(ctx, c, rc, rc.slideBuffer);
 }
 
@@ -1613,7 +1631,7 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
   // 按下点命中既有滑条段时不画端点（单击是重烘焙该段，lock 为 null 且不回落到 hover）。
   let pos;
   if (lockedCurvePos) pos = lockedCurvePos;
-  else if (penPending) pos = rc.penPendingPos ?? null;
+  else if (penPending && !hasSlideAnchor) pos = rc.penPendingPos ?? null;
   else {
     pos = freezeGestureCursor(
       livePos,

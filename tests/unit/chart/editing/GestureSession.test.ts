@@ -742,7 +742,7 @@ describe('GestureSession · 画笔编排（issue 282 v3：200ms arm + 8px 确认
     expect(r.ops.some((op) => op.t === 'setNotes')).toBe(false);
   });
 
-  it('按下点命中既有滑条段：pending 不画端点幽灵（lock 为 null），松手单击走段重烘焙而非挂锚点', () => {
+  it('按下点命中既有滑条段：pending 不画端点幽灵（lock 为 null）、锁定段信息，松手单击走段重烘焙而非挂锚点', () => {
     const slide: ChartNote = { type: 'Slide', connections: [{ beat: 50, lane: 2 }, { beat: 54, lane: 2 }] };
     const { world, at, virt } = worldOf([bpmNote(0, 120), slide], { armedTool: 'curve' });
     const { host } = makeHost(() => 0);
@@ -752,9 +752,108 @@ describe('GestureSession · 画笔编排（issue 282 v3：200ms arm + 8px 确认
     press(s, p, virt);
     expect(s.getSnapshot().penPending).toBe(true);
     expect(s.getSnapshot().penPendingPos).toBeNull();
+    expect(s.getSnapshot().penPendingRegion).toEqual({ kind: 'slideRegion', noteIndex: 1, connIndex: 0 });
     const r = s.end(up(p));
+    expect(s.getSnapshot().penPendingRegion).toBeNull();
     // 命中既有段 = 单击重烘焙该段，不会挂首击锚点
     expect(r.ops.some((op) => op.t === 'setCurveBuffer')).toBe(false);
+  });
+
+  it('issue 284 #1：1/64 精度下 pending 期间反向微抖 2px，arm 后正向起笔不锁死反向并正常成条', () => {
+    let now = 0;
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, {
+      armedTool: 'curve',
+      curveConfig: { family: 'sine', type: 'in', precision: 64 },
+    });
+    // 缩小视图使 2px 已跨越多个 1/64 步长，复现「静默采样提前锁方向」
+    world.viewport.scale = 0.25;
+    const { host } = makeHost(() => now);
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const a = at(2, 30);
+    press(s, a, virt);
+    // < 200ms 内往反方向（画布向下 = 拍位变小）微抖 2px
+    now = 60;
+    s.move({ x: a.x, y: a.y + 2 });
+    expect(s.getSnapshot().penActive).toBe(false);
+    // 满 200ms arm 后朝正向（画布向上 = 拍位变大）划出完整曲线
+    now = 220;
+    s.move({ x: a.x, y: a.y + 2 });
+    now = 240;
+    s.move({ x: a.x, y: a.y - 50 });
+    expect(s.getSnapshot().penActive).toBe(true);
+    expect(s.getSnapshot().penPreview).not.toBeNull();
+    const b = at(3, 34);
+    s.move(b);
+    const r = s.end(up(b));
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    const created = setNotes.notes.find((n) => n.type === 'Slide') as SlideNote | undefined;
+    expect(created).toBeTruthy();
+    expect(created!.connections.at(-1)!.beat).toBeGreaterThan(30);
+  });
+
+  it('issue 284 #1：pending 先反向抖动再纯横向回正到起点步长内起笔，不被旧抖动锁成反向', () => {
+    let now = 0;
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, {
+      armedTool: 'curve',
+      curveConfig: { family: 'sine', type: 'in', precision: 64 },
+    });
+    world.viewport.scale = 0.25;
+    const { host } = makeHost(() => now);
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const a = at(2, 30);
+    press(s, a, virt);
+    now = 50;
+    s.move({ x: a.x, y: a.y + 4 });
+    // 横向大位移回到起点 y（净拍差 < 1 step）并直接旁路起笔
+    now = 80;
+    s.move({ x: a.x + 25, y: a.y });
+    expect(s.getSnapshot().penActive).toBe(true);
+    const b = at(3, 34);
+    s.move(b);
+    const r = s.end(up(b));
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    const created = setNotes.notes.find((n) => n.type === 'Slide') as SlideNote | undefined;
+    expect(created).toBeTruthy();
+    expect(created!.connections.at(-1)!.beat).toBeGreaterThan(30);
+  });
+
+  it('issue 284 #5：penPending 期间触发视口变化，解除按下点视觉锁定恢复跟随实时光标（松手仍作废、续拖仍可起笔）', () => {
+    const slide: ChartNote = { type: 'Slide', connections: [{ beat: 50, lane: 2 }, { beat: 54, lane: 2 }] };
+    const { world, at, virt } = worldOf([bpmNote(0, 120), slide], { armedTool: 'curve' });
+    const { host } = makeHost(() => 0);
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+
+    // 1. 空白按下后缩放 → 解除 penPending 视觉锁定（跟随 livePos），松手仍作废
+    const blank = at(4, 40);
+    press(s, blank, virt);
+    expect(s.getSnapshot().penPendingPos).toEqual({ lane: 4, preciseBeat: 40 });
+    const zoomed = { ...world.viewport, scale: 1.5 };
+    s.bindWorld({ ...world, viewport: zoomed });
+    s.onViewportChange(zoomed, world.geometry, world.surface);
+    expect(s.getSnapshot().penPending).toBe(false);
+    expect(s.getSnapshot().penPendingPos).toBeNull();
+    expect(s.end(up(blank)).ops).toEqual([]);
+
+    // 2. 段上按下后滚动 → 解除 penPendingRegion 视觉锁定，继续大位移仍可起笔
+    s.bindWorld(world);
+    const onRegion = at(2, 52);
+    press(s, onRegion, virt);
+    expect(s.getSnapshot().penPendingRegion).toEqual({ kind: 'slideRegion', noteIndex: 1, connIndex: 0 });
+    const scrolled = { ...world.viewport, scrollY: world.viewport.scrollY + 120 };
+    s.bindWorld({ ...world, viewport: scrolled });
+    s.onViewportChange(scrolled, world.geometry, world.surface);
+    expect(s.getSnapshot().penPending).toBe(false);
+    expect(s.getSnapshot().penPendingRegion).toBeNull();
+    s.move({ x: onRegion.x, y: onRegion.y - 30 });
+    expect(s.getSnapshot().penActive).toBe(true);
+    s.end(up({ x: onRegion.x, y: onRegion.y - 30 }));
   });
 
   it('长按不动松手 = 单击（不因时长自动落笔）', () => {
@@ -913,7 +1012,7 @@ describe('GestureSession · 草稿态第二击（issue 282）', () => {
     expect(r.ops.some((op) => op.t === 'setCurveBuffer' || op.t === 'setNotes')).toBe(false);
   });
 
-  it('按住期间视口缩放/滚动 → 仍按 issue 197 作废本次单击（不落终点、不丢草稿）', () => {
+  it('按住期间视口缩放/滚动 → 仍按 issue 197 作废本次单击（解除锁定改跟实时光标、移动不起框、不落终点不丢草稿）', () => {
     const notes = [bpmNote(0, 120)];
     const { world, at, virt } = worldOf(notes, { armedTool: 'curve', curveDraft: draft() });
     const { host } = makeHost();
@@ -921,10 +1020,15 @@ describe('GestureSession · 草稿态第二击（issue 282）', () => {
     s.bindWorld(world);
     const p = at(3, 40);
     press(s, p, virt);
+    expect(s.getSnapshot().lockedCurvePos).toEqual({ lane: 3, preciseBeat: 40 });
     const zoomed = { ...world.viewport, scale: 1.5 };
     s.bindWorld({ ...world, viewport: zoomed });
     s.onViewportChange(zoomed, world.geometry, world.surface);
-    const r = s.end(up(p));
+    expect(s.getSnapshot().lockedCurvePos).toBeNull();
+    expect(s.getSnapshot().curveClickHeld).toBe(false);
+    s.move({ x: p.x + 20, y: p.y + 20 });
+    expect(s.getSnapshot().selectionBox).toBeNull();
+    const r = s.end(up({ x: p.x + 20, y: p.y + 20 }));
     expect(r.ops).toEqual([]);
   });
 
