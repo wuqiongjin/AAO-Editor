@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false # 不 push；token 不落 .git/config 给 npm postinstall 读
       - uses: actions/setup-node@v4
         with:
           node-version: 22

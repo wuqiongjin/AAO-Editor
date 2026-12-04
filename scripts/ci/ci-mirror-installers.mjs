@@ -2,9 +2,7 @@
 // 国内下载副本（ADR-0022 §7 / release-pipeline 07 + 16）：把 GitHub 最新正式 Release 的
 // 安装包转载到 CNB release，并改写 latest*.yml 为可匿名 GET 的 generic feed（下载源 CNB）。
 //
-// 由 .cnb.yml 触发：crontab 每天 22:00 一轮（CNB cron 固定 Asia/Shanghai，平台行为非配置项），
-// 或 web_trigger 手动触发（页面「构建 → 手动触发构建」/ 分支详情页按钮，发版后即时补镜像）。
-// 幂等（目标 tag 附件齐 → 跳过，可重复跑）；单轮失败不影响后续轮次，下一轮自然重试。
+// 由 .cnb.yml 的 web_trigger 手动触发（发版后点一次补镜像）；幂等（附件齐 → 跳过），失败就红。
 //
 // CNB OpenAPI 端点与口径（2026-10-22 按 cnbcool/attachments 插件 TS / Go 两版实现交叉校准）：
 //   路径  仓库级路由一律 /{repo}/-/…，base 与 slug 间无前缀层（2026-10-21：多一层全站 404，
@@ -143,7 +141,7 @@ async function main() {
 
   const existing = await cnbReleaseByTag(tag);
   const wanted = (latest.assets ?? []).filter((a) => a.browser_download_url);
-  // 幂等键 = tag + 附件名集合：缺谁补谁，部分上传中断的下一轮自动续
+  // 幂等键 = tag + 附件名集合：缺谁补谁，上传中断后重跑即续
   const have = new Set((existing?.assets ?? []).map((a) => a.name));
   const genericMarker = `https://cnb.cool/${CNB_SLUG}/-/releases/download/`;
   const staleFeeds = [];
