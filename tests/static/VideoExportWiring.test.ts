@@ -786,3 +786,46 @@ describe('票 76 回修 · SS+ 星点续动到分数条消失', () => {
     expect(simField).toMatch(/plusAgesAt\(chart, seconds, SIM_HUD\.plusDur\)/);
   });
 });
+
+// 97：页面在切页 / 换背景时会 close 自定义表演背景位图；导出必须在点击开始时自持一份快照，
+// 并在出帧结束立即释放（不陪跑 muxing / saving 的峰值段）。
+describe('97 · 自定义表演背景快照归导出所有', () => {
+  const hook = readStripped('src/pages/preview/useVideoExport.ts');
+  const run = exportVideo.slice(exportVideo.indexOf('export async function runVideoExport'));
+
+  it('点击开始那一刻（waitForPaint 之前）克隆，并把快照 scene 交给域层', () => {
+    const snapIdx = hook.indexOf('await snapshotLiveBg(');
+    const paintIdx = hook.indexOf('await waitForPaint()');
+    expect(snapIdx).toBeGreaterThan(-1);
+    expect(paintIdx).toBeGreaterThan(snapIdx);
+    expect(hook).toMatch(
+      /const exportScene = snapshot \? \{ \.\.\.args\.scene, customLiveBg: snapshot \} : args\.scene;/,
+    );
+    expect(hook).toMatch(/scene: exportScene,/);
+  });
+
+  it('释放交给域层，页面 finally 幂等兜底（域层先关也不会二次 close）', () => {
+    expect(exportVideo).toMatch(/releaseLiveBg\?: \(\) => void;/);
+    expect(hook).toMatch(/releaseLiveBg: releaseSnapshot,/);
+    expect(hook).toMatch(/if \(snapshotReleased\) return;/);
+    expect(hook).toMatch(/finally \{\s*releaseLiveBg\?\.\(\);/);
+  });
+
+  it('快照在帧循环结束（音轨编码 / muxing / saving 之前）释放，异常退出也释放', () => {
+    const framesIdx = run.indexOf('const driven = await driveExportFrames(');
+    const releaseIdx = run.indexOf('req.releaseLiveBg?.()');
+    const encodeIdx = run.indexOf("phase: 'audioEncode'");
+    expect(framesIdx).toBeGreaterThan(-1);
+    expect(releaseIdx).toBeGreaterThan(framesIdx);
+    expect(encodeIdx).toBeGreaterThan(releaseIdx);
+    // 外层 catch 兜住出帧中抛错：最后一条 release 落在那儿
+    const catchIdx = run.lastIndexOf('} catch (err) {');
+    expect(catchIdx).toBeGreaterThan(releaseIdx);
+    expect(run.slice(catchIdx)).toMatch(/req\.releaseLiveBg\?\.\(\);/);
+  });
+
+  it('域层不自己做第二份快照：素材就用 scene 里换进来的那一份', () => {
+    expect(exportVideo).toMatch(/customLiveBg: req\.scene\.customLiveBg \?\? null/);
+    expect(exportVideo).not.toMatch(/snapshotLiveBg/);
+  });
+});

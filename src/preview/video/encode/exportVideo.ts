@@ -131,6 +131,13 @@ export interface VideoExportRequest {
   ending?: EndingInput | null;
   onProgress?: (progress: VideoExportProgress) => void;
   isCancelled?: () => boolean;
+  /**
+   * 自定义表演背景快照的释放回调（票 97）：页面在点击开始时把 `scene.customLiveBg` 克隆成
+   * 导出自有的位图，并把释放交到这里；帧循环一结束（成功 / 取消）立即调用 ——
+   * 别让快照陪跑音轨编码 / muxing / saving 的内存峰值段。页面 `start.finally` 另有幂等兜底。
+   * 没有自定义背景 / 快照失败时缺省。
+   */
+  releaseLiveBg?: () => void;
 }
 
 /**
@@ -510,6 +517,9 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
       onProgress: (p) => req.onProgress?.({ phase: 'frames', frame: p.frame, totalFrames: p.total }),
       onFrame: (vf) => sink.addFrame(vf),
     });
+    // 票 97：出帧结束（成功 / 取消）就释放页面交来的自定义背景快照；
+    // 不把它带进下面的音轨编码 / muxing / saving 峰值段。
+    req.releaseLiveBg?.();
     if (driven.cancelled) {
       sink.abort();
       return done({ ok: true, cancelled: true, container: target.container });
@@ -561,6 +571,8 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
       return done({ ok: false, failure: 'save', container: target.container });
     }
   } catch (err) {
+    // 票 97：异常退出（含取消）也要把快照关掉；幂等回调，重复调用无害
+    req.releaseLiveBg?.();
     sink.abort();
     // 取消也会从这里出来（sink 在等背压时点取消 → 抛错），那是取消不是失败
     if (cancelled()) return done({ ok: true, cancelled: true, container: target.container });

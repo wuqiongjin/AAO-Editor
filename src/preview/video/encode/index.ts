@@ -62,6 +62,7 @@ export {
   type VideoSink,
   type VideoSinkOptions,
 } from './muxer';
+export { snapshotLiveBg } from './snapshotLiveBg';
 export {
   probeVideoExportSupport,
   runVideoExport,

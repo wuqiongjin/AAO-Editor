@@ -54,6 +54,7 @@ const spec = { tier: '1080p', container: 'auto', muted: false } as const;
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('导出进度卡 · 按帧数走 + 可取消', () => {
@@ -754,5 +755,89 @@ describe('失败态 · 明确文案，不静默', () => {
     rerender(view({ openingEnabled: false, endingEnabled: false }));
     expect(screen.getByRole('switch', { name: t('preview.video.export.opening.sfx') })).toBeDisabled();
     expect(screen.getByRole('switch', { name: t('preview.video.export.ending.sfx') })).toBeDisabled();
+  });
+});
+
+// 97：自定义表演背景的位图所有权从页面移到导出 —— 点击开始即克隆，导出结束只释放一次。
+// 真实位图「close 源图后仍可画」归 Electron 真机验收（jsdom 没有 GPU 关闭语义）。
+describe('97 · 自定义表演背景快照归导出所有', () => {
+  const fakeBitmap = (width = 64, height = 32) => ({
+    width,
+    height,
+    close: vi.fn(),
+  });
+
+  /** 记录型 OffscreenCanvas：`transferToImageBitmap` 交出给定快照 */
+  function stubOffscreen(snapshot: { width: number; height: number; close: ReturnType<typeof vi.fn> }) {
+    class FakeOffscreenCanvas {
+      width: number;
+      height: number;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+      }
+      getContext() {
+        return { drawImage: () => undefined };
+      }
+      transferToImageBitmap() {
+        return snapshot;
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+  }
+
+  const withLiveBg = (source: ImageBitmap): UseVideoExportArgs => ({
+    ...args,
+    scene: { ...args.scene!, customLiveBg: source },
+  });
+
+  it('点击开始即克隆（域层拿到的不是页面位图），导出结束只 close 一次', async () => {
+    const snapshot = fakeBitmap();
+    stubOffscreen(snapshot);
+    const source = { width: 64, height: 32, close: vi.fn() } as unknown as ImageBitmap;
+    let captured: VideoExportRequest | undefined;
+    const run = vi.fn((req: VideoExportRequest) => {
+      captured = req;
+      return Promise.resolve(outcome({ ok: true, bytes: 8 }));
+    });
+    const { result } = renderHook(() => useVideoExport(withLiveBg(source), run));
+    await act(async () => { await result.current.start(); });
+
+    expect(captured?.scene.customLiveBg).toBe(snapshot);
+    expect(captured?.scene.customLiveBg).not.toBe(source);
+    expect(captured?.releaseLiveBg).toBeTypeOf('function');
+    // 测试替身没主动释放 ⇒ finally 兜底；只关一次
+    expect(snapshot.close).toHaveBeenCalledTimes(1);
+    // 页面位图的生命周期仍归页面：导出不 close 它
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('域层按约定先释放，页面 finally 不二次 close', async () => {
+    const snapshot = fakeBitmap();
+    stubOffscreen(snapshot);
+    const source = { width: 64, height: 32, close: vi.fn() } as unknown as ImageBitmap;
+    const run = vi.fn((req: VideoExportRequest) => {
+      req.releaseLiveBg?.(); // 出帧结束就释放
+      return Promise.resolve(outcome({ ok: true, cancelled: true }));
+    });
+    const { result } = renderHook(() => useVideoExport(withLiveBg(source), run));
+    await act(async () => { await result.current.start(); });
+    expect(snapshot.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('快照不可用 ⇒ 回落原 scene（现状行为），不 close 页面位图', async () => {
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    vi.stubGlobal('createImageBitmap', undefined);
+    const source = { width: 64, height: 32, close: vi.fn() } as unknown as ImageBitmap;
+    let captured: VideoExportRequest | undefined;
+    const run = vi.fn((req: VideoExportRequest) => {
+      captured = req;
+      return Promise.resolve(outcome({ ok: true, bytes: 8 }));
+    });
+    const { result } = renderHook(() => useVideoExport(withLiveBg(source), run));
+    await act(async () => { await result.current.start(); });
+    expect(captured?.scene.customLiveBg).toBe(source);
+    expect(captured?.releaseLiveBg).toBeUndefined();
+    expect(source.close).not.toHaveBeenCalled();
   });
 });

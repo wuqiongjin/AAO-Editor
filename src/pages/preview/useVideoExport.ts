@@ -15,6 +15,7 @@ import {
   DEFAULT_VIDEO_TIER,
   probeVideoExportSupport,
   runVideoExport,
+  snapshotLiveBg,
   waitForPaint,
   type EndingInput,
   type OpeningInput,
@@ -193,11 +194,27 @@ export function useVideoExport(
     setSupport(null);
     const started = Date.now();
     trail.record({ module: 'preview', action: 'export-start', meta: { container: spec.container } });
+    let releaseLiveBg: (() => void) | undefined;
     try {
+      // 票 97：点下「开始导出」这一刻就把自定义表演背景克隆成**导出自己的**位图 ——
+      // 页面切走 / 换背景会 close 它自己那份，在途导出不能跟着失效。必须在 waitForPaint 之前完成，
+      // 关死「让出首帧这一拍里页面先 close 位图」的竞态。
+      const snapshot = await snapshotLiveBg(args.scene.customLiveBg ?? null);
+      let snapshotReleased = false;
+      const releaseSnapshot = snapshot
+        ? () => {
+            // 幂等：域层出帧结束会先释放一次，下面的 finally 兜底再调也只关一次
+            if (snapshotReleased) return;
+            snapshotReleased = true;
+            snapshot.close();
+          }
+        : undefined;
+      releaseLiveBg = releaseSnapshot;
+      const exportScene = snapshot ? { ...args.scene, customLiveBg: snapshot } : args.scene;
       // 先让「导出中」这一帧真正画出来再开干（issue 16）：同一段微任务链里直接开干会把它压在首帧前
       await waitForPaint();
       const outcome = await run({
-        scene: args.scene,
+        scene: exportScene,
         audio: args.audio,
         durationSeconds: args.durationSeconds,
         cover: args.cover ?? null,
@@ -213,6 +230,7 @@ export function useVideoExport(
         ending: args.ending ?? null,
         onProgress: setProgress,
         isCancelled: () => cancelledRef.current,
+        releaseLiveBg: releaseSnapshot,
       });
       const result = !outcome.ok ? 'fail' : outcome.cancelled ? 'cancel' : 'ok';
       trail.record({
@@ -236,6 +254,8 @@ export function useVideoExport(
       updateNotice({ text: t('preview.video.export.failed'), tone: 'danger' });
       return undefined;
     } finally {
+      // 兜底：域层在出帧结束已释放过一次；若它在更早的阶段退出（素材失败 / 不支持 / 取消），这里补关
+      releaseLiveBg?.();
       setBusy(false);
       setCancelling(false);
       setProgress(null);

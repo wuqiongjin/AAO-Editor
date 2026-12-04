@@ -253,6 +253,7 @@ describe('chart-preview 02 · 预览域骨架与依赖方向', () => {
       'index.ts',
       'muxer.ts',
       'renderAudioTrack.ts',
+      'snapshotLiveBg.ts', // 97：导出启动时克隆自定义表演背景（导出自有，不随页面失活释放）
     ]);
   });
 
