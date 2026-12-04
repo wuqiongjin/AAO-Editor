@@ -958,25 +958,31 @@ describe('96 · 长谱末段：流式封装 + 流式落盘', () => {
     expect(bridge).toMatch(/abortVideoStream\?\(sessionId: string\)/);
   });
 
-  it('主进程：open 先弹保存框、写目标旁的 .part，commit 原子改名；崩溃 / 刷新清理', () => {
+  it('主进程：open 先注册会话再弹保存框、写目标旁的 .part，commit 原子改名；崩溃 / 刷新 / 退出清理', () => {
     // 2026-12-05：不再用 %TEMP%（C 盘只剩 ~1.4 GB 时 1 GB 成片 ENOSPC）
     expect(main).not.toContain("tempDir: () => app.getPath('temp')");
     expect(previewExport).toMatch(/ipcMain\.handle\('preview:openVideoStream'/);
     expect(previewExport).toMatch(/ipcMain\.handle\('preview:writeVideoStream'/);
     expect(previewExport).toMatch(/ipcMain\.handle\('preview:commitVideoStream'/);
     expect(previewExport).toMatch(/ipcMain\.handle\('preview:abortVideoStream'/);
-    // open：保存框 → 取消不建文件 → `.part` 与目标同目录
-    expect(previewExport).toMatch(/promptSaveDialog\(event, payload/);
+    // open：先建会话、挂 watcher，再弹保存框（弹框期间崩溃 / 重载也要能清）
+    expect(previewExport).toContain('watchSender(event && event.sender, session)');
+    expect(previewExport.indexOf('watchSender(event && event.sender, session)'))
+      .toBeLessThan(previewExport.indexOf('await promptSaveDialog('));
+    // open：取消不建文件 → `.part` 与目标同目录
+    expect(previewExport).toMatch(/if \(!result\)[\s\S]{0,80}return \{ cancelled: true \}/);
     expect(previewExport).toContain('`${result.filePath}.part`');
-    expect(previewExport).toMatch(/if \(!result\) return \{ cancelled: true \}/);
     // commit：只在同目录 renameOver，不再有跨盘 copyFile / 二次弹框
     expect(previewExport).toMatch(/renameOver\(session\.partPath, session\.targetPath\)/);
     expect(previewExport).not.toMatch(/copyFile/);
-    // 崩溃 / 关窗 / 刷新清理（目标目录不得留 .part 孤儿）
+    // 崩溃 / 关窗 / 刷新清理（目标目录不得留 .part 孤儿）；导航只在提交后触发
     expect(previewExport).toMatch(/sender\.once\('destroyed', cleanup\)/);
     expect(previewExport).toMatch(/sender\.once\('render-process-gone', cleanup\)/);
-    expect(previewExport).toMatch(/sender\.on\('did-start-navigation', onNavigate\)/);
-    expect(previewExport).toMatch(/isInPlace === true/);
+    expect(previewExport).toMatch(/sender\.on\('did-navigate', cleanup\)/);
+    expect(previewExport).not.toMatch(/did-start-navigation/);
+    // 票 99：app.quit() 不等异步清理，退出时同步删 .part
+    expect(previewExport).toMatch(/function cleanupResidualVideoPartsSync\(/);
+    expect(main).toContain("process.on('exit', cleanupResidualVideoPartsSync)");
     // 文件名清洗仍是 saveDialog 那一份（票 62 口径不新增第二份）
     expect(saveDialog).toMatch(/module\.exports = \{\s*promptSaveDialog,/);
   });

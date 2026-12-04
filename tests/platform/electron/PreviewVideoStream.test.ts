@@ -6,13 +6,15 @@
 //   ① open 先弹保存框（取消不建文件），write(position) 直接落 `.part`，commit 原子改名；
 //   ② 文件名清洗仍走 saveDialog 的 promptSaveDialog（票 62 口径）；
 //   ③ 取消 / abort / 渲染进程崩溃（destroyed）/ 刷新都删 `.part` —— 不在目标目录留孤儿；
-//   ④ 取消不是错误（cancelled: true），会话结束后 abort 幂等。
+//      票 99：会话在保存框弹出前就注册（框挂起期间崩溃 / 重载也能清），导航清理改 did-navigate；
+//   ④ 取消不是错误（cancelled: true），会话结束后 abort 幂等；
+//   ⑤ 票 99：app.quit() 不等异步清理，cleanupResidualVideoPartsSync 在 process 'exit' 同步兜底。
 import { EventEmitter } from 'node:events';
 import { readFileSync, readdirSync, rmSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { registerPreviewIpc } from '@/electron/assets/previewExport.cjs';
+import { cleanupResidualVideoPartsSync, registerPreviewIpc } from '@/electron/assets/previewExport.cjs';
 import { tmpDir } from '@/tests/support/fs';
 
 type Handler = (event: unknown, payload?: unknown) => Promise<unknown>;
@@ -21,6 +23,8 @@ interface HarnessOptions {
   targetPath: string;
   cancelled?: boolean;
   onShow?: (options: { defaultPath?: string }) => void;
+  /** 保存框挂起期间执行（模拟用户在模态框上停留时发生的崩溃 / 重载） */
+  duringDialog?: () => void;
 }
 
 /** 注入假 dialog / BrowserWindow / t（module 自己只 require fs / crypto / atomicWrite） */
@@ -32,6 +36,7 @@ function harness(options: HarnessOptions) {
     dialog: {
       showSaveDialog: vi.fn(async (_win: unknown, dialogOptions: { defaultPath?: string }) => {
         options.onShow?.(dialogOptions);
+        options.duringDialog?.();
         return {
           canceled: options.cancelled === true,
           filePath: options.targetPath,
@@ -138,21 +143,54 @@ describe('96 · 异常清理', () => {
     await expect(write(h, sessionId, 0, [1])).rejects.toThrow(/会话不存在/);
   });
 
-  it('页面刷新（主框架 did-start-navigation）也清；SPA in-page 跳转不误杀', async () => {
+  it('页面刷新（主框架 did-navigate）也清；SPA in-page 跳转不误杀', async () => {
     const dir = makeTemp();
     const h = harness({ targetPath: join(dir, 'out.mp4') });
     const sender = new EventEmitter();
     const sessionId = await open(h, sender);
     await write(h, sessionId, 0, [1, 2, 3]);
 
-    // isInPlace = true（路由跳转）：会话还活着
-    sender.emit('did-start-navigation', {}, 'http://x/#/chart', true, true);
+    // SPA 路由跳转只发 did-navigate-in-page（不提交新文档）：会话还活着
+    sender.emit('did-navigate-in-page', {}, 'http://x/#/chart', false);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(partFiles(dir)).toHaveLength(1);
 
-    // 刷新 / 主框架离开：旧 JS 上下文不会再 commit
-    sender.emit('did-start-navigation', {}, 'http://x/', false, true);
+    // 刷新 / 主框架离开：did-navigate 在提交后触发，旧 JS 上下文不会再 commit
+    sender.emit('did-navigate', {}, 'http://x/');
     await vi.waitFor(() => expect(readdirSync(dir)).toEqual([]));
+  });
+
+  it('保存框等待期间销毁 / 崩溃 / 重载 → cancelled: true，不留 .part', async () => {
+    for (const eventName of ['destroyed', 'render-process-gone', 'did-navigate']) {
+      const dir = makeTemp();
+      const sender = new EventEmitter();
+      const h = harness({
+        targetPath: join(dir, 'out.mp4'),
+        duringDialog: () => sender.emit(eventName),
+      });
+      await expect(h.call('preview:openVideoStream', { sender }, {
+        suggestedName: 'a.mp4',
+        mime: 'video/mp4',
+      })).resolves.toEqual({ cancelled: true });
+      expect(readdirSync(dir)).toEqual([]);
+    }
+  });
+
+  it('退出兜底：cleanupResidualVideoPartsSync 同步删 .part，旧 sessionId 立即失效', async () => {
+    const dir = makeTemp();
+    const hA = harness({ targetPath: join(dir, 'a.mp4') });
+    const hB = harness({ targetPath: join(dir, 'b.mp4') });
+    const idA = await open(hA);
+    const idB = await open(hB);
+    await write(hA, idA, 0, [1, 2]);
+    await write(hB, idB, 0, [3, 4]);
+    expect(partFiles(dir).sort()).toEqual(['a.mp4.part', 'b.mp4.part']);
+
+    // app.quit() 不等异步清理链路，进程退出前靠这个同步钩子收尾
+    cleanupResidualVideoPartsSync();
+    expect(partFiles(dir)).toEqual([]);
+    await expect(write(hA, idA, 0, [5])).rejects.toThrow(/会话不存在/);
+    await expect(write(hB, idB, 0, [6])).rejects.toThrow(/会话不存在/);
   });
 
   it('写入中途报错（ENOSPC）→ 渲染侧 abort 收尾仍会关句柄并删 .part', async () => {
