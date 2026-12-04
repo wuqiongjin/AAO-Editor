@@ -6,6 +6,8 @@
 //
 // 选中语义用按钮 + aria-pressed，不挂 listbox/option：那两种 role 承诺方向键 roving
 // tabindex，本组件没做；每行是独立 Tab 站已经是完整可用的键盘路径。
+// 再点已选行 = 取消（票 49）：aria-pressed 是 toggle 语义，选中态必须能弹起；
+// 取消后由弹窗侧走既有未选分支（主按钮禁用、底栏「先选一个工程」）。
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Check, Search } from 'lucide-react';
 import type { ProjectSummary } from '../../../project/ChartProject';
@@ -13,7 +15,7 @@ import { DIFF_COLORS, DIFF_NAMES, DIFF_SHORT } from '../../../project/projectCat
 import { projectTimeAt } from '../../../project/projectSort';
 import { displayProjectName } from '../../../project/ui/projectUi';
 import { useNow } from '../../../app/ProviderTree';
-import { t } from '../../../i18n';
+import { t, tPlural } from '../../../i18n';
 import { projectTimeTag, relTime, statusLabel } from '../projectFormat';
 import { Cover } from './ProjectBits';
 
@@ -31,7 +33,8 @@ export function ProjectSourcePicker({
   selectedId: string | null;
   /** 当前工程（「当前」标签）；只影响展示，不影响选中 */
   currentId?: string | null;
-  onSelect: (id: string) => void;
+  /** 传 null = 取消选中（再点已选行） */
+  onSelect: (id: string | null) => void;
 }) {
   // 时间文案走共享 ticker（issue 36）：弹窗挂在 Dialog 的 portal 里，不在 hub 的子树下，
   // 从外面传 now 会冻在打开那一刻，30s 一跳只有组件自己订阅才生效。
@@ -67,7 +70,7 @@ export function ProjectSourcePicker({
           />
         </label>
         <span className="pcp__count pp-muted">
-          {t('projects.copySearchCount', { shown: filtered.length, total: projects.length })}
+          {tPlural('projects.copyCount', filtered.length)}
         </span>
       </div>
 
@@ -93,7 +96,7 @@ export function ProjectSourcePicker({
                 aria-pressed={isSelected}
                 title={displayProjectName(p)}
                 className={`pcp-row${isSelected ? ' is-selected' : ''}`}
-                onClick={() => onSelect(p.id)}
+                onClick={() => onSelect(isSelected ? null : p.id)}
               >
                 <span className="pcp-row__check" aria-hidden>{isSelected && <Check size={13} />}</span>
                 <Cover project={p} size={44} />

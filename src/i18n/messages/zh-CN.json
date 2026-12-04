@@ -303,7 +303,7 @@
   "projects.newDialogTitle": "新建谱面工程",
   "projects.copyHint": "完整复制音频、封面及谱面；谱面状态重置为未完成。",
   "projects.copySearchPlaceholder": "搜索工程名或歌手",
-  "projects.copySearchCount": "{{shown}} / {{total}} 个工程",
+  "projects.copyCount.other": "{{count}} 个",
   "projects.copySearchEmpty": "没有匹配的工程",
   "projects.copySearchEmptyHint": "换个关键字，或清除搜索看全部",
   "projects.copySearchClear": "清除搜索",

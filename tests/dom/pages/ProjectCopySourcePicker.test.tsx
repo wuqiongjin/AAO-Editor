@@ -3,6 +3,7 @@
 //
 // 锁的是「名字不是身份」：同名 / 未命名不能坍缩，靠歌手、谱面 chips、当前标签区分；
 // 搜索、tile 默认当前工程、多谱面 +N 截断；开源工程消失时按最新列表投影，不拿旧 id 落盘。
+// 票 49：再点已选行取消选中；计数只显示最终工程数（搜索中 = 命中数）。
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -141,18 +142,44 @@ describe('chart-projects 票 47 · 复制选源', () => {
     const dialog = await openCopyTile();
     const search = within(dialog).getByRole('textbox', { name: '搜索工程名或歌手' });
 
+    expect(within(dialog).getByText('5 个')).toBeInTheDocument();
+
     fireEvent.change(search, { target: { value: 'Ave' } });
     expect(visibleIds(dialog)).toEqual(['same-b']);
+    expect(within(dialog).getByText('1 个')).toBeInTheDocument();
 
     fireEvent.change(search, { target: { value: '春日影' } });
     expect(visibleIds(dialog)).toEqual(['same-a', 'same-b']);
+    expect(within(dialog).getByText('2 个')).toBeInTheDocument();
 
     fireEvent.change(search, { target: { value: 'zzz' } });
     expect(visibleIds(dialog)).toEqual([]);
+    expect(within(dialog).getByText('0 个')).toBeInTheDocument();
     expect(within(dialog).getByText('没有匹配的工程')).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: '清除搜索' }));
     expect(visibleIds(dialog)).toHaveLength(PROJECTS.length);
+    expect(within(dialog).getByText('5 个')).toBeInTheDocument();
+  });
+
+  it('再点已选行取消选中：主按钮禁用、底栏回「先选一个工程」，再点恢复', async () => {
+    renderPage();
+    const dialog = await openCopyTile();
+    const confirm = within(dialog).getByRole('button', { name: '复制', exact: true });
+    const a = row(dialog, 'same-a');
+
+    fireEvent.click(a);
+    expect(a).toHaveAttribute('aria-pressed', 'true');
+    expect(confirm).toBeEnabled();
+
+    fireEvent.click(a);
+    expect(a).toHaveAttribute('aria-pressed', 'false');
+    expect(confirm).toBeDisabled();
+    expect(within(dialog).getByText('先选一个工程')).toBeInTheDocument();
+
+    fireEvent.click(a);
+    expect(a).toHaveAttribute('aria-pressed', 'true');
+    expect(confirm).toBeEnabled();
   });
 
   it('tile 入口默认选当前工程（并标出「当前」）', async () => {

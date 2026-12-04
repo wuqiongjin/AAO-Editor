@@ -227,7 +227,7 @@ export function NewProjectDialog({
           projects={projects}
           selectedId={copyFrom || null}
           currentId={currentId}
-          onSelect={setCopyFrom}
+          onSelect={(id) => setCopyFrom(id ?? '')}
         />
       )}
 
