@@ -691,7 +691,7 @@ export function relativeChordOffset(
 /**
  * 套用模板：段两端可见结点之间按点列生成 hidden 采样点（不含端点）。
  * - 相对弦偏移型：lane = 弦插值 + AMP × ampScale × (sign × off + (baseline/100) × half)，钳制 0..6；
- * - 端点插值型：lane = from.lane + (to.lane - from.lane) × off（同轨退化为直线）；
+ * - 端点插值型：lane = from.lane + (to.lane - from.lane) × off（同轨按 precision 生成直线 hidden 点，保持 SP 曲线形态）；
  * beat = t 线性映射（普通曲线严格递增；同拍跃迁模板弱单调递增）。
  */
 export function bakeTemplatePoints(
@@ -710,7 +710,14 @@ export function bakeTemplatePoints(
   if (!(span > 0)) return [];
   const mode = templateMappingMode(template);
   if (mode === 'endpoint-interp' && from.lane === to.lane) {
-    return [];
+    // 同轨阶梯与缓动曲线同口径：按 precision 生成同轨 hidden 采样点，保持 SP 曲线材质（不退化为普通滑条）
+    const f = Math.max(1, Math.ceil(span * precision - 1e-9));
+    const lane = clamp(from.lane, 0, 6);
+    const out: ConnectionNote[] = [];
+    for (let p = 1; p < f; p++) {
+      out.push({ beat: fromBeat + p / precision, lane, hidden: true });
+    }
+    return out;
   }
   const resolvedExtra = resolveTemplateExtra(template, extra);
   const pts = template.sample

@@ -10,7 +10,7 @@ import { mergeChainWithSlides } from './SlideCombination';
 import { applyPlacement, cleanReplacePosition, keyToolIdOf } from './NoteReplacementRules';
 import { slideSpans, displayConnections } from './SlideSegments';
 import { isCanvasHiddenConn } from './NoteEditing';
-import { bendSpan, smoothBendSpan, followSpanCurves, remapFreeSpanHidden, remapVisibleIndex, type SmoothPinchCursor } from './SpanCurve';
+import { bakeSpanPoints, bendSpan, effectiveSpanParams, smoothBendSpan, followSpanCurves, remapFreeSpanHidden, remapVisibleIndex, type SmoothPinchCursor } from './SpanCurve';
 import type { CurvePrecision } from './Easing';
 
 /**
@@ -491,33 +491,58 @@ export function planDragMove(
         }
 
         if (hasCrossing) {
-          // issue 220（对齐 Bestdori）：结点发生跨越
-          // 1. 若移动的可见结点相邻曲线段，该段内的 hidden 采样点通过 remapFreeSpanHidden 做几何相对拉伸
+          // issue 220 / 285（对齐 Bestdori）：结点发生跨越
+          // 1. 既有曲线段先做几何相对拉伸；若某受动段跨越前恰巧因同拍/同轨归零为 0 hidden
+          //    但仍保留有效 spanParams，则按新跨度补出采样点（对齐"一口气跨过邻居"的一致行为）。
           let conns2 = conns;
+          const extraTagged: Array<{ conn: ConnectionNote; origIdx: number | null; order: number }> = [];
           if (movedVisible.length > 0) {
             const movedSet = new Set(movedVisible);
-            for (const sp of slideSpans(prevConns)) {
-              if (movedSet.has(sp.start) || movedSet.has(sp.end)) {
+            const bySpan = bounds.stretchCurveOnNodeDrag ? {} : effectiveSpanParams(n as SlideNote | LongNote);
+            slideSpans(prevConns).forEach((sp, ordinal) => {
+              if (!movedSet.has(sp.start) && !movedSet.has(sp.end)) return;
+              if (sp.end - sp.start > 1) {
                 conns2 = remapFreeSpanHidden(conns2, prevConns, sp, beatDisplay);
+                return;
               }
-            }
+              const param = bySpan[ordinal];
+              if (!param) return;
+              const nFrom = conns2[sp.start]!;
+              const nTo = conns2[sp.end]!;
+              const nFromBeat = sumBeat(nFrom.beat, nFrom.subBeat || 0, beatDisplay);
+              const nToBeat = sumBeat(nTo.beat, nTo.subBeat || 0, beatDisplay);
+              const spanBeats = Math.abs(nToBeat - nFromBeat);
+              if (!(spanBeats > EPS)) return;
+              const baked = bakeSpanPoints(nFrom, nTo, 0, spanBeats, param);
+              const stepRatio = (nToBeat - nFromBeat) / spanBeats;
+              baked.forEach((pt, k) => {
+                extraTagged.push({
+                  conn: { ...pt, beat: nFromBeat + pt.beat * stepRatio },
+                  origIdx: null,
+                  order: sp.start + (k + 1) / (baked.length + 1),
+                });
+              });
+            });
           }
 
           // 2. 全部结点（可见点 + hidden 采样点）完整保留，按 beat 升序统一稳定排序
           //    跨越的可见点自然穿插到对应拍位的采样点之间或两端（完全等同于 Bestdori 分支 1、2、3）
-          const tagged = conns2.map((c, origIdx) => ({ conn: c, origIdx }));
+          const tagged: Array<{ conn: ConnectionNote; origIdx: number | null; order: number }> = [
+            ...conns2.map((c, origIdx) => ({ conn: c, origIdx, order: origIdx })),
+            ...extraTagged,
+          ];
           tagged.sort((a, b) => {
             const beatA = sumBeat(a.conn.beat, a.conn.subBeat || 0, beatDisplay);
             const beatB = sumBeat(b.conn.beat, b.conn.subBeat || 0, beatDisplay);
             const diff = beatA - beatB;
             if (Math.abs(diff) > EPS) return diff;
-            return a.origIdx - b.origIdx; // 稳定排序：同拍保持原相对数组顺序
+            return a.order - b.order; // 稳定排序：同拍保持原相对数组顺序
           });
 
           const finalConns: ConnectionNote[] = tagged.map(t => t.conn);
           const map = new Map<number, number>();
           tagged.forEach((t, newIdx) => {
-            map.set(t.origIdx, newIdx);
+            if (t.origIdx !== null) map.set(t.origIdx, newIdx);
           });
           connIdxRemap.set(i, map);
 

@@ -1787,4 +1787,34 @@ describe('planDragMove · 纵向刚体贴边（issue 277）', () => {
     expect(r.ok).toBe(true);
     expect((r.notes[0] as { beat: number }).beat).toBeCloseTo(1 + 1e-8, 12);
   });
+
+  it('issue 285 · 1C 停在同拍归零后继续上拖越过邻居 B：仍保留参数重采样出的 hidden 点', () => {
+    const startNotes: ChartNote[] = [{
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1 }, // A
+        { beat: 1.0625, lane: 1.1, hidden: true },
+        { beat: 1.125, lane: 2, hidden: true },
+        { beat: 1.1875, lane: 3.5, hidden: true },
+        { beat: 1.25, lane: 5 }, // B
+        { beat: 2, lane: 2 },    // C
+      ],
+      spanParams: { visibleCount: 3, bySpan: { 0: { kind: 'easing', family: 'sine', type: 'in', precision: 16 } } },
+    }];
+    // 第一步：拖 A 到 B 同拍（1.25）并松手，段 0 暂时 0 hidden 但保留 spanParams
+    const step1 = planDragMove(startNotes, [{ kind: 'slideNode', noteIndex: 0, connIndex: 0 }], { dBeat: 0.25, dLane: 0 }, { chartEndBeat: 16, beatDisplay: 8 });
+    expect(step1.ok).toBe(true);
+    const midSlide = step1.notes[0] as SlideNote;
+    expect(midSlide.connections).toHaveLength(3);
+    expect(midSlide.spanParams?.bySpan[0]).toBeDefined();
+
+    // 第二步：继续上拖 A 越过 B 到 1.375 → 触发 hasCrossing 前先补齐采样点再排序并转自由段
+    const step2 = planDragMove(step1.notes, [{ kind: 'slideNode', noteIndex: 0, connIndex: 0 }], { dBeat: 0.125, dLane: 0 }, { chartEndBeat: 16, beatDisplay: 8 });
+    expect(step2.ok).toBe(true);
+    const finalSlide = step2.notes[0] as SlideNote;
+    expect(finalSlide.connections.some((c) => c.hidden)).toBe(true);
+    expect(finalSlide.connections.map((c) => c.beat)).toEqual([1.25, 1.3125, 1.375, 2]);
+    expect(finalSlide.spanParams).toBeUndefined();
+    expect(step2.items).toEqual([{ kind: 'slideNode', noteIndex: 0, connIndex: 2 }]);
+  });
 });

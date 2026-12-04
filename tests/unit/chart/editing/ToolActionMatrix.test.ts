@@ -656,13 +656,16 @@ describe('issue 273 · 左右翻转边界', () => {
     const viaCtrl = execMirrorOps({ notes: [curved], selectedItems: sel, beatDisplay: 4 });
     expect(viaClick).toEqual(viaBox);
     expect(viaCtrl).toEqual(viaBox);
-    // A'=5 与 B=5 同轨 → step 段 hidden 清零；C 旧下标 5 → 新下标 2
+    // A'=5 与 B=5 同轨 → 按 precision=16 保留 15 个同轨 hidden 点；C 旧下标 5 → 新下标 17
     expect((viaCtrl[0] as { items: SelectionItem[] }).items).toEqual([
       { kind: 'slideNode', noteIndex: 0, connIndex: 0 },
-      { kind: 'slideNode', noteIndex: 0, connIndex: 2 },
+      { kind: 'slideNode', noteIndex: 0, connIndex: 17 },
     ]);
     const out = (viaCtrl[1] as { notes: ChartNote[] }).notes[0] as SlideNote;
-    expect(out.connections.map(c => c.lane)).toEqual([5, 5, 4]);
+    expect(out.connections).toHaveLength(18);
+    expect(out.connections.slice(1, 16).every(c => c.hidden && c.lane === 5)).toBe(true);
+    expect(out.connections[16]!.lane).toBe(5);
+    expect(out.connections[17]!.lane).toBe(4);
   });
 
   it('第 3 轨空操作：单击 / 框选 / Ctrl+Q 均只回写选区，不产出 setNotes', () => {

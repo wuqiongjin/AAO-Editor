@@ -400,7 +400,7 @@ describe('mirrorSelection · issue 273 边界', () => {
     expect(res.spanParams).toBeUndefined();
   });
 
-  it('step 模板段单端翻转退化为同轨：hidden 清零、connections 缩短，产物选区 connIndex 精确重映射', () => {
+  it('step 模板段单端翻转至同轨：按 precision 铺设同轨 hidden 点且产物选区 connIndex 精确重映射', () => {
     const s: ChartNote = {
       type: 'Slide',
       connections: [
@@ -415,11 +415,13 @@ describe('mirrorSelection · issue 273 边界', () => {
     };
     const r = horizontalMirrorSelection([s], [node(0), node(5)], { beatDisplay: 4 });
     const res = r.notes[0] as any;
-    // A'=5 与 B=5 同轨 → step 段 0 个 hidden，connections 由 6 缩到 3；C 同时被镜像 2→4
-    expect(res.connections.map((c: any) => c.lane)).toEqual([5, 5, 4]);
-    expect(res.connections).toHaveLength(3);
-    // C 旧下标 5 → 新下标 2（不能错指到 hidden / 越界）
-    expect(r.selection).toEqual([node(0), { kind: 'slideNode', noteIndex: 0, connIndex: 2 }]);
+    // A'=5 与 B=5 同轨 → 按 precision=16 保留 15 个同轨 hidden 点（保持 SP 形态），connections 为 18；C 同时被镜像 2→4
+    expect(res.connections).toHaveLength(18);
+    expect(res.connections.slice(1, 16).every((c: any) => c.hidden && c.lane === 5)).toBe(true);
+    expect(res.connections[16].lane).toBe(5);
+    expect(res.connections[17].lane).toBe(4);
+    // C 旧下标 5 → 新下标 17（不能错指到 hidden / 旧下标）
+    expect(r.selection).toEqual([node(0), { kind: 'slideNode', noteIndex: 0, connIndex: 17 }]);
   });
 
   it('大弧段两端可见结点入框（无 slideRegion）：段内 hidden 与段参数整段翻转，连翻两次逐点还原', () => {
@@ -468,49 +470,57 @@ describe('mirrorSelection · issue 273 边界', () => {
     expect(rSlide.notes[0]).toBe(straight);
   });
 
-  it('issue 285 #1：5 结点滑条前段退化去 hidden 后，选区 C 不短路错跳到 E', () => {
+  it('issue 285 #1：5 结点滑条前段重烘焙缩减 hidden 后，选区 C 不短路错跳到 E', () => {
     const s: ChartNote = {
       type: 'Slide',
       connections: [
         { beat: 1, lane: 1 }, // A (0)
-        { beat: 1.3, lane: 1, hidden: true },
-        { beat: 1.7, lane: 5, hidden: true },
-        { beat: 2, lane: 5 }, // B (3)
-        { beat: 3, lane: 2 }, // C (4)
-        { beat: 4, lane: 4 }, // D (5)
-        { beat: 5, lane: 3 }, // E (6)
+        { beat: 1.05, lane: 1, hidden: true },
+        { beat: 1.08, lane: 3, hidden: true },
+        { beat: 1.17, lane: 3, hidden: true },
+        { beat: 1.2, lane: 5, hidden: true },
+        { beat: 1.25, lane: 5 }, // B (5)
+        { beat: 2, lane: 2 },    // C (6)
+        { beat: 3, lane: 4 },    // D (7)
+        { beat: 4, lane: 3 },    // E (8)
       ],
-      spanParams: { visibleCount: 5, bySpan: { 0: { kind: 'template', templateId: 'step', precision: 16 } } },
+      // span=0.25, densityScale=4 → 原 4 个 hidden；翻到同轨 precision=16 缩成 3 个 hidden，C(6) 移到 5，新数组下标 6 恰好是 D
+      spanParams: { visibleCount: 5, bySpan: { 0: { kind: 'template', templateId: 'step', precision: 16, densityScale: 4 } } },
     };
-    const r = horizontalMirrorSelection([s], [node(0), node(4)], { beatDisplay: 4 });
-    expect((r.notes[0] as any).connections).toHaveLength(5);
-    expect(r.selection).toEqual([node(0), node(2)]);
+    const r = horizontalMirrorSelection([s], [node(0), node(6)], { beatDisplay: 4 });
+    expect((r.notes[0] as any).connections).toHaveLength(8);
+    expect(r.selection).toEqual([node(0), node(5)]);
   });
 
   it('issue 285 #1：前段减 hidden、后段等量增 hidden（总长不变）镜像后，中间结点 connIndex 精确跟随', () => {
+    const filler15 = (beatStart: number, lane: number) =>
+      Array.from({ length: 15 }, (_, k) => ({ beat: beatStart + (k + 1) / 16, lane, hidden: true }));
     const s: ChartNote = {
       type: 'Slide',
       connections: [
         { beat: 1, lane: 5 }, // A (0)
-        { beat: 2, lane: 5 }, // B (1)
-        { beat: 2.3, lane: 5, hidden: true },
-        { beat: 2.7, lane: 1, hidden: true },
-        { beat: 3, lane: 1 }, // C (4)
+        ...filler15(1, 5),    // 1..15 (15 个同轨 hidden)
+        { beat: 2, lane: 5 }, // B (16)
+        { beat: 2.2, lane: 5, hidden: true },
+        { beat: 2.4, lane: 3, hidden: true },
+        { beat: 2.6, lane: 3, hidden: true },
+        { beat: 2.8, lane: 1, hidden: true },
+        { beat: 3, lane: 1 }, // C (21)
       ],
       spanParams: {
         visibleCount: 3,
         bySpan: {
-          0: { kind: 'template', templateId: 'step', precision: 16, densityScale: 0.5 },
-          1: { kind: 'template', templateId: 'step', precision: 16, densityScale: 0.5 },
+          0: { kind: 'template', templateId: 'step', precision: 16, densityScale: 1 },
+          1: { kind: 'template', templateId: 'step', precision: 16, densityScale: 1 },
         },
       },
     };
-    const r = horizontalMirrorSelection([s], [node(1)], { beatDisplay: 4 });
+    const r = horizontalMirrorSelection([s], [node(16)], { beatDisplay: 4 });
     const conns = (r.notes[0] as any).connections;
-    expect(conns).toHaveLength(5); // 等长：段 0 增 2 hidden，段 1 减 2 hidden
-    expect(r.selection).toEqual([node(3)]); // B 从 1 移到 3，不能留在 hidden 下标 1
-    expect(conns[3].hidden).toBeUndefined();
-    expect(conns[3].lane).toBe(1);
+    expect(conns).toHaveLength(22); // 等长：段 0 从 15 减为 4 hidden，段 1 从 4 增为 15 hidden
+    expect(r.selection).toEqual([node(5)]); // B 从 16 移到 5，不能留在 hidden 下标 16
+    expect(conns[5].hidden).toBeUndefined();
+    expect(conns[5].lane).toBe(1);
   });
 
   it('issue 285 #2：多段滑条一段两端同动含越界 hidden + 另一段单端移动 → 仅单端段重烘焙，越界段不 clamp', () => {
