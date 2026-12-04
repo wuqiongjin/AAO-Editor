@@ -598,24 +598,42 @@ describe('失败态 · 明确文案，不静默', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it('issue 34 #1：notice 在 5 秒后自动消失', async () => {
+  it('issue 34 #1：取消提示 5 秒自动消失；失败提示留到用户处理（票 96 真机复盘）', async () => {
     vi.useFakeTimers();
     try {
-      const run = vi.fn(async () => outcome({ ok: false, failure: 'unknown' }));
-      const { result } = renderHook(() => useVideoExport(args, run));
+      // 取消 = warn，用户主动动作 → 自动收
+      const cancelledRun = vi.fn(async () => outcome({ ok: true, cancelled: true }));
+      const { result: cancelled } = renderHook(() => useVideoExport(args, cancelledRun));
       let startPromise: Promise<void> | undefined;
       act(() => {
-        startPromise = result.current.start();
+        startPromise = cancelled.current.start();
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(100);
         await startPromise;
       });
-      expect(result.current.notice).not.toBeNull();
+      expect(cancelled.current.notice).not.toBeNull();
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(result.current.notice).toBeNull();
+      expect(cancelled.current.notice).toBeNull();
+
+      // 失败 = danger，几十分钟的长谱导出用户不一定在看 → 必须留到手动关闭 / 再导一次
+      const failedRun = vi.fn(async () => outcome({ ok: false, failure: 'unknown' }));
+      const { result: failed } = renderHook(() => useVideoExport(args, failedRun));
+      let failedPromise: Promise<void> | undefined;
+      act(() => {
+        failedPromise = failed.current.start();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        await failedPromise;
+      });
+      expect(failed.current.notice?.tone).toBe('danger');
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(failed.current.notice?.tone).toBe('danger');
     } finally {
       vi.useRealTimers();
     }

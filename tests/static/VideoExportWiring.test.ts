@@ -3,7 +3,8 @@
 // 手法照 PreviewBinarySaveWiring.test.ts：读源码做字符串断言。锁的是票面的四条硬约定：
 //   ① 导出只经 05 的出帧函数（`drawSimFrameAt`）——**不开第二份渲染真相**；
 //   ② 离线音轨不另立音量 / 调度口径（采样与包络都从 `audio/keySoundSamples` 来）；
-//   ③ 落盘只走 03 建的二进制通道（`saveBinaryAs`），不为视频新开一条；
+//   ③ 落盘只走 03 建的二进制通道（`saveBinaryAs`）；票 96 起长视频另走**流式临时文件会话**，
+//      但静态宽图与内存兜底仍走 `preview:saveBinary`，文件名清洗口径仍只有 saveDialog 一份；
 //   ④ 新增依赖在 `package.json` 可见，且按容器**动态 import**（只付一份体积）。
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -151,7 +152,7 @@ describe('07 · 离线音轨不另立音量 / 调度口径', () => {
 });
 
 describe('07 · 落盘只走既有二进制通道', () => {
-  it('编码完交给 saveBinaryAs（03 建的通道），不为视频新开一条', () => {
+  it('内存兜底交给 saveBinaryAs（03 建的通道）；流式通道归票 96', () => {
     expect(exportVideo).toMatch(/from '\.\.\/\.\.\/static\/saveBinary'/);
     expect(exportVideo).toMatch(/await saveBinaryAs\(\{/);
     expect(exportVideo).not.toMatch(/a\.click\(\)/);
@@ -162,8 +163,9 @@ describe('07 · 落盘只走既有二进制通道', () => {
   it('Electron 侧：同一条 preview:saveBinary，只给 binaryFilter 补了视频两种 mime', () => {
     expect(main).toMatch(/if \(mime === 'video\/mp4'\) return \{ label: 'MP4', ext: 'mp4' \}/);
     expect(main).toMatch(/if \(mime === 'video\/webm'\) return \{ label: 'WebM', ext: 'webm' \}/);
-    // 没有为视频新开一个 IPC handler（数一数仍是这一条）
-    expect(main.match(/ipcMain\.handle\(\s*['"]preview:/g)?.length).toBe(1);
+    // 票 96：视频另开 4 条流式会话通道（open / write / commit / abort），静态宽图仍是 saveBinary
+    expect(main.match(/ipcMain\.handle\(\s*['"]preview:/g)?.length).toBe(5);
+    expect(main).toMatch(/ipcMain\.handle\(\s*'preview:saveBinary'/);
   });
 
   it('mime 与扩展名由 CONTAINER_SPECS 出（不散落在页面里）', () => {
@@ -733,7 +735,7 @@ describe('53 · 音轨渲染的失败口径', () => {
     expect(close).toBeGreaterThan(at);
     expect(exportVideo.slice(open, close)).toContain('await renderAudioTrack({');
     // catch 块（到建 sink 为止）里要落日志并回同一失败档
-    const blockEnd = exportVideo.indexOf('const sink = await createVideoSink', close);
+    const blockEnd = exportVideo.indexOf('sink = await createVideoSink', close);
     expect(blockEnd).toBeGreaterThan(close);
     const catchBlock = exportVideo.slice(close, blockEnd);
     expect(catchBlock).toMatch(/logger\.error\('\[preview\]', '导出音轨失败', err\)/);
@@ -827,5 +829,127 @@ describe('97 · 自定义表演背景快照归导出所有', () => {
   it('域层不自己做第二份快照：素材就用 scene 里换进来的那一份', () => {
     expect(exportVideo).toMatch(/customLiveBg: req\.scene\.customLiveBg \?\? null/);
     expect(exportVideo).not.toMatch(/snapshotLiveBg/);
+  });
+});
+
+// 96：10 分钟 1080p（~1 GB）末段白屏 = `AudioBuffer` 未释放 + `fastStart:'in-memory'` +
+// `ArrayBufferTarget` 2× 扩容 + 整块 IPC 四层叠加。这里只锁「不再把成片压回渲染进程内存」的
+// 接线事实；字节正确性与会话行为归 MuxerStreamOptions / MuxerStreamBytes / VideoFileWriter /
+// PreviewVideoStream 四个行为测。
+describe('96 · 长谱末段：流式封装 + 流式落盘', () => {
+  const run = exportVideo.slice(exportVideo.indexOf('export async function runVideoExport'));
+  const writerSrc = readStripped('src/preview/video/encode/videoFileWriter.ts');
+  const preload = readStripped('electron/preload.js');
+  const bridge = readStripped('src/app/electronBridge.ts');
+  const previewExport = readStripped('electron/assets/previewExport.cjs');
+  const saveDialog = readStripped('electron/foundation/saveDialog.cjs');
+
+  it('音频编码完立刻释放 AudioBuffer（10 分钟轨 ~237 MB 不陪跑 finish / 保存峰值段）', () => {
+    const addAudioIdx = exportVideo.indexOf('await sink.addAudio(');
+    const releaseIdx = exportVideo.indexOf('track = null');
+    const finishIdx = exportVideo.indexOf('await sink.finish()');
+    expect(addAudioIdx).toBeGreaterThan(-1);
+    expect(releaseIdx).toBeGreaterThan(addAudioIdx);
+    expect(finishIdx).toBeGreaterThan(releaseIdx);
+  });
+
+  it('mp4 流式改用 StreamTarget(chunked) + fastStart 对象模式（带安全余量），不再 in-memory', () => {
+    expect(muxer).toMatch(/new mod\.StreamTarget\(\{/);
+    expect(muxer).toMatch(/chunked: true/);
+    expect(muxer).toMatch(/fastStart = streaming/);
+    expect(muxer).toMatch(/expectedVideoChunks: chunkBudget\(streaming\.expectedVideoChunks\)/);
+    // 估小会令 finalize 的 free(mdatPos - pos) 变负：10% + 64 的余量只有这一处
+    expect(muxer).toMatch(/Math\.ceil\(\(n \* 11\) \/ 10\) \+ 64/);
+  });
+
+  it('streaming 是可选项：不传就保持 ArrayBufferTarget + in-memory（既有单测 / 浏览器兜底零破坏）', () => {
+    expect(muxer).toMatch(/new mod\.ArrayBufferTarget\(\)/);
+    expect(muxer).toMatch(/fastStart = streaming[\s\S]{0,500}: 'in-memory'/);
+  });
+
+  it('exportVideo：开跑前 open（保存框此时弹、取消直接收场；打不开是落盘档），无则回落内存', () => {
+    // 2026-12-05 真机复盘：临时文件从 %TEMP% 挪到目标目录旁的 .part —— open 必须带文件名 / mime
+    expect(exportVideo).toMatch(/openVideoFileWriter\(\{ suggestedName, mime: spec\.mime \}\)/);
+    expect(exportVideo).toMatch(/opened\.status === 'cancelled'[\s\S]{0,160}cancelled: true/);
+    expect(exportVideo).toMatch(/opened\.status === 'writer'/);
+    expect(exportVideo).toMatch(/openVideoFileWriter\([\s\S]{0,400}failure: 'save'/);
+    expect(exportVideo).toMatch(/streaming: writer/);
+    expect(exportVideo).toMatch(/onData: \(data, position\) => writer\.write\(data, position\)/);
+    expect(exportVideo).toMatch(/drain: \(\) => writer\.drain\(\)/);
+    // 顺序：finish（含最后一片落盘）→ saving 上报 → writer.save（commit 只改名，不再弹框）
+    expect(exportVideo.indexOf('await sink.finish()')).toBeLessThan(exportVideo.indexOf("phase: 'saving'"));
+    expect(exportVideo.indexOf("phase: 'saving'")).toBeLessThan(exportVideo.indexOf('await writer.save('));
+  });
+
+  it('保存框在音轨渲染之前就弹（不等到「正在合成声音…」结束才问存哪里）', () => {
+    const openIdx = run.indexOf('await openVideoFileWriter(');
+    const audioIdx = run.indexOf("phase: 'audio'");
+    const renderIdx = run.indexOf('await renderAudioTrack(');
+    expect(openIdx).toBeGreaterThan(-1);
+    expect(openIdx).toBeLessThan(audioIdx);
+    expect(openIdx).toBeLessThan(renderIdx);
+    // 音轨阶段每条早退（取消 / 失败）都先清 `.part`，别把刚建的临时文件留到用户目录里
+    const audioSegment = run.slice(audioIdx, run.indexOf('// ---------------- 编码 + 逐帧出帧 ----------------'));
+    expect(audioSegment.match(/await discardWriter\(\)/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+  });
+
+  it('取消 / 失败都清临时资源（不在目标目录留上 GB 的 .part 孤儿）', () => {
+    expect(exportVideo).toMatch(/const discardWriter = async/);
+    expect(run.match(/await discardWriter\(\)/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+    expect(exportVideo).toMatch(/err instanceof VideoWriteError[\s\S]{0,160}failure: 'save'/);
+  });
+
+  it('写入器按视图复制分片（subarray 的 byteOffset 非 0 时严禁读 data.buffer）', () => {
+    expect(writerSrc).toMatch(/data\.slice\(\)/);
+    expect(writerSrc).not.toMatch(/data\.buffer/);
+    expect(writerSrc).toMatch(/class WriteQueue/);
+  });
+
+  it('浏览器：OPFS 随机位置写 + 复用 03 的下载动作并延迟清理；两路都不行才回落内存', () => {
+    expect(writerSrc).toMatch(/navigator\.storage/);
+    expect(writerSrc).toContain("getDirectoryHandle('video-export', { create: true })");
+    // 下载动作只有 saveBinary 一份（`<a download>` + createObjectURL）
+    expect(writerSrc).toMatch(/from '\.\.\/\.\.\/static\/saveBinary'/);
+    expect(writerSrc).toMatch(/downloadBlob\(req\.suggestedName, file, OPFS_CLEANUP_DELAY_MS\)/);
+    expect(writerSrc).toMatch(/removeEntry/);
+    expect(writerSrc).toMatch(/OPFS_CLEANUP_DELAY_MS/);
+    expect(writerSrc).toMatch(/status: 'unavailable'/);
+  });
+
+  it('Electron 桥：preload 四条会话通道 + 桥类型可选（老 preload 没有就回落）', () => {
+    for (const name of ['openVideoStream', 'writeVideoStream', 'commitVideoStream', 'abortVideoStream']) {
+      expect(preload).toContain(`ipcRenderer.invoke('preview:${name}'`);
+    }
+    expect(bridge).toContain('openVideoStream?(payload: PreviewVideoStreamStart): Promise<PreviewVideoStreamOpen>');
+    expect(bridge).toContain("export type PreviewVideoStreamOpen = { sessionId: string } | { cancelled: true }");
+    expect(bridge).toMatch(/abortVideoStream\?\(sessionId: string\)/);
+  });
+
+  it('主进程：open 先弹保存框、写目标旁的 .part，commit 原子改名；崩溃 / 刷新清理', () => {
+    // 2026-12-05：不再用 %TEMP%（C 盘只剩 ~1.4 GB 时 1 GB 成片 ENOSPC）
+    expect(main).not.toContain("tempDir: () => app.getPath('temp')");
+    expect(previewExport).toMatch(/ipcMain\.handle\('preview:openVideoStream'/);
+    expect(previewExport).toMatch(/ipcMain\.handle\('preview:writeVideoStream'/);
+    expect(previewExport).toMatch(/ipcMain\.handle\('preview:commitVideoStream'/);
+    expect(previewExport).toMatch(/ipcMain\.handle\('preview:abortVideoStream'/);
+    // open：保存框 → 取消不建文件 → `.part` 与目标同目录
+    expect(previewExport).toMatch(/promptSaveDialog\(event, payload/);
+    expect(previewExport).toContain('`${result.filePath}.part`');
+    expect(previewExport).toMatch(/if \(!result\) return \{ cancelled: true \}/);
+    // commit：只在同目录 renameOver，不再有跨盘 copyFile / 二次弹框
+    expect(previewExport).toMatch(/renameOver\(session\.partPath, session\.targetPath\)/);
+    expect(previewExport).not.toMatch(/copyFile/);
+    // 崩溃 / 关窗 / 刷新清理（目标目录不得留 .part 孤儿）
+    expect(previewExport).toMatch(/sender\.once\('destroyed', cleanup\)/);
+    expect(previewExport).toMatch(/sender\.once\('render-process-gone', cleanup\)/);
+    expect(previewExport).toMatch(/sender\.on\('did-start-navigation', onNavigate\)/);
+    expect(previewExport).toMatch(/isInPlace === true/);
+    // 文件名清洗仍是 saveDialog 那一份（票 62 口径不新增第二份）
+    expect(saveDialog).toMatch(/module\.exports = \{\s*promptSaveDialog,/);
+  });
+
+  it('失败提示不再 5 秒自动消失（长谱导出几分钟，用户不一定在看右下角）', () => {
+    const hook = readStripped('src/pages/preview/useVideoExport.ts');
+    expect(hook).toMatch(/n\.tone !== 'danger'/);
   });
 });

@@ -1,9 +1,12 @@
-// 另存对话框的公共骨架（issue 118 / 187 / chart-preview 03 / 07 / 62）。
+// 另存对话框的公共骨架（issue 118 / 187 / chart-preview 03 / 07 / 62 / 96）。
 // 每次弹系统保存对话框，不记路径；建议名（defaultPath）与实际写盘目标（filePath 的 basename）
 // 都清洗非法字符、再用 basename 兜一层 —— 渲染侧即使传入带目录的 suggestedName 也无法写进
 // 记忆，曲名 / 工程名里的符号（含用户在对话框里改出的）也不会留到 writeFile 那一刻才在
 // Windows 上抛 EINVAL（票 62）。取消 → { cancelled: true }；
 // 写盘失败抛给渲染侧（取消不是错误；域层据此回 failure: save 档）。
+//
+// 票 96 起 `promptSaveDialog` 也直接对外导出：视频的**流式**会话先把字节写进临时文件，
+// commit 时才弹框 → 改名 / 复制，文件名清洗口径仍只有这一份。
 //
 // deps 由装配根注入（dialog / BrowserWindow / t），module 不自行 require('electron')。
 // JSON 与二进制共用弹框骨架，但各自保留一条逐字写盘语句（两种载荷类型不同型）。
@@ -42,8 +45,8 @@ function sanitizeFileName(name, fallbackName) {
 
 /**
  * 弹框骨架：文件名清洗 + basename 兜底 / fromWebContents / showSaveDialog / 取消判断。
- * 三条另存通道（preview:saveBinary / chartCode:saveAs / patternLibrary:saveAs）都过这里，
- * 故静态宽图 / 谱面代码与视频同源一并受益。
+ * 四条另存通道（preview:saveBinary / preview:commitVideoStream / chartCode:saveAs /
+ * patternLibrary:saveAs）都过这里，静态宽图 / 谱面代码 / 视频同源一并受益。
  * @returns {Promise<object | null>} dialog 的 result；取消时 null
  */
 async function promptSaveDialog(event, payload, opts, deps) {
@@ -86,7 +89,7 @@ async function saveJsonWithDialog(event, payload, opts, deps) {
     return { cancelled: false };
 }
 
-/** 二进制另存（宽图 PNG / WebP、回放视频 MP4 / WebM）。 */
+/** 二进制另存（静态宽图 PNG / WebP；视频只用它的内存兜底，长视频走 96 的流式会话）。 */
 async function saveBinaryWithDialog(event, payload, opts, deps) {
     const bytes = payload && payload.bytes;
     if (!(bytes instanceof Uint8Array)) {
@@ -96,12 +99,13 @@ async function saveBinaryWithDialog(event, payload, opts, deps) {
     if (!result) {
         return { cancelled: true };
     }
-    // 整块写完，不做流式：宽图上百 MB（30 分钟谱）、视频几十 MB~数百 MB 都走同一条路。
+    // 整块写完，不做流式：宽图上百 MB（30 分钟谱）与短片的兜底都走这一条。
     await fs.promises.writeFile(result.filePath, Buffer.from(bytes));
     return { cancelled: false };
 }
 
 module.exports = {
+    promptSaveDialog,
     saveJsonWithDialog,
     saveBinaryWithDialog,
 };

@@ -254,6 +254,7 @@ describe('chart-preview 02 · 预览域骨架与依赖方向', () => {
       'muxer.ts',
       'renderAudioTrack.ts',
       'snapshotLiveBg.ts', // 97：导出启动时克隆自定义表演背景（导出自有，不随页面失活释放）
+      'videoFileWriter.ts', // 96：长视频流式落盘（Electron 临时文件 / OPFS / 内存兜底）
     ]);
   });
 

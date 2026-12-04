@@ -148,7 +148,10 @@ export function useVideoExport(
   const updateNotice = useCallback((n: VideoExportNotice | null) => {
     clearNoticeTimer();
     setNotice(n);
-    if (n !== null) {
+    // 失败 / 不支持必须留到用户手动关闭或再导一次：长谱导出要几分钟，用户不会一直盯着
+    // 右下角，5 秒自动消失等于没提示（2026-12-05 真机：临时盘满导致导出失败，提示早没了）。
+    // 取消是用户主动动作，照旧自动收。
+    if (n !== null && n.tone !== 'danger') {
       noticeTimerRef.current = window.setTimeout(() => {
         setNotice(null);
         noticeTimerRef.current = null;
