@@ -86,7 +86,8 @@ describe('52 · 两端的声（开场人潮 / 结尾章双声）', () => {
   });
 
   it('音量只有一条口径：走 `se` 增益，不另开"结尾音量"设置', () => {
-    expect(renderAudio).toMatch(/scheduleSfx\(ctx, se, req\.sfx/);
+    // 票 94 起 SE 先预解码（`loadSfxCues`）、再在窗口里摆节点；汇入点仍是同一个 `se`
+    expect(renderAudio).toMatch(/placeSfxCue\(ctx, se, /);
     expect(settings).not.toMatch(/endingVolume|sfxVolume|crowdVolume/);
     // 具体 SE 名只允许出现在 `sfx.ts`（encode/ 与绘制层不认识游戏素材名）
     const encodeSide = endingFiles.map((f) => file(f)).join('\n') + frameDriver + exportVideo + renderAudio;

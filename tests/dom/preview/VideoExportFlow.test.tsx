@@ -90,6 +90,25 @@ describe('导出进度卡 · 按帧数走 + 可取消', () => {
     expect(screen.queryByRole('progressbar')).toBeNull();
   });
 
+  it('94 · 合成声音阶段画自己的进度条（已渲染秒 / 总秒，不只有一行静态文案）', () => {
+    render(
+      <VideoExportControl
+        spec={spec}
+        onSpecChange={() => undefined}
+        onStart={() => undefined}
+        onCancel={() => undefined}
+        progress={{ phase: 'audio', frame: 0, totalFrames: 1800, done: 30, total: 600 }}
+        notice={null}
+      />,
+    );
+    const bar = screen.getByRole('progressbar');
+    expect(bar).toHaveAttribute('max', '600');
+    expect(bar).toHaveAttribute('value', '30');
+    expect(screen.getByText(t('preview.video.export.phase.audio'))).toBeInTheDocument();
+    // 其它阶段的文案不被帧数污染
+    expect(screen.queryByText(t('preview.video.export.phase.frames', { frame: 0, total: 1800 }))).toBeNull();
+  });
+
   it('取消钮随时在，点了就回调（导出中按钮自己变忙、不再触发第二次）', () => {
     const onCancel = vi.fn();
     render(

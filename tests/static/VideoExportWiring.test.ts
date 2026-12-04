@@ -621,6 +621,60 @@ describe('67 · 取消在合成声音阶段就能生效（不拖到下一阶段�
   });
 });
 
+// 94：长谱的键音节点一次性全建进同一个 `OfflineAudioContext` ⇒ 成本 ≈ 渲染时长 × 节点数（O(n²)），
+// 且这一段零进度。修法 = A（`suspend()` 窗口化），这里锁「窗口调度 + audio 段进度」的接线事实。
+describe('94 · audio 阶段窗口调度与进度', () => {
+  const zh = JSON.parse(readSource('src/i18n/messages/zh-CN.json')) as Record<string, string>;
+  const en = JSON.parse(readSource('src/i18n/messages/en.json')) as Record<string, string>;
+  const hook = readStripped('src/pages/preview/useVideoExport.ts');
+  const run = exportVideo.slice(exportVideo.indexOf('export async function runVideoExport'));
+
+  it('窗口长度 W = 10s；只有 suspend() 可用时才窗口化，缺失回落一次性调度', () => {
+    expect(renderAudio).toMatch(/export const AUDIO_SCHEDULE_WINDOW_SECONDS = 10;/);
+    expect(renderAudio).toMatch(/typeof ctx\.suspend === 'function'/);
+    expect(renderAudio).toMatch(/ctx\.suspend\(suspendAt\)/);
+    expect(renderAudio).toMatch(/ctx\.resume\(\)/);
+    // 挂起时刻按 render quantum 量化（同帧两次挂起会抛 InvalidStateError）
+    expect(renderAudio).toMatch(/RENDER_QUANTUM_FRAMES = 128/);
+    // 回落路径仍是「一次性摆完再渲染」（测试替身 / Firefox 全系）
+    expect(renderAudio).toMatch(/scheduleWindow\(0, Number\.POSITIVE_INFINITY\)/);
+  });
+
+  it('进度上报：audio 段早于 frames，且不挪用 frame / totalFrames 的帧语义', () => {
+    const audioIdx = run.indexOf("phase: 'audio'");
+    const framesIdx = run.indexOf("phase: 'frames'");
+    const renderIdx = run.indexOf('await renderAudioTrack(');
+    expect(audioIdx).toBeGreaterThan(-1);
+    expect(renderIdx).toBeGreaterThan(audioIdx);
+    expect(framesIdx).toBeGreaterThan(renderIdx);
+    // 窗口调度带来的阶段内进度走 done / total（秒），不写进 frame / totalFrames
+    expect(run).toMatch(/onProgress: \(doneSeconds, totalSeconds\) => \{/);
+    expect(run).toMatch(/done: doneSeconds/);
+    expect(run).toMatch(/total: totalSeconds/);
+    expect(exportVideo).toMatch(/done\?: number;/);
+    expect(exportVideo).toMatch(/total\?: number;/);
+    // 初始 audio 上报仍是帧语义（0 / 帧总数），保持既有位形
+    expect(run).toMatch(/phase: 'audio', frame: 0, totalFrames: timeline\.frameCount/);
+  });
+
+  it('卡片在 audio 阶段按 done / total 画进度条（不再只有一行静态文案）', () => {
+    expect(control).toMatch(/progress\.phase === 'audio'/);
+    expect(control).toMatch(/max=\{progress\.total\}/);
+    expect(control).toMatch(/value=\{progress\.done \?\? 0\}/);
+    // 没有阶段内进度（旧调用方）时不画进度条
+    expect(control).toMatch(/\(progress\.total \?\? 0\) > 0/);
+  });
+
+  it('不需要新的用户文案：audio 阶段沿用既有键（中英齐全）', () => {
+    expect(zh['preview.video.export.phase.audio']).toBeTruthy();
+    expect(en['preview.video.export.phase.audio']).toBeTruthy();
+  });
+
+  it('hook 的初始进度保持 { phase: assets, frame: 0, totalFrames: 0 }（新字段可选）', () => {
+    expect(hook).toMatch(/phase: 'assets', frame: 0, totalFrames: 0/);
+  });
+});
+
 // 53：离线音轨渲染的异常不能越过域层冒到页面 hook（用户现场那条 InvalidStateError
 // 就是从 `runVideoExport` 逃出去的，进度卡只剩页面那条通用 catch）。
 describe('53 · 音轨渲染的失败口径', () => {

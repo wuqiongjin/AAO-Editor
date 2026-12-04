@@ -82,6 +82,13 @@ export interface VideoExportProgress {
   frame: number;
   /** 总帧数 */
   totalFrames: number;
+  /**
+   * 当前阶段自己的进度（票 94）：`phase === 'audio'` 且这次上报带阶段内进度时 = 已渲染秒 / 总秒。
+   * 与 `frame` / `totalFrames`（帧语义）分开，**不互相挪用**；没有阶段内进度的上报（首条 audio、
+   * 窗口化不可用的回落路径、其它阶段）不填。
+   */
+  done?: number;
+  total?: number;
 }
 
 export interface VideoExportRequest {
@@ -412,6 +419,16 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
       seVolume: req.seVolume,
       muted: req.muted,
       isCancelled: req.isCancelled,
+      // 票 94：窗口化渲染的进度 = 已渲染秒 / 总秒；卡片在 audio 段按它画进度条
+      onProgress: (doneSeconds, totalSeconds) => {
+        req.onProgress?.({
+          phase: 'audio',
+          frame: 0,
+          totalFrames: timeline.frameCount,
+          done: doneSeconds,
+          total: totalSeconds,
+        });
+      },
     });
     if (rendered === AUDIO_TRACK_CANCELLED || cancelled()) return done({ ok: true, cancelled: true });
     track = rendered;
