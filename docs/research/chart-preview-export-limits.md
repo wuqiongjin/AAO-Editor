@@ -259,7 +259,11 @@ Opus 实测可编码：48 kHz 立体声 1 秒 → 51 个 chunk、16,691 B。
   分块那条每块独立上下文、未接 BGM 与跨块尾巴，只证明耗时口径，不代表可直接拼接的方案。
 - **2026-12-04 实现（票 94 阶段 1）**：产品代码已改为单上下文 + `suspend()` 窗口调度，
   `AUDIO_SCHEDULE_WINDOW_SECONDS = 10`（`renderAudioTrack.ts`）；`suspend()` 不可用时回落一次性调度。
-  上表 5.8 s 是**同构探针**实测，产品路径的真机复算随阶段 1 验收记录在票 94 内。
+  上表 5.8 s 是**同构探针**实测；用户真机 10 分钟谱实测「正在合成声音…」已由数分钟降至 **30 s 以内（体感提速 10–20×）**且可见进度条，探针复算仍待补录。
+- **2026-12-04 阶段 2 + 3（票 94）**：`audioEncode` 按「已交给编码器的采样 / 总采样」每约 1% 上报、`muxing` 之后新增 `saving` 阶段 —— 这两项只改进度反馈，**不改本节任何耗时数字与内存量级**。原阶段 3 的 `frames` 剩余时间估计经真机试用反馈（数字在分钟边界闪烁、挤坏一行布局）**已整块移除**，不再有 ETA 口径。
+- **2026-12-04 同一 10 分钟真机导出暴露的下游瓶颈**（不属渲染段，已分别开票）：
+  1. `AudioEncoder`（Windows Electron 下 `mp4a.40.2` AAC，帧长 1024 ≠ `audioChunkFrames` 960）因 `muxer.ts` `audioInFlight` 1:1 记账漂移，每 ~10 s 撞一次 `MAX_ENCODE_QUEUE = 32` 并触发 `STARVE_MS = 1000 ms` 假等待，10 分钟音轨拖成 **1 分钟+**（另开票 95）；
+  2. 10 分钟 1080p 成片（~0.9–1.2 GB+）在末段 `muxing` + 落盘阶段因 `fastStart: 'in-memory'` 囤包、`ArrayBufferTarget` 倍增扩容（1 GB → 2 GB）+ `.slice()` + `ipcRenderer.invoke` 整块拷贝触发渲染进程 OOM 白屏崩溃（另开票 96）。
 
 ## 6. MediaRecorder + `captureStream` 对照（存档）
 
@@ -324,5 +328,5 @@ URL=http://127.0.0.1:5173/ node scripts/measure-export-limits.mjs --only=env,cod
 2. **GPU 光栅下的单帧成本** —— 本环境是 SwiftShader 软光栅，§4 / §5.4 的 fps 是下界。
 3. **AAC（`mp4a.40.2`）在真机 / macOS / Windows 上是否为 true** —— Chromium 各平台的音频编码器不一样，本环境的 false 不能直接外推。
 4. **音频侧端到端**（`OfflineAudioContext` 渲染 BGM + 键音 → `AudioEncoder`）：本票只验了 Opus 单段可编码。
-   2026-12-04 已补测**渲染侧**的规模效应（§5.6，票 94：600 s / 6000 键音 471 s，分块 13.5 s）；
-   `AudioEncoder` 整条音轨的编码耗时与峰值内存仍未测。
+   2026-12-04 已补测**渲染侧**的规模效应（§5.6，票 94：600 s / 6000 键音 471 s，W=10 窗口化 5.8 s，用户真机 10 分钟谱 < 30 s）；
+   `AudioEncoder`（尤其真机 AAC）与 10 分钟 1080p 末段封装/落盘的实机耗时与峰值内存已由真机反馈暴露（见 §5.6 末：AAC 假饥饿等待 >1 min、1080p 长谱 OOM 白屏），待票 95 / 96 修复后复测。

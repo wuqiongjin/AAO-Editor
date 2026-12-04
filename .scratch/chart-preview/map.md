@@ -189,13 +189,15 @@
 - [92 结算顶栏间隙与白卡封面对齐](./issues/92-结算顶栏间隙与白卡封面对齐.md) — **resolved（2026-11-29 已实现并锁测，待整体验收）**：**改成什么** = 顶栏改共用 `barGap 1.8` + `starInk 0.06` / `titleGapAdd 0.2` 按可见边对齐，删 `diffX` / `titleX`；难度白字按墨迹框居中；`cardRight 12→21.11` 对齐 SCORE RANK 中心线；`coverY 50→50.9` 让封面下沿贴白卡下沿，渐变中心随之改读 `coverY`。CLEAR 星徽约 3.3px 偏差用户已接受，不修。局部覆盖票 52 定稿 JSON，不回退。
 - [93 导出视频两端游戏音效开关](./issues/93-导出视频两端游戏音效开关.md) — **resolved（2026-11-29 已实现并锁测，待整体验收）**：**改成什么** = `opening.sfx` / `ending.sfx` 各加一枚布尔（默认开、缺字段回落开），分别 gate 开场人潮与结尾音效；结尾仍是**一个开关管人声 + 伴奏两层**。作用域全局 `settings.export`，增量字段不 bump 版本；画面段、时长、实时预览、BGM / 键音均不动。
 
-- [94 视频导出合成声音阶段超线性耗时与进度](./issues/94-视频导出合成声音阶段超线性耗时与进度.md) — **open（阶段 1 已实现 2026-12-04，待真机验收；阶段 2 / 3 未做）**：根因 = 键音节点在 `startRendering()` 前一次性全建进同一个 `OfflineAudioContext`，成本 ≈ 渲染时长 × 节点数 ⇒ 长谱 O(n²)（600s/6000 事件实测 **471 s**；**suspend 窗口化 W=10 → 5.8 s**，分块 13.5 s）；该段零进度。修法 = **A（`suspend()` 窗口化，2026-12-04 拍板）**；范围 = **全做、分三阶段**（1 = A + `audio` 进度；2 = `audioEncode` + 另存；3 = `frames` ETA）。**阶段 1 落地**：W=10 窗口调度 + `audio` 秒级进度条 + `suspend()` 不可用回落一次性调度。
+- [94 视频导出合成声音阶段超线性耗时与进度](./issues/94-视频导出合成声音阶段超线性耗时与进度.md) — **resolved 实现（阶段 1 真机提速 10–20×；阶段 2 已落地；阶段 3 作废）**：根因 = 键音节点在 `startRendering()` 前一次性全建进同一个 `OfflineAudioContext`，成本 ≈ 渲染时长 × 节点数 ⇒ 长谱 O(n²)（600s/6000 事件实测 **471 s**；**suspend 窗口化 W=10 → 5.8 s**，分块 13.5 s）；该段零进度。修法 = **A（`suspend()` 窗口化，2026-12-04 拍板）**；范围 = 阶段 1（W=10 窗口调度 + `audio` 进度条，真机 10 min < 30 s）已落地；**阶段 2（`audioEncode` 进度 + `saving`）已落地**；原阶段 3（`frames` ETA）因「已有进度条后边际价值小 + 只覆盖单阶段、不是整条导出的 ETA」作废，不重做。先收口本票再治 95 / 96。
+- [95 视频导出 AAC 音轨编码假饥饿等待](./issues/95-视频导出AAC音轨编码假饥饿等待.md) — **open**：根因 = `addAudio` 按 960 采样切块而 AAC 为 1024 采样，`audioInFlight` 1:1 记账漂移每 ~10 s 撞满 32 触发 `STARVE_MS = 1000 ms` 假等待（10 分钟音轨白睡 ~60 s+）。**改成什么** = 音频门控在 `wait` 前直接按 `audioEncoder.encodeQueueSize` 对账（不动视频通道 lookahead 保护），并加分片 `yieldToMainThread()` 保取消响应。
+- [96 视频导出长谱末段内存溢出白屏](./issues/96-视频导出长谱末段内存溢出白屏.md) — **open**：根因 = 10 分钟 1080p（~1 GB+）末段叠加 `AudioBuffer`（230 MB）+ `mp4-muxer` `fastStart: 'in-memory'` 囤包 + `ArrayBufferTarget` 2× 扩容（→ 2 GB）+ `.slice()` + `ipcRenderer.invoke` 整块拷贝（峰值 3–5 GB+ ⇒ 渲染进程 OOM 白屏）。**改成什么** = `addAudio` 后立即释放 `track`；切 `StreamTarget` + MP4 `fastStart: { expectedVideoChunks, expectedAudioChunks }`（带安全余量）；Electron 走流式临时文件分片写 + 异常/崩溃强制清理，浏览器走 OPFS 流式兜底。
 
 ## Fog
 
 - **开场段的现场环境音** → [票 31](./issues/31-开场段现场环境音.md)（grilling / open；**第 2 轮已定案**，待实现）。优先 `SE_RHYTHM_GAYA`，缺件程序化；挂片头组默认开。
 
 - 长图导出的最终形态（折行网格单图 vs 每面板一张 PNG）实现时定；画布尺寸上限**已由 06 实测校准**（单边 65,535 px / 面积 2^28，3 分钟谱内容高 79,200 px → 单条超高长图不做）——`SHEET_LIMITS` 不用改，见 `docs/research/chart-preview-export-limits.md` §2。
-- 二进制落盘通道由 03 先建（PNG），07 复用；大文件 / 流式另存是否需要单开通道，07 实现时定。
+- 二进制落盘通道由 03 先建（PNG），07 复用；大文件 / 流式另存是否需要单开通道，07 实现时定（已由 [票 96](./issues/96-视频导出长谱末段内存溢出白屏.md) 承接，保持静态宽图走原 `preview:saveBinary`）。
 - 仿真场素材的**打包 / 运行时拉取 / 用户自备**方案留后票（拉取路径的前置是 ADR-0011 的网络层）；素材边界仍为"不得再分发、仅供本地研究"；**没跑过归档脚本的机器上仿真场为空态**（空态必须给出 `node scripts/fetch-bestdori-skins.mjs --category fieldskin,bgskin`，ADR-0016 §6）。_2026-10-07 后票已开：`release-pipeline/01`（CI 构建期注入 + release 镜像，用户拍板 A + 镜像为主、否决用户导入；实现排在 GitHub 私有仓库建好之后）_
 - upload 骨架不属本 effort：随 `bestdori-integration` 实现票一次定（ADR-0011 三期递进：网络 IPC → 谱面浏览 → 登录 / 上传）。

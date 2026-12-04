@@ -109,6 +109,39 @@ describe('导出进度卡 · 按帧数走 + 可取消', () => {
     expect(screen.queryByText(t('preview.video.export.phase.frames', { frame: 0, total: 1800 }))).toBeNull();
   });
 
+  it('94 · 编码音轨阶段画自己的进度条（已编码采样 / 总采样），保存阶段有自己的文案', () => {
+    const { unmount } = render(
+      <VideoExportControl
+        spec={spec}
+        onSpecChange={() => undefined}
+        onStart={() => undefined}
+        onCancel={() => undefined}
+        progress={{ phase: 'audioEncode', frame: 0, totalFrames: 2100, done: 480_000, total: 960_000 }}
+        notice={null}
+      />,
+    );
+    const bar = screen.getByRole('progressbar');
+    expect(bar).toHaveAttribute('max', '960000');
+    expect(bar).toHaveAttribute('value', '480000');
+    expect(screen.getByText(t('preview.video.export.phase.audioEncode'))).toBeInTheDocument();
+    unmount();
+
+    // 票 94 阶段 2：字节已生成、正在叫保存框 / 写盘，不再停在「正在生成视频文件…」
+    render(
+      <VideoExportControl
+        spec={spec}
+        onSpecChange={() => undefined}
+        onStart={() => undefined}
+        onCancel={() => undefined}
+        progress={{ phase: 'saving', frame: 2100, totalFrames: 2100 }}
+        notice={null}
+      />,
+    );
+    expect(screen.getByText(t('preview.video.export.phase.saving'))).toBeInTheDocument();
+    expect(screen.queryByText(t('preview.video.export.phase.muxing'))).toBeNull();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
   it('取消钮随时在，点了就回调（导出中按钮自己变忙、不再触发第二次）', () => {
     const onCancel = vi.fn();
     render(
@@ -193,8 +226,8 @@ describe('导出进度卡 · 按帧数走 + 可取消', () => {
     expect(document.querySelector('.pp-menu__scrim')).toBeNull();
   });
 
-  it('准备 / 音轨 / 封装那三段也给得出阶段文案（不卡在"没动静"上）', () => {
-    for (const phase of ['assets', 'audio', 'muxing'] as const) {
+  it('准备 / 音轨 / 封装 / 保存那四段也给得出阶段文案（不卡在"没动静"上）', () => {
+    for (const phase of ['assets', 'audio', 'muxing', 'saving'] as const) {
       const { unmount } = render(
         <VideoExportControl
           spec={spec}

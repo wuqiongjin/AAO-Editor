@@ -565,8 +565,8 @@ export default function VideoExportControl({
               aria-label={t('preview.video.export.title')}
             />
           )}
-          {/* 票 94：合成声音不再是一行静止文案 —— 窗口化渲染每 10s 上报一次已渲染秒 */}
-          {progress.phase === 'audio' && (progress.total ?? 0) > 0 && (
+          {/* 票 94：合成声音 / 编码音轨都不再是一行静止文案 —— 各有自己的阶段内进度条 */}
+          {(progress.phase === 'audio' || progress.phase === 'audioEncode') && (progress.total ?? 0) > 0 && (
             <progress
               className="pvex__card-bar"
               max={progress.total}

@@ -675,6 +675,51 @@ describe('94 · audio 阶段窗口调度与进度', () => {
   });
 });
 
+// 94 · 阶段 2：尾段反馈（`audioEncode` 进度 + `saving` 阶段）。
+// 锁测第 6–7 条：编码回调的接线、保存阶段的时序、卡片与 i18n。
+// 阶段 3 的 `frames` ETA 已按 2026-12-04 真机反馈（数字闪烁 + 挤坏一行布局）整块移除，不再锁。
+describe('94 · audioEncode 进度 / saving 阶段', () => {
+  const zh = JSON.parse(readSource('src/i18n/messages/zh-CN.json')) as Record<string, string>;
+  const en = JSON.parse(readSource('src/i18n/messages/en.json')) as Record<string, string>;
+  const run = exportVideo.slice(exportVideo.indexOf('export async function runVideoExport'));
+
+  it('muxer.addAudio 每约 1% 回调一次（已编码采样 / 总采样），终值必报', () => {
+    expect(muxer).toMatch(/onProgress\?: \(doneSamples: number, totalSamples: number\) => void/);
+    expect(muxer).toMatch(/Math\.ceil\(totalSamples \/ 100\)/);
+    expect(muxer).toMatch(/doneSamples === totalSamples/);
+    expect(muxer).toMatch(/onProgress\(doneSamples, totalSamples\)/);
+  });
+
+  it('audioEncode 带上 done / total；先报阶段名再喂 addAudio（既有位形不回退）', () => {
+    const encodeIdx = run.indexOf("phase: 'audioEncode'");
+    const addAudioIdx = run.indexOf('await sink.addAudio(');
+    expect(encodeIdx).toBeGreaterThan(-1);
+    expect(addAudioIdx).toBeGreaterThan(encodeIdx);
+    expect(run).toMatch(/done: doneSamples/);
+    expect(run).toMatch(/total: totalSamples/);
+  });
+
+  it('saving 在 finish 之后、saveBinaryAs 之前上报；前五段顺序不变', () => {
+    expect(exportVideo).toMatch(
+      /export type VideoExportPhase = 'assets' \| 'audio' \| 'audioEncode' \| 'frames' \| 'muxing' \| 'saving'/,
+    );
+    const muxingIdx = run.indexOf("phase: 'muxing'");
+    const finishIdx = run.indexOf('await sink.finish()');
+    const savingIdx = run.indexOf("phase: 'saving'");
+    const saveIdx = run.indexOf('await saveBinaryAs(');
+    expect(muxingIdx).toBeGreaterThan(-1);
+    expect(finishIdx).toBeGreaterThan(muxingIdx);
+    expect(savingIdx).toBeGreaterThan(finishIdx);
+    expect(saveIdx).toBeGreaterThan(savingIdx);
+  });
+
+  it('卡片在 audioEncode 阶段画进度条；saving 文案中英齐全', () => {
+    expect(control).toMatch(/progress\.phase === 'audio' \|\| progress\.phase === 'audioEncode'/);
+    expect(zh['preview.video.export.phase.saving']).toBeTruthy();
+    expect(en['preview.video.export.phase.saving']).toBeTruthy();
+  });
+});
+
 // 53：离线音轨渲染的异常不能越过域层冒到页面 hook（用户现场那条 InvalidStateError
 // 就是从 `runVideoExport` 逃出去的，进度卡只剩页面那条通用 catch）。
 describe('53 · 音轨渲染的失败口径', () => {

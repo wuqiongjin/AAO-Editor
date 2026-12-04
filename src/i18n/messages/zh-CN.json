@@ -748,6 +748,7 @@
   "preview.video.export.phase.audioEncode": "正在编码音轨…",
   "preview.video.export.phase.frames": "正在导出画面（{{frame}} / {{total}} 帧）",
   "preview.video.export.phase.muxing": "正在生成视频文件…",
+  "preview.video.export.phase.saving": "正在保存文件…",
   "preview.video.export.unsupported": "这台电脑导不出视频。请换用最新版 Chrome / Edge 浏览器或桌面客户端重试。",
   "preview.video.export.failed": "导出失败",
   "preview.video.export.failedAssets": "本地还没有仿真场素材。先回预览页按提示取一次件，再重新导出。",

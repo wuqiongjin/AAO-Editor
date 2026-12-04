@@ -200,8 +200,15 @@ export interface VideoSinkOptions {
 export interface VideoSink {
   /** 编码一帧（帧由 `frameDriver` 建好，调完即 `close()`） */
   addFrame(frame: VideoFrame): Promise<void>;
-  /** 编码整条音轨（切块喂 `AudioEncoder`） */
-  addAudio(buffer: AudioBuffer): Promise<void>;
+  /**
+   * 编码整条音轨（切块喂 `AudioEncoder`）。
+   * `onProgress`（票 94 阶段 2）：每约 1% 报一次「已交给编码器的采样 / 总采样」，
+   * 终值必到总采样（编码器最后一吐在 `finish()` 的 flush，属 `muxing` 段）；静音导出不回调。
+   */
+  addAudio(
+    buffer: AudioBuffer,
+    onProgress?: (doneSamples: number, totalSamples: number) => void,
+  ): Promise<void>;
   /** 收尾：flush 两个编码器 + finalize 封装，返回文件字节 */
   finish(): Promise<Uint8Array>;
   /** 中途放弃（取消 / 失败）：关掉编码器，不产出文件 */
@@ -437,11 +444,16 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
       queuedFrames++;
       videoInFlight++;
     },
-    async addAudio(buffer): Promise<void> {
+    async addAudio(buffer, onProgress): Promise<void> {
       if (!audioEncoder || closed || failure) return;
       const sampleRate = buffer.sampleRate;
       const channels = Math.max(1, buffer.numberOfChannels);
       const chunk = audioChunkFrames(sampleRate);
+      const totalSamples = buffer.length;
+      // 每约 1% 回调一次：块（20 ms）远小于它 ⇒ 按累计跨过阈值才报，
+      // 回调次数 ≈ 100，不随音轨长度（块数）膨胀（票 94 阶段 2）。
+      const reportEvery = Math.max(chunk, Math.ceil(totalSamples / 100));
+      let reportedSamples = 0;
       const planes: Float32Array[] = [];
       for (let c = 0; c < channels; c++) planes.push(buffer.getChannelData(c));
       for (let offset = 0; offset < buffer.length; offset += chunk) {
@@ -466,6 +478,12 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
         audioEncoder.encode(audio);
         audioInFlight++;
         audio.close();
+        const doneSamples = offset + n;
+        // 终值必报（末块可能没跨过 1% 的阈值）：卡片要能真的走到 100%
+        if (onProgress && (doneSamples - reportedSamples >= reportEvery || doneSamples === totalSamples)) {
+          reportedSamples = doneSamples;
+          onProgress(doneSamples, totalSamples);
+        }
       }
     },
     async finish(): Promise<Uint8Array> {

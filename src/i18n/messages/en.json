@@ -751,6 +751,7 @@
   "preview.video.export.phase.audioEncode": "Encoding the audio track…",
   "preview.video.export.phase.frames": "Exporting frames ({{frame}} / {{total}})",
   "preview.video.export.phase.muxing": "Writing the video file…",
+  "preview.video.export.phase.saving": "Saving the file…",
   "preview.video.export.unsupported": "This computer can't export video. Please try again with the latest Chrome / Edge or the desktop app.",
   "preview.video.export.failed": "Export failed",
   "preview.video.export.failedAssets": "The simulation assets aren't available locally yet. Load them on the preview page, then export again.",

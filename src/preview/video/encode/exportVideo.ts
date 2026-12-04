@@ -73,8 +73,11 @@ import {
  * `audio` = **渲染**离线音轨（`OfflineAudioContext`）；`audioEncode` = 把渲染好的音轨**编码**进容器。
  * 两者都在出帧之后/之前各占一段，分开报才看得懂卡在哪（chart-preview 33 就是"音轨编码不上报进度"
  * 害得卡片停在最后一条 frames 进度上，看着像画面导出卡在 100%）。
+ *
+ * `saving`（票 94 阶段 2）= 文件字节已生成、正在叫系统保存框 / 写盘；它接在 `muxing` 之后，
+ * 不改前五段的顺序（`tests/static/VideoExportWiring.test.ts` 锁）。
  */
-export type VideoExportPhase = 'assets' | 'audio' | 'audioEncode' | 'frames' | 'muxing';
+export type VideoExportPhase = 'assets' | 'audio' | 'audioEncode' | 'frames' | 'muxing' | 'saving';
 
 export interface VideoExportProgress {
   phase: VideoExportPhase;
@@ -83,9 +86,10 @@ export interface VideoExportProgress {
   /** 总帧数 */
   totalFrames: number;
   /**
-   * 当前阶段自己的进度（票 94）：`phase === 'audio'` 且这次上报带阶段内进度时 = 已渲染秒 / 总秒。
-   * 与 `frame` / `totalFrames`（帧语义）分开，**不互相挪用**；没有阶段内进度的上报（首条 audio、
-   * 窗口化不可用的回落路径、其它阶段）不填。
+   * 当前阶段自己的进度（票 94）：`phase === 'audio'` 时 = 已渲染秒 / 总秒；
+   * `phase === 'audioEncode'` 时 = 已交给编码器的采样 / 总采样（按块累计，约 1% 一次）。
+   * 与 `frame` / `totalFrames`（帧语义）分开，**不互相挪用**；没有阶段内进度的上报
+   * （首条 audio、窗口化不可用的回落路径、其它阶段）不填。
    */
   done?: number;
   total?: number;
@@ -510,9 +514,19 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
       sink.abort();
       return done({ ok: true, cancelled: true, container: target.container });
     }
-    // 音轨**编码**（渲染在更早那一步）：不上报的话卡片就停在上一条 frames 进度上
+    // 音轨**编码**（渲染在更早那一步）：先报阶段名，再按「已编码采样 / 总采样」走百分比
     if (track) req.onProgress?.({ phase: 'audioEncode', frame: 0, totalFrames: timeline.frameCount });
-    if (track) await sink.addAudio(track.buffer);
+    if (track) {
+      await sink.addAudio(track.buffer, (doneSamples, totalSamples) => {
+        req.onProgress?.({
+          phase: 'audioEncode',
+          frame: 0,
+          totalFrames: timeline.frameCount,
+          done: doneSamples,
+          total: totalSamples,
+        });
+      });
+    }
     // 切音轨那段也可能被取消（sink 内部查，回到这里补一次判定，别把取消报成失败）
     if (cancelled()) {
       sink.abort();
@@ -524,6 +538,8 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
     const spec = CONTAINER_SPECS[target.container];
     // 落盘单独成段：文件名在统一入口已清洗（票 62），写盘失败自己一档，
     // 不再混进编码段的 unknown —— UI 据此给得出「换位置 / 查权限 / 查空间」的可照做文案。
+    // 票 94 阶段 2：`muxing` 之后字节已在内存里，系统保存框 / 写盘这段不再借用「正在生成视频文件…」。
+    req.onProgress?.({ phase: 'saving', frame: timeline.frameCount, totalFrames: timeline.frameCount });
     try {
       const saved = await saveBinaryAs({
         bytes,
