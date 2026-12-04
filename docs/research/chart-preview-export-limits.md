@@ -264,6 +264,7 @@ Opus 实测可编码：48 kHz 立体声 1 秒 → 51 个 chunk、16,691 B。
 - **2026-12-04 同一 10 分钟真机导出暴露的下游瓶颈**（不属渲染段，已分别开票）：
   1. `AudioEncoder`（Windows Electron 下 `mp4a.40.2` AAC，帧长 1024 ≠ `audioChunkFrames` 960）因 `muxer.ts` `audioInFlight` 1:1 记账漂移，每 ~10 s 撞一次 `MAX_ENCODE_QUEUE = 32` 并触发 `STARVE_MS = 1000 ms` 假等待，10 分钟音轨拖成 **1 分钟+**（另开票 95）；
   2. 10 分钟 1080p 成片（~0.9–1.2 GB+）在末段 `muxing` + 落盘阶段因 `fastStart: 'in-memory'` 囤包、`ArrayBufferTarget` 倍增扩容（1 GB → 2 GB）+ `.slice()` + `ipcRenderer.invoke` 整块拷贝触发渲染进程 OOM 白屏崩溃（另开票 96）。
+- **2026-12-04 票 95 实现（待真机复测）**：`muxer.ts` 音频闸门在入队等待前先按 `AudioEncoder.encodeQueueSize` 对账 —— 真实队列 `< MAX_ENCODE_QUEUE` 时把 `audioInFlight` 同步为该深度直接放行（**不再为 1024 vs 960 的记账残渣硬睡 `STARVE_MS`**），真背压或读不到队列深度才走等待 + `flush()`；视频闸门保持原 lookahead 背压不动。`addAudio` 每 256 块 `yieldToMainThread()` 保取消 / 进度重绘。本节各表数字（`audio` 渲染段）不受影响；`audioEncode` 的「1 分钟+」待真机 AAC 复测后回填（预期回到秒级）。
 
 ## 6. MediaRecorder + `captureStream` 对照（存档）
 
@@ -329,4 +330,4 @@ URL=http://127.0.0.1:5173/ node scripts/measure-export-limits.mjs --only=env,cod
 3. **AAC（`mp4a.40.2`）在真机 / macOS / Windows 上是否为 true** —— Chromium 各平台的音频编码器不一样，本环境的 false 不能直接外推。
 4. **音频侧端到端**（`OfflineAudioContext` 渲染 BGM + 键音 → `AudioEncoder`）：本票只验了 Opus 单段可编码。
    2026-12-04 已补测**渲染侧**的规模效应（§5.6，票 94：600 s / 6000 键音 471 s，W=10 窗口化 5.8 s，用户真机 10 分钟谱 < 30 s）；
-   `AudioEncoder`（尤其真机 AAC）与 10 分钟 1080p 末段封装/落盘的实机耗时与峰值内存已由真机反馈暴露（见 §5.6 末：AAC 假饥饿等待 >1 min、1080p 长谱 OOM 白屏），待票 95 / 96 修复后复测。
+   `AudioEncoder`（尤其真机 AAC）与 10 分钟 1080p 末段封装/落盘的实机耗时与峰值内存已由真机反馈暴露（见 §5.6 末：AAC 假饥饿等待 >1 min、1080p 长谱 OOM 白屏）；票 95 已实现（`encodeQueueSize` 对账 + 分片让出），真机 AAC 耗时复测待补录；票 96 待修。

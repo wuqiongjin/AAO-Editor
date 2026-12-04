@@ -1,7 +1,7 @@
 # 95 · 视频导出：AAC 音轨编码假饥饿等待导致 `audioEncode` 耗时过长
 
 Type: bug
-Status: open
+Status: resolved 实现（2026-12-04：台账对账 + 分片让出已落地并锁测；待真机 AAC 复测）
 Blocked by: none
 Related: [33](./33-导出背压在慢编码器上失效.md)、[94](./94-视频导出合成声音阶段超线性耗时与进度.md)、[96](./96-视频导出长谱末段内存溢出白屏.md)、`docs/research/chart-preview-export-limits.md` §5.6 / §9
 
@@ -47,3 +47,9 @@ Related: [33](./33-导出背压在慢编码器上失效.md)、[94](./94-视频�
 ## Comments
 
 - 2026-12-04 开票：由用户 10 分钟谱面真机导出反馈定位（`audioEncode` 耗时 >1 min，反超窗口化后的 `audio` 阶段）。排在票 94 阶段 2+3 合并交付之后实施，实施前不改代码。
+- 2026-12-04 实现（待真机复测）：
+  - `muxer.ts`：`createEncodeGate` 增可选 `reconcile`。音频闸门在 `wait()` 的循环里**先对账**——`audioEncoder.encodeQueueSize` 是 `number` 且 `< MAX_ENCODE_QUEUE` 时，把 `audioInFlight` 同步为该真实队列深度并直接放行，**不进 `STARVE_MS = 1000 ms`**；只有 `>= MAX_ENCODE_QUEUE`（真背压）或读不到 `encodeQueueSize` 时才走原等待 + 超时 `flush()` 兜底。`recover()` 保留为兜底（`flush()` 仍是"不死锁"的根据）。视频闸门**不传** `reconcile`，保持原 `videoInFlight` 等 `output` 的 lookahead 保护。`audioChunkFrames` 仍为 960（20 ms），不改帧长。
+  - `muxer.ts`：`addAudio` 每 `AUDIO_ENCODE_YIELD_EVERY = 256` 块 `await yieldToMainThread()`（复用 `../../static/exportPanels`，与 `frameDriver` / `renderAudioTrack` 同源）；每块开头仍查 `cancelledNow()`。去掉假饥饿睡眠后这是循环里唯一的让出点，10 分钟音轨约 120 次让出，取消按钮与 `audioEncode` 进度条不再被 3 万块同步长循环憋住。
+  - 锁测：`MuxerBackpressure.test.ts` 第 6 条（`inputsPerOutput = 2`）耗时从 ~3 s 收紧为 **`< 500 ms`** 且 `flushCount === 0`（零次 `STARVE_MS` 睡眠）；新增第 8 条「1000 块 + 中途取消」——取消计时器挂在第一个让出点之前，**没有分片让出时 1000 块会在微任务里一口气跑完**（取消不生效）⇒ 该用例能抓住让出回归；并用块时间戳严格按 20 ms 连续断言"不漏块"。第 1–5、7 条保持绿（第 5 条 `primeNeeded = Infinity` 时 `encodeQueueSize = 32` ⇒ 仍阻塞 + `flush()` 兜底，语义未变）。
+  - 门禁：`npx tsc -b` 通过；`MuxerBackpressure` / `MuxerAudioProgress` / `ChunkDuration` 共 18 条全绿（第 6 条由 ~3026 ms 降到毫秒级）；全量 `vitest run` **493 文件 / 6032 用例**中仅 `tests/perf/SimChartScale.test.ts` 一条**受全量并发负载影响的耗时阈值**失败（31 ms vs 20 ms），单独重跑 3 条全绿、与本票改动无关（未触碰 `buildSimChart`）。
+- 待真机验收：Windows Electron 导出 10 分钟带音频 MP4（AAC），「正在编码音轨…」应从 1 分钟+ 降至数秒级；`audioEncode` 进度条持续前进、取消即时生效。

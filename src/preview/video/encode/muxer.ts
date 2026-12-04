@@ -26,6 +26,7 @@ import {
   type VideoContainer,
 } from './exportSpec';
 import { audioChunkFrames } from './renderAudioTrack';
+import { yieldToMainThread } from '../../static/exportPanels';
 import { logger } from '../../../diagnostics/logger';
 
 /**
@@ -57,6 +58,16 @@ const KEY_FRAME_INTERVAL_SECONDS = 2;
 const STARVE_MS = 1000;
 
 /**
+ * `addAudio` 每喂这么多块让出一拍主线程（票 95）。
+ *
+ * 20 ms/块 ⇒ 每 5.12 s 音频让出一次；10 分钟音轨约 120 次。**不能改成"每块都让"**：
+ * 块本身只有 960×2×4 ≈ 7.7 KB，让出太密（`setTimeout 0` 一拍的代价）反而拖慢编码。
+ * 存在的理由：音频闸门不再每次假饥饿睡 1 s 后，这个循环里就没有别的让出点了，
+ * 3 万块连续同步编会卡住取消按钮与进度重绘 1–3 s。
+ */
+const AUDIO_ENCODE_YIELD_EVERY = 256;
+
+/**
  * 一条编码通道的背压闸门（视频 / 音频各一条）。
  *
  * 常驻上限 = `MAX_ENCODE_QUEUE`（满了**等编码器吐**，不是"等一拍"）。
@@ -70,6 +81,19 @@ const STARVE_MS = 1000;
 function createEncodeGate(
   inFlight: () => number,
   flush: () => Promise<void>,
+  /**
+   * 入队前的对账（票 95；只有音频通道传）。返回 `true` = 已把"在途"同步成编码器的
+   * 真实队列深度（此时一定 < `MAX_ENCODE_QUEUE`）⇒ 调用方直接重查条件，**不进** `STARVE_MS`。
+   *
+   * 为什么需要它：`addAudio` 按 960 采样一块喂（20 ms，照 Opus 帧长），而 AAC 一帧是
+   * **1024 采样** ⇒ 每 16 块输入只换回 15 个输出，约 6% 的输入永远不会按 1:1 归还计数。
+   * 残渣攒满上限后旧逻辑硬睡 1 s 再 `flush()` 兜底：10 分钟音轨纯睡 60 次 ≈ 1 分钟
+   * （2026-12-04 用户真机：`audioEncode` 反而比「合成声音」还慢）。
+   *
+   * 只有 `encodeQueueSize >= MAX_ENCODE_QUEUE`（编码器真的在背压）或读不到它
+   * （非 `number`，如某些浏览器 / 测试替身）才返回 `false`，回落等待 + 超时 `flush()`。
+   */
+  reconcile?: () => boolean,
 ): {
   wait: () => Promise<void>;
   output: () => void;
@@ -91,6 +115,8 @@ function createEncodeGate(
   return {
     async wait(): Promise<void> {
       while (!closed && inFlight() >= MAX_ENCODE_QUEUE) {
+        // 先对账：编码器手上没压着活 ⇒ "在途"只是非 1:1 帧长留下的记账残渣，别为它白等
+        if (reconcile?.()) continue;
         const gotOutput = await new Promise<boolean>((resolve) => {
           waiters.push(resolve);
           // 只有一个定时器：第一个等的人设上，吐帧 / 超时时清掉
@@ -397,12 +423,23 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
       videoInFlight = 0;
     }),
   );
-  audioGate = createEncodeGate(() => audioInFlight, () =>
-    audioEncoder
-      ? recover(audioEncoder, () => {
-        audioInFlight = 0;
-      })
-      : Promise.resolve(),
+  audioGate = createEncodeGate(
+    () => audioInFlight,
+    () =>
+      audioEncoder
+        ? recover(audioEncoder, () => {
+          audioInFlight = 0;
+        })
+        : Promise.resolve(),
+    // 票 95：音频帧长由编码器定（AAC 1024 / Opus 960），我们按 960 一块喂 ⇒ 计数会漂。
+    // 编码器手上没压活时把账对回真实队列；真压着活（或读不到队列深度）才走等待 + flush。
+    () => {
+      if (!audioEncoder) return false;
+      const queued = (audioEncoder as { encodeQueueSize?: number }).encodeQueueSize;
+      if (typeof queued !== 'number' || queued >= MAX_ENCODE_QUEUE) return false;
+      audioInFlight = queued;
+      return true;
+    },
   );
 
   /** 已入队帧数：首帧 + 每 2s 强制关键帧，其余交给编码器自己挑 */
@@ -454,6 +491,8 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
       // 回调次数 ≈ 100，不随音轨长度（块数）膨胀（票 94 阶段 2）。
       const reportEvery = Math.max(chunk, Math.ceil(totalSamples / 100));
       let reportedSamples = 0;
+      /** 已入队块数：音频闸门不再每次假饥饿睡 1 s 后，这里是循环里唯一的让出节奏（票 95） */
+      let blocks = 0;
       const planes: Float32Array[] = [];
       for (let c = 0; c < channels; c++) planes.push(buffer.getChannelData(c));
       for (let offset = 0; offset < buffer.length; offset += chunk) {
@@ -484,6 +523,9 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
           reportedSamples = doneSamples;
           onProgress(doneSamples, totalSamples);
         }
+        // 分片让出（票 95）：3 万块（10 分钟）连续同步编会卡住取消按钮与进度重绘。
+        // 末块不让出（后面就是返回），让出间隔见 `AUDIO_ENCODE_YIELD_EVERY`。
+        if (++blocks % AUDIO_ENCODE_YIELD_EVERY === 0) await yieldToMainThread();
       }
     },
     async finish(): Promise<Uint8Array> {

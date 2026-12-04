@@ -47,6 +47,8 @@ class FakeVideoEncoder {
   static inputsPerOutput = 1;
   /** `'manual'` = 只在测试放行时吐；`'when-ready'` = 攒够 `inputsPerOutput` 就吐（照真编码器） */
   static drainMode: 'manual' | 'when-ready' = 'manual';
+  /** 每次 `encode()` 收到的时间戳（票 95：验证让出 / 取消后不漏块） */
+  static encodedTimestamps: number[] = [];
 
   private readonly output: (chunk: unknown, meta?: unknown) => void;
   private readonly onError: (e: Error) => void;
@@ -68,6 +70,7 @@ class FakeVideoEncoder {
     FakeVideoEncoder.inputsPerOutput = 1;
     FakeVideoEncoder.drainMode = 'manual';
     FakeVideoEncoder.lastInstance = null;
+    FakeVideoEncoder.encodedTimestamps = [];
   }
 
   static isConfigSupported(): Promise<{ supported: boolean }> {
@@ -80,8 +83,9 @@ class FakeVideoEncoder {
 
   configure(): void {}
 
-  encode(): void {
+  encode(input?: { timestamp?: number }): void {
     if (this.closed) return;
+    if (typeof input?.timestamp === 'number') FakeVideoEncoder.encodedTimestamps.push(input.timestamp);
     FakeVideoEncoder.submitted++;
     FakeVideoEncoder.pending++;
     FakeVideoEncoder.peakPending = Math.max(FakeVideoEncoder.peakPending, FakeVideoEncoder.pending);
@@ -126,8 +130,14 @@ class FakeVideoEncoder {
   }
 }
 
-/** 音频侧：同一套假货（用户现场卡的就是 `addAudio`） */
+/** 音频侧：同一套假货（用户现场卡的就是 `addAudio`）；带上 timestamp 供"不漏块"断言 */
 class FakeAudioData {
+  readonly timestamp: number;
+
+  constructor(init?: { timestamp?: number }) {
+    this.timestamp = init?.timestamp ?? 0;
+  }
+
   close(): void {}
 }
 
@@ -304,12 +314,54 @@ describe('视频封装 · 编码背压（慢编码器不得让在途帧无界增
     );
 
     const chunks = 200;
+    const t0 = performance.now();
     expect(await within(sink.addAudio(fakeAudioBuffer(chunks)), 10_000)).not.toBe('timeout');
+    const elapsed = performance.now() - t0;
     expect(FakeVideoEncoder.submitted).toBe(chunks);
     // 这条走**对账**（编码器手上没压着活 ⇒ 是我们的记账残渣），不该白 flush 打乱 GOP
     expect(FakeVideoEncoder.flushCount).toBe(0);
+    // 票 95：更不该为残渣每攒满 32 块就硬睡 `STARVE_MS = 1000 ms`（200 块会睡 ~3 s）
+    expect(elapsed).toBeLessThan(500);
     sink.abort();
   }, 15_000);
+
+  it('audioEncode 高块数：分片让出后取消即时生效，且不漏块（票 95）', async () => {
+    (globalThis as Record<string, unknown>).VideoEncoder = FakeVideoEncoder;
+    stubAudioWorld();
+    const createVideoSink = await loadSink();
+    // 健康编码器：每块立刻吐输出 ⇒ 闸门不参与，只剩 `addAudio` 自己的让出节奏
+    FakeVideoEncoder.drainMode = 'when-ready';
+    let cancelled = false;
+    const sink = await createVideoSink(
+      sinkOptions({
+        audioCodec: 'opus',
+        audio: { sampleRate: 48_000, numberOfChannels: 2 },
+        isCancelled: () => cancelled,
+      }),
+    );
+
+    const chunks = 1000;
+    const t0 = performance.now();
+    const addAll = sink.addAudio(fakeAudioBuffer(chunks));
+    // 在第一个让出点（每 256 块）之前挂上取消：没有分片让出时，整条循环会在微任务里
+    // 一口气跑完（1000 块全部提交），定时器根本没机会把取消置位
+    await new Promise((r) => setTimeout(r, 0));
+    cancelled = true;
+    expect(await within(addAll, 2000)).not.toBe('timeout');
+    expect(performance.now() - t0).toBeLessThan(500);
+
+    // 取消真的打断了长循环：块数停在中间，而不是冲到底
+    expect(FakeVideoEncoder.submitted).toBeGreaterThan(0);
+    expect(FakeVideoEncoder.submitted).toBeLessThan(chunks);
+
+    // 不漏块：让出 / 取消前后的块时间戳严格按 20 ms（960 采样 @48 kHz）连续，没有跳块
+    const timestamps = FakeVideoEncoder.encodedTimestamps;
+    expect(timestamps.length).toBe(FakeVideoEncoder.submitted);
+    for (let i = 1; i < timestamps.length; i++) {
+      expect(timestamps[i]! - timestamps[i - 1]!).toBe(20_000);
+    }
+    sink.abort();
+  }, 10_000);
 
   it('等背压时点取消：必须退出（不是等导出自己结束）', async () => {
     (globalThis as Record<string, unknown>).VideoEncoder = FakeVideoEncoder;
