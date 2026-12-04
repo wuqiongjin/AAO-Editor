@@ -81,8 +81,9 @@ import {
  * 导出阶段（进度卡的文案按它分档）。
  *
  * `audio` = **渲染**离线音轨（`OfflineAudioContext`）；`audioEncode` = 把渲染好的音轨**编码**进容器。
- * 两者都在出帧之后/之前各占一段，分开报才看得懂卡在哪（chart-preview 33 就是"音轨编码不上报进度"
- * 害得卡片停在最后一条 frames 进度上，看着像画面导出卡在 100%）。
+ * 票 98 起 `audioEncode` 在 `frames` **之前**（编码块先暂存，出帧时与视频交错写入封装）；
+ * 两段分开报才看得懂卡在哪（chart-preview 33 就是"音轨编码不上报进度"害得卡片停在
+ * 最后一条 frames 进度上，看着像画面导出卡在 100%）。
  *
  * `saving`（票 94 阶段 2）= 文件字节已生成、正在提交保存：流式后端是把 `.part` 原子改名，
  * 内存兜底才叫系统保存框 / 写盘；它接在 `muxing` 之后，不改前五段的顺序
@@ -145,7 +146,8 @@ export interface VideoExportRequest {
   /**
    * 自定义表演背景快照的释放回调（票 97）：页面在点击开始时把 `scene.customLiveBg` 克隆成
    * 导出自有的位图，并把释放交到这里；帧循环一结束（成功 / 取消）立即调用 ——
-   * 别让快照陪跑音轨编码 / muxing / saving 的内存峰值段。页面 `start.finally` 另有幂等兜底。
+   * 别让快照陪跑 muxing / saving 的内存峰值段。票 98 起音轨编码在出帧之前，快照会多活
+   * 这一段（快照 ≤16 MB，可接受）；编码期间取消时也会提前释放。页面 `start.finally` 另有幂等兜底。
    * 没有自定义背景 / 快照失败时缺省。
    */
   releaseLiveBg?: () => void;
@@ -584,6 +586,33 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
           assets: endingAssets,
         }
       : null;
+    // 音轨**编码**（票 98：移到出帧之前）。编码结果先留在 sink 的待交错队列里，
+    // 出帧时由视频 output 按时间戳逐步写进封装；否则 WebM 会把出帧期的全片视频块
+    // 压进 `_videoChunkQueue`（10 分钟 1080p ≈ 1 GB）。
+    if (track) {
+      // 先报阶段名，再按「已编码采样 / 总采样」走百分比（渲染在更早那一步）
+      req.onProgress?.({ phase: 'audioEncode', frame: 0, totalFrames: timeline.frameCount });
+      await sink.addAudio(track.buffer, (doneSamples, totalSamples) => {
+        req.onProgress?.({
+          phase: 'audioEncode',
+          frame: 0,
+          totalFrames: timeline.frameCount,
+          done: doneSamples,
+          total: totalSamples,
+        });
+      });
+      // 票 96：10 分钟音轨 ≈ 237 MB（Float32 × 2ch）—— 编码完立刻松手，
+      // 别让它陪跑出帧 / finish / 保存阶段的峰值段（改成 null 后只留 hasAudio 给结果用）
+      track = null;
+    }
+    // 音轨编码期间也可能被取消（sink 内部查；回到这里补一次判定，快照 / .part 一并收掉）
+    if (cancelled()) {
+      req.releaseLiveBg?.();
+      sink.abort();
+      await discardWriter();
+      return done({ ok: true, cancelled: true, container: target.container });
+    }
+
     const driven = await driveExportFrames({
       frame,
       geometry,
@@ -596,30 +625,14 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
       onFrame: (vf) => sink.addFrame(vf),
     });
     // 票 97：出帧结束（成功 / 取消）就释放页面交来的自定义背景快照；
-    // 不把它带进下面的音轨编码 / muxing / saving 峰值段。
+    // 票 98 起音轨编码在出帧之前，这里只需保证不把它带进 muxing / saving 的峰值段。
     req.releaseLiveBg?.();
     if (driven.cancelled) {
       sink.abort();
       await discardWriter();
       return done({ ok: true, cancelled: true, container: target.container });
     }
-    // 音轨**编码**（渲染在更早那一步）：先报阶段名，再按「已编码采样 / 总采样」走百分比
-    if (track) req.onProgress?.({ phase: 'audioEncode', frame: 0, totalFrames: timeline.frameCount });
-    if (track) {
-      await sink.addAudio(track.buffer, (doneSamples, totalSamples) => {
-        req.onProgress?.({
-          phase: 'audioEncode',
-          frame: 0,
-          totalFrames: timeline.frameCount,
-          done: doneSamples,
-          total: totalSamples,
-        });
-      });
-      // 票 96：10 分钟音轨 ≈ 237 MB（Float32 × 2ch）—— 编码完立刻松手，
-      // 别让它陪跑 finish / 保存阶段的峰值段（改成 null 后只留 hasAudio 给结果用）
-      track = null;
-    }
-    // 切音轨那段也可能被取消（sink 内部查，回到这里补一次判定，别把取消报成失败）
+    // 封装前再补一次取消判定（sink 在等背压时点取消也会抛错，外层 catch 兜底）
     if (cancelled()) {
       sink.abort();
       await discardWriter();

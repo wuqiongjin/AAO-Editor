@@ -12,12 +12,13 @@ class FakeEncodedVideoChunk {
   readonly type: 'key' | 'delta';
   readonly timestamp: number;
   readonly duration: number;
-  readonly byteLength = 1;
+  readonly byteLength: number;
 
-  constructor(init: { type: 'key' | 'delta'; timestamp: number; duration: number }) {
+  constructor(init: { type: 'key' | 'delta'; timestamp: number; duration: number; byteLength?: number }) {
     this.type = init.type;
     this.timestamp = init.timestamp;
     this.duration = init.duration;
+    this.byteLength = init.byteLength ?? 1;
   }
 
   copyTo(dest: Uint8Array): void {
@@ -27,6 +28,8 @@ class FakeEncodedVideoChunk {
 
 class FakeVideoEncoder {
   static frameDurationUs = Math.round(1_000_000 / 60);
+  /** 票 98 用例要用大于 StreamTarget 分片阈值的假视频块，才能看到出帧期 onData */
+  static chunkBytes = 1;
   private readonly output: (chunk: unknown, meta?: unknown) => void;
 
   constructor(init: { output: (chunk: unknown, meta?: unknown) => void; error: (e: Error) => void }) {
@@ -35,6 +38,7 @@ class FakeVideoEncoder {
 
   static reset(): void {
     FakeVideoEncoder.frameDurationUs = Math.round(1_000_000 / 60);
+    FakeVideoEncoder.chunkBytes = 1;
   }
 
   get encodeQueueSize(): number {
@@ -49,6 +53,7 @@ class FakeVideoEncoder {
         type: keyFrame ? 'key' : 'delta',
         timestamp: frame.timestamp,
         duration: FakeVideoEncoder.frameDurationUs,
+        byteLength: FakeVideoEncoder.chunkBytes,
       }),
       { decoderConfig: { codec: 'avc1.640033', description: new Uint8Array([1, 2, 3, 4]) } },
     );
@@ -56,6 +61,83 @@ class FakeVideoEncoder {
   flush(): Promise<void> {
     return Promise.resolve();
   }
+  close(): void {}
+}
+
+/** 票 98：音频块也要过真 webm-muxer 的 `instanceof EncodedAudioChunk` 检查 */
+class FakeEncodedAudioChunk {
+  readonly type = 'key' as const;
+  readonly timestamp: number;
+  readonly duration = 20_000;
+  readonly byteLength: number;
+
+  constructor(init: { timestamp: number; byteLength?: number }) {
+    this.timestamp = init.timestamp;
+    this.byteLength = init.byteLength ?? 16;
+  }
+
+  copyTo(dest: Uint8Array): void {
+    dest.fill(0x42);
+  }
+}
+
+class FakeAudioEncoder {
+  static chunkBytes = 16;
+  /** 19 字节 OpusHead：mp4-muxer 的 `dOps` 要求 description ≥ 18 字节 */
+  private static readonly opusHead = (() => {
+    const head = new Uint8Array(19);
+    head.set([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64]); // "OpusHead"
+    head[8] = 1; // version
+    head[9] = 2; // channel count
+    return head;
+  })();
+
+  private readonly output: (chunk: unknown, meta?: unknown) => void;
+  private emitted = 0;
+
+  constructor(init: { output: (chunk: unknown, meta?: unknown) => void; error: (e: Error) => void }) {
+    this.output = init.output;
+  }
+
+  get encodeQueueSize(): number {
+    return 0;
+  }
+
+  configure(): void {}
+  encode(data: FakeAudioData): void {
+    this.output(new FakeEncodedAudioChunk({
+      timestamp: data.timestamp,
+      byteLength: FakeAudioEncoder.chunkBytes,
+    }), this.emitted++ === 0
+      ? {
+        decoderConfig: {
+          codec: 'opus',
+          sampleRate: 48_000,
+          numberOfChannels: 2,
+          description: FakeAudioEncoder.opusHead,
+        },
+      }
+      : undefined);
+  }
+
+  flush(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  close(): void {}
+
+  static reset(): void {
+    FakeAudioEncoder.chunkBytes = 16;
+  }
+}
+
+class FakeAudioData {
+  readonly timestamp: number;
+
+  constructor(init: { timestamp: number }) {
+    this.timestamp = init.timestamp;
+  }
+
   close(): void {}
 }
 
@@ -153,13 +235,42 @@ function syncSamples(bytes: Uint8Array): number[] {
   return [];
 }
 
+/** 取 MP4 顶层 mdat 的 payload（跳过 moov 预留 padding 的差异，只比样本数据） */
+const mdatPayload = (bytes: Uint8Array): Uint8Array => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 0;
+  while (offset + 8 <= bytes.byteLength) {
+    const size = view.getUint32(offset);
+    const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+    if (size < 8) break;
+    if (type === 'mdat') return bytes.subarray(offset + 8, offset + size);
+    offset += size;
+  }
+  throw new Error('mdat not found');
+};
+
+const audioBufferOf = (chunks: number): AudioBuffer => {
+  const chunk = 960;
+  const length = chunk * chunks;
+  return {
+    sampleRate: 48_000,
+    numberOfChannels: 2,
+    length,
+    getChannelData: () => new Float32Array(length),
+  } as unknown as AudioBuffer;
+};
+
 beforeEach(() => {
   vi.stubGlobal('VideoEncoder', FakeVideoEncoder);
   vi.stubGlobal('EncodedVideoChunk', FakeEncodedVideoChunk);
+  vi.stubGlobal('AudioEncoder', FakeAudioEncoder);
+  vi.stubGlobal('EncodedAudioChunk', FakeEncodedAudioChunk);
+  vi.stubGlobal('AudioData', FakeAudioData);
 });
 
 afterEach(() => {
   FakeVideoEncoder.reset();
+  FakeAudioEncoder.reset();
   vi.unstubAllGlobals();
 });
 
@@ -197,5 +308,72 @@ describe('96 · 流式写入端收到的都是「文件内绝对偏移」', () =
     expect(sink.writes.some((w) => w.position === 0)).toBe(true);
     // 全部写都落在文件范围内，且最终长度 = 最高 end
     for (const w of sink.writes) expect(w.position + w.byteLength).toBeLessThanOrEqual(sink.maxEnd);
+  });
+});
+
+describe.each(['webm', 'mp4'] as const)('98 · %s + 音轨：出帧期就持续写出（不再把全片视频块囤到 addAudio）', (container) => {
+  it('音频先编码只暂存；出帧阶段持续 onData；成片与内存模式样本数据一致', async () => {
+    const fps = 10;
+    const framesCount = 10;
+    const audioChunks = 51; // 1 s / 20 ms + 1
+    FakeVideoEncoder.frameDurationUs = Math.round(1_000_000 / fps);
+    // MP4 的 StreamTargetWriter 最多攒 MAX_CHUNKS_AT_ONCE(2) 个 4 MiB chunk（外加 moov 预留的洞），
+    // 5 帧 × 2 MiB 才足以在出帧期强制 flush；WebM 按 cluster 写，同样能写出去。
+    FakeVideoEncoder.chunkBytes = 2 * 1024 * 1024;
+
+    const target = new PositionalSink();
+    const sink = await createVideoSink(
+      sinkOptions(container, fps, {
+        audioCodec: 'opus',
+        audio: { sampleRate: 48_000, numberOfChannels: 2 },
+        streaming: {
+          onData: target.write,
+          drain: async () => undefined,
+          expectedVideoChunks: framesCount,
+          expectedAudioChunks: audioChunks,
+        },
+      }),
+    );
+
+    await sink.addAudio(audioBufferOf(audioChunks));
+    // 票 98 的核心：音频只进待交错队列，封装器还一字节没收到
+    expect(target.writes.length).toBe(0);
+
+    let writesDuringFrames = 0;
+    for (const frame of frames(framesCount, fps)) {
+      await sink.addFrame(frame);
+      writesDuringFrames = Math.max(writesDuringFrames, target.writes.length);
+    }
+    expect(writesDuringFrames).toBeGreaterThan(0);
+
+    await sink.finish();
+
+    // 同一批 chunk、同一喂入顺序，内存模式的成片应与流式拼装结果逐字节一致
+    const memorySink = await createVideoSink(
+      sinkOptions(container, fps, {
+        audioCodec: 'opus',
+        audio: { sampleRate: 48_000, numberOfChannels: 2 },
+      }),
+    );
+    await memorySink.addAudio(audioBufferOf(audioChunks));
+    for (const frame of frames(framesCount, fps)) await memorySink.addFrame(frame);
+    const inMemory = await memorySink.finish();
+    const streamed = target.bytes();
+    if (container === 'webm') {
+      expect(streamed.byteLength).toBe(inMemory.byteLength);
+      expect(Buffer.from(streamed).equals(Buffer.from(inMemory))).toBe(true);
+    } else {
+      // MP4 流式模式按 expected*Chunks 预留 moov（实际 moov 更小 ⇒ 头部会有 padding），
+      // 不能逐字节比；但 mdat 里的样本数据与写入顺序必须完全一致。
+      expect(streamed.byteLength).toBeGreaterThan(0);
+      const streamedMdat = mdatPayload(streamed);
+      const memoryMdat = mdatPayload(inMemory);
+      // mp4-muxer 的流式 mdat 起始处会多一个 8 字节占位（64-bit size 预留），
+      // 跳过它之后样本数据必须与内存模式完全一致。
+      const prefix = streamedMdat.byteLength - memoryMdat.byteLength;
+      expect(prefix).toBeGreaterThanOrEqual(0);
+      expect(prefix).toBeLessThan(64 * 1024);
+      expect(Buffer.from(streamedMdat.subarray(prefix)).equals(Buffer.from(memoryMdat))).toBe(true);
+    }
   });
 });

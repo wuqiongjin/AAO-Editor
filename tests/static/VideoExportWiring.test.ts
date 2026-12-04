@@ -813,13 +813,18 @@ describe('97 · 自定义表演背景快照归导出所有', () => {
     expect(hook).toMatch(/finally \{\s*releaseLiveBg\?\.\(\);/);
   });
 
-  it('快照在帧循环结束（音轨编码 / muxing / saving 之前）释放，异常退出也释放', () => {
-    const framesIdx = run.indexOf('const driven = await driveExportFrames(');
-    const releaseIdx = run.indexOf('req.releaseLiveBg?.()');
+  it('快照在帧循环结束后释放，异常退出也释放（票 98：音轨编码已前移，取消路径也要放）', () => {
     const encodeIdx = run.indexOf("phase: 'audioEncode'");
-    expect(framesIdx).toBeGreaterThan(-1);
+    const framesIdx = run.indexOf('const driven = await driveExportFrames(');
+    // 正常路径：出帧结束后那一条（不是音轨编码期间取消的早退路径）
+    const releaseIdx = run.indexOf('req.releaseLiveBg?.()', framesIdx);
+    expect(encodeIdx).toBeGreaterThan(-1);
+    expect(framesIdx).toBeGreaterThan(encodeIdx);
     expect(releaseIdx).toBeGreaterThan(framesIdx);
-    expect(encodeIdx).toBeGreaterThan(releaseIdx);
+    // 音轨编码期间取消：在出帧之前就要释放（幂等，页面 finally 另有兜底）
+    const earlyReleaseIdx = run.indexOf('req.releaseLiveBg?.()');
+    expect(earlyReleaseIdx).toBeGreaterThan(encodeIdx);
+    expect(earlyReleaseIdx).toBeLessThan(framesIdx);
     // 外层 catch 兜住出帧中抛错：最后一条 release 落在那儿
     const catchIdx = run.lastIndexOf('} catch (err) {');
     expect(catchIdx).toBeGreaterThan(releaseIdx);
@@ -829,6 +834,34 @@ describe('97 · 自定义表演背景快照归导出所有', () => {
   it('域层不自己做第二份快照：素材就用 scene 里换进来的那一份', () => {
     expect(exportVideo).toMatch(/customLiveBg: req\.scene\.customLiveBg \?\? null/);
     expect(exportVideo).not.toMatch(/snapshotLiveBg/);
+  });
+});
+
+// 98：WebM 有声在出帧后才 addAudio ⇒ webm-muxer 把全片视频块压进 `_videoChunkQueue`
+// （10 分钟 1080p ≈ 1 GB）。修法（方案 C）：audioEncode 前移到 frames 前；
+// muxer 内部暂存编码后的音频块，出帧时按视频时间戳交错送入封装。
+describe('98 · 音轨编码前移 + 出帧期音频交错', () => {
+  const run = exportVideo.slice(exportVideo.indexOf('export async function runVideoExport'));
+
+  it('audioEncode / addAudio / track = null 都在 driveExportFrames 之前', () => {
+    const encodeIdx = run.indexOf("phase: 'audioEncode'");
+    const addAudioIdx = run.indexOf('await sink.addAudio(');
+    const releaseIdx = run.indexOf('track = null');
+    const framesIdx = run.indexOf('const driven = await driveExportFrames(');
+    expect(encodeIdx).toBeGreaterThan(-1);
+    expect(addAudioIdx).toBeGreaterThan(encodeIdx);
+    expect(releaseIdx).toBeGreaterThan(addAudioIdx);
+    expect(framesIdx).toBeGreaterThan(releaseIdx);
+  });
+
+  it('音轨编码期间取消：释放快照、abort sink、清 .part', () => {
+    const addAudioIdx = run.indexOf('await sink.addAudio(');
+    const framesIdx = run.indexOf('const driven = await driveExportFrames(');
+    const segment = run.slice(addAudioIdx, framesIdx);
+    expect(segment).toMatch(/cancelled\(\)/);
+    expect(segment).toMatch(/req\.releaseLiveBg\?\.\(\)/);
+    expect(segment).toMatch(/sink\.abort\(\)/);
+    expect(segment).toMatch(/await discardWriter\(\)/);
   });
 });
 

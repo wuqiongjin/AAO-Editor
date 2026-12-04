@@ -1,7 +1,7 @@
 # 98 · 视频导出：WebM 流式有声导出仍将全片视频帧驻留 JS 堆
 
 Type: bug
-Status: open
+Status: resolved 实现（2026-12-05，方案 C；待真机 WebM / MP4 有声验收）
 Blocked by: none
 Related: [96](./96-视频导出长谱末段内存溢出白屏.md)、[07](./07-视频导出.md)、[94](./94-视频导出合成声音阶段超线性耗时与进度.md)、[95](./95-视频导出AAC音轨编码假饥饿等待.md)
 
@@ -55,3 +55,23 @@ Related: [96](./96-视频导出长谱末段内存溢出白屏.md)、[07](./07-�
 ## Comments
 
 - 2026-12-05 开票：由 `a374c39` 评审立项，本轮仅建票跟踪、暂不改代码。
+- 2026-12-05 根因复核与定案（本轮仅调查，不改代码；方案 C 已由用户拍板）：
+  - **真问题 1（高，必修）**：WebM + 有声出帧期 `_videoChunkQueue` 全量驻留。`exportVideo.ts` 先跑完 `driveExportFrames` 才 `addAudio`；`webm-muxer.mjs` 第 701–705 行仅在 `videoChunk.timestamp <= _lastAudioTimestamp` 时立即写出，而 `_lastAudioTimestamp` 初值 -1（第 634 行）。用真 `webm-muxer` + `StreamTarget` 探针复现：先喂 200×1MB 视频块，`onData` 0 次 / 0 字节；先喂音频再喂视频，视频阶段即持续写出（53 次 / ~200MB）。10 分钟 1080p @12Mbps ≈ 0.9–1.2GB。影响面：无 AAC 环境的 auto 回落 WebM、用户手选 WebM + 有声；MP4 无此全片队列（按 0.5s chunk 增量写 mdat）。
+  - **真问题 2（中，随方案 C 一并修）**：237MB `AudioBuffer` 陪跑全片出帧（617s × 48kHz × 2ch × 4B）。与问题 1 叠加才是 ~1.2GB 峰值。
+  - **非问题（不改）**：`expectedAudioChunks` 的 10ms 帧长风险不成立。未设置 `opus.frameDuration`，默认 20ms（960 采样）；项目实测 Opus 1s → 51 chunks；AAC 1024。现有 `ceil(frames/960)+1` + `chunkBudget`（10%+64）足够。
+  - **尾块风险（方案 A 的坑）**：`addAudio` 不在末尾 flush，尾块在 `finish()` 才吐；WebM `_writeBlock` 对 `relativeTimestamp < 0` 是静默丢弃（第 1227–1229 行）。若只前移 `addAudio` 且尾块在视频 flush 后加入，最后几块音频可能被丢。方案 C 用「flush 音频 → flush 视频（逐步排空）→ 排空剩余音频 → finalize」规避。
+  - **定案（用户 2026-12-05）**：采用方案 C——预编码音频 + 出帧时按时间戳交错送入封装；`audioEncode` 阶段前移到 `frames` 之前；MP4 保持真交错（不变 audio-first）；不选 A / A' / B。
+  - **实施落点**：
+    1. `exportVideo.ts`：`audioEncode` 段整体前移到 `driveExportFrames` 前；`addAudio` 后补取消检查（`releaseLiveBg` + `sink.abort()` + `discardWriter()`）；`releaseLiveBg` 仍在 frames 之后。
+    2. `muxer.ts`：AudioEncoder output 先进 `pendingAudio`（头指针 + 按需压缩，峰值约 10–30MB）；视频 output 在 `addVideoChunk` 前按 `chunk.timestamp` 排空；`finish()` 顺序改为 flush 音频 → flush 视频 → 排空剩余音频 → finalize；`abort()` 清空。保留 `muxer.addAudioChunk(withValidDuration(...))` 形态以保住 `ChunkDuration` 静态锁。
+    3. 文档/票：`docs-site/guide/features.md` 六段顺序改为 准备素材 → 合成声音 → 编码音轨 → 逐帧导出画面 → 生成视频文件 → 保存文件；票 94 / 97 追加 Comments 说明阶段顺序与快照生命周期变化。
+  - **锁测计划**：更新 `VideoExportWiring`（`audioEncode` 前移、`track = null` 早于 `frames`、`addAudio` 后取消路径；票 97 顺序锁改为 `encode < frames < release`）；`MuxerStreamBytes` 新增 WebM + 音轨流式用例（出帧阶段持续 `onData`、字节可解析）；新增/并入交错锁测（假 muxer 记录 `addAudioChunk` / `addVideoChunk` 顺序）；既有 `MuxerBackpressure` / `MuxerAudioProgress` / `ChunkDuration` / `VideoKeyFrames` / `VideoExportFlow` 不得回退。
+  - **验证计划**：`tsc -b` + 相关测试；WebM + 有声真机导出确认出帧期内存不再线性上涨、成片可播放/拖动；MP4 + 有声回归。
+  - **本轮不改代码**，待后续实施。
+- 2026-12-05 方案 C 实现（待真机验收）：
+  - `muxer.ts`：`AudioEncoder.output` 不再直写封装，先进 `pendingAudio`（头指针 + 批量压缩）；视频 output 在 `addVideoChunk` 前按 `chunk.timestamp` 排空音频；`finish()` 改为 flush 音频 → flush 视频（逐步排空）→ 排空剩余音频 → finalize；`abort()` 清空待交错队列。保留 `muxer.addAudioChunk(withValidDuration(chunk, audioChunkUs), meta)` 形态，`ChunkDuration` 静态锁不动。
+  - `exportVideo.ts`：`audioEncode` 段（上报 + `addAudio` + `track = null`）前移到 `driveExportFrames` 之前；编码完成后补取消判定（`releaseLiveBg` + `sink.abort()` + `discardWriter()`）；`releaseLiveBg` 正常路径仍在出帧结束后释放。
+  - 锁测：新增 `tests/unit/preview/video/MuxerAudioInterleave.test.ts`（`addAudio` 只暂存、出帧时先音后视频、`finish` flush 顺序、双轨时间单调）；`MuxerStreamBytes.test.ts` 新增 `webm` / `mp4` 参数化用例（音频先编码但出帧期持续 `onData`，WebM 逐字节 / MP4 mdat 样本一致）；`VideoExportWiring.test.ts` 新增 98 的静态锁并把 97 顺序锁改为 `encode < frames < release`；`ChunkDuration` / `MuxerBackpressure` / `MuxerAudioProgress` / `MuxerStreamOptions` / `VideoKeyFrames` / `VideoExportFlow` 保持绿。
+  - 文档：`docs-site/guide/features.md` 六段顺序改为 准备素材 → 合成声音 → 编码音轨 → 逐帧导出画面 → 生成视频文件 → 保存文件；票 94 / 97 已追加阶段顺序与快照生命周期说明。
+  - 门禁：`npx tsc -b` 通过；全量 `vitest run` 499 文件 / 6089 用例，唯一失败为 `tests/perf/SimChartScale.test.ts` 的计时抖动（31 ms vs 20 ms 阈值），单独重跑 3/3 通过，其余 6088 条全绿。
+  - 待真机验收：WebM + 有声 10 分钟 / 1080p 确认出帧期内存不再线性上涨、成片可播放 / 拖动；MP4 + 有声回归。
