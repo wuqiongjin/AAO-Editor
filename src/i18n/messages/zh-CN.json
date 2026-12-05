@@ -21,6 +21,8 @@
   "ui.discard": "丢弃",
   "ui.overwrite": "覆盖",
   "ui.dismiss": "关闭提示",
+  "ui.stepper.decrease": "{{name}}：减少",
+  "ui.stepper.increase": "{{name}}：增加",
   "crash.retry": "重试",
   "crash.app.title": "应用遇到问题",
   "crash.app.body": "可以重试，或导出诊断包附到问题反馈里。",

@@ -118,6 +118,7 @@ function NumberRow({
       </div>
       <NumberField
         className="number-control"
+        stepper
         value={value}
         min={min}
         max={max}

@@ -20,6 +20,8 @@
   "ui.discard": "Discard",
   "ui.overwrite": "Overwrite",
   "ui.dismiss": "Dismiss",
+  "ui.stepper.decrease": "Decrease {{name}}",
+  "ui.stepper.increase": "Increase {{name}}",
   "crash.retry": "Retry",
   "crash.app.title": "Something went wrong",
   "crash.app.body": "You can retry, or export diagnostics to attach when reporting the problem.",

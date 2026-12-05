@@ -71,4 +71,26 @@ describe('issue 251 · 键盘 seek 步长弹窗 DOM', () => {
     expect(back).toHaveValue(1);
     expect(forward).toHaveValue(1);
   });
+
+  it('票 289 · 两侧 ± 走与手填同一条归一化提交（0.1 小数步长、10 上限）', () => {
+    mountPage();
+    fireEvent.click(within(rowOf('后退一步')).getByRole('button', { name: '配置键盘 seek 步长' }));
+    const dialog = screen.getByRole('dialog', { name: /键盘 seek 步长/ });
+    const back = within(dialog).getByRole('spinbutton', { name: '后退步长（秒）' });
+    const inc = within(dialog).getByRole('button', { name: '后退步长（秒）：增加' });
+    const dec = within(dialog).getByRole('button', { name: '后退步长（秒）：减少' });
+
+    fireEvent.click(inc);
+    expect(storedSteps()).toEqual({ back: 1.1, forward: 1 });
+    fireEvent.click(inc);
+    expect(storedSteps()).toEqual({ back: 1.2, forward: 1 });
+    fireEvent.click(dec);
+    expect(back).toHaveValue(1.1);
+
+    fireEvent.change(back, { target: { value: '9.9' } });
+    fireEvent.blur(back);
+    fireEvent.click(inc);
+    expect(storedSteps()).toEqual({ back: 10, forward: 1 });
+    expect(back).toHaveValue(10);
+  });
 });

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
 import Dialog from '../../ui/Dialog';
 import ActionBtn from '../../ui/ActionBtn';
+import NumberField from '../../ui/NumberField';
 import { useConfig } from '../../app/ProviderTree';
 import {
   DEFAULT_SEEK_STEP_SECONDS,
@@ -12,10 +12,6 @@ export interface SeekStepConfigModalProps {
   onClose: () => void;
 }
 
-function formatStep(value: number): string {
-  return normalizeSeekStepSeconds(value).toFixed(1);
-}
-
 function StepField({
   label,
   value,
@@ -25,33 +21,17 @@ function StepField({
   value: number;
   onCommit: (next: number) => void;
 }) {
-  const [draft, setDraft] = useState(formatStep(value));
-  useEffect(() => { setDraft(formatStep(value)); }, [value]);
-
-  const commit = () => {
-    const next = normalizeSeekStepSeconds(Number(draft));
-    onCommit(next);
-    setDraft(formatStep(next));
-  };
-
   return (
     <label className="dialog-field">
       <span>{label}</span>
-      <input
-        type="number"
+      <NumberField
+        stepper
         min={0.1}
         max={10}
         step={0.1}
-        value={draft}
-        aria-label={label}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            commit();
-          }
-        }}
+        value={value}
+        ariaLabel={label}
+        onCommit={(next) => onCommit(normalizeSeekStepSeconds(next))}
       />
     </label>
   );

@@ -141,7 +141,7 @@ export default function PlaybackRate({ value, onChange, prewarm = false }: Playb
           <label className="pv-rate__custom">
             <span className="pv-rate__custom-label">{t('preview.video.rate.custom')}</span>
             <input
-              className={`pv-rate__value${outOfRange ? ' is-out-of-range' : ''}`}
+              className={`ui-stepper__value pv-rate__value${outOfRange ? ' is-out-of-range' : ''}`}
               type="number"
               inputMode="decimal"
               min={min}

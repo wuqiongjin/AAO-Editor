@@ -275,7 +275,7 @@ function NoteSpeed({
         />
         <input
           type="number"
-          className="pdp__number"
+          className="ui-stepper__value pdp__number"
           min={SIM_NOTE_SPEED_RANGE.min}
           max={SIM_NOTE_SPEED_RANGE.max}
           step={SIM_NOTE_SPEED_RANGE.step}

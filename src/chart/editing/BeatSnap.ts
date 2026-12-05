@@ -61,3 +61,18 @@ export function parseCustomBeatSnap(text: string): number | null {
   return isValidBeatSnap(n) ? n : null;
 }
 
+/** 区间钳制只有这一处：解析、步进、归一化都从 `BEAT_SNAP_RANGE` 走 */
+const clampBeatSnap = (value: number) =>
+  Math.min(BEAT_SNAP_RANGE.max, Math.max(BEAT_SNAP_RANGE.min, value));
+
+/**
+ * 自定义输入框两侧 −/+ 的步进（票 289）：输入的是字符串草稿，可能空、可能小数、可能越界。
+ * 先把它归到最近的整数基准（小数向下取整，不把 2.5 一步跳到 1），再 ±1 并钳回区间。
+ * 返回可直接写回草稿的字符串，最终是否入列仍由 `parseCustomBeatSnap` 判定。
+ */
+export function stepCustomBeatSnapText(text: string, dir: 1 | -1): string {
+  const parsed = Number.parseFloat(text.trim());
+  const base = Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
+  return String(clampBeatSnap(base + dir));
+}
+

@@ -853,20 +853,21 @@
   margin-top: 22px;
 }
 
-.duration-field input {
+/* 时长行把步进组拉满格里剩余宽度；中间数值框跟着吃满（保留原有「一个横向长条」的观感） */
+.duration-field .ui-stepper {
   width: 100%;
-  min-height: 38px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-inset);
-  color: var(--text);
-  padding: 6px 8px;
-  text-align: right;
+}
+.duration-field .ui-stepper > .ui-stepper__value {
+  width: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 8px;
+  border-radius: 0;
   font-family: var(--font-mono);
   font-size: 14px;
 }
 
-.duration-field span,
+.duration-field > span:not(.ui-stepper),
 .field-help {
   color: var(--text-muted);
   font-size: 11px;
@@ -2502,21 +2503,12 @@ button.skin-pill {
   cursor: not-allowed;
 }
 
-/* 数字输入（缓存策略这类「一个数」的参数，票 18） */
-.number-control {
-  width: 108px;
-  min-height: 34px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-inset);
-  color: var(--text);
-  padding: 0 10px;
-  font-size: var(--text-2xs);
-}
-.number-control:focus {
-  outline: 0;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+/* 数字步进（缓存策略这类「一个数」的参数，票 18 / 289）：
+   外观由 `.ui-stepper` 统一负责；设置行保留旧 `number-control` 的宽度覆写，
+   但宽度换成三件套自身的 32 + 72 + 32 = 136px —— 旧的 108px 是单输入框的宽度，
+   压到 108 会把中间值框挤成 44px（65536 这类五位数在 150% 字号下会被裁）。 */
+.settings-row .number-control {
+  width: 136px;
 }
 
 /* 滑块（百分比参数） */

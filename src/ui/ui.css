@@ -1591,3 +1591,149 @@
     transition: none;
   }
 }
+
+/* ============================================================
+   两侧 −/+ 数字步进（src/ui/Stepper.tsx / NumberField，票 289）
+   ------------------------------------------------------------
+   三件套：− [值] +。按钮 32×32，中间值框 72px，整体高 32px；
+   1px --border、6px 圆角、bg-inset / bg-elevated。
+   隐藏 UA 步进器（appearance: textfield），但 input 仍是 type="number",
+   保留 spinbutton 语义。中间输入单独用 `.ui-stepper__value` 也能获得同款外观
+   （PreviewDisplayPanel / PlaybackRate 已有自己的 ± 按钮，不再加第二对）。
+   ============================================================ */
+
+.ui-stepper {
+  display: inline-flex;
+  align-items: stretch;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  transition: box-shadow var(--dur-fast) var(--ease);
+}
+
+/* 整组聚焦：边框换 accent，外扩一圈 focus-ring；键盘停在按钮上也一样 */
+.ui-stepper:focus-within {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.ui-stepper:focus-within > .ui-stepper__btn,
+.ui-stepper:focus-within > .ui-stepper__value {
+  border-color: var(--accent);
+}
+
+.ui-stepper__btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  flex: 0 0 32px;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  color: var(--text-muted);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.ui-stepper__btn:first-child { border-radius: 6px 0 0 6px; }
+.ui-stepper__btn:last-child { border-radius: 0 6px 6px 0; }
+
+.ui-stepper__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ui-stepper__btn:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.ui-stepper__btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ui-stepper__btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  z-index: 1;
+}
+
+/* 单枚数值框：中间件与独立摆放共用这一份外观 */
+.ui-stepper__value {
+  min-width: 0;
+  height: 32px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  -moz-appearance: textfield;
+  appearance: textfield;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.ui-stepper__value::-webkit-outer-spin-button,
+.ui-stepper__value::-webkit-inner-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.ui-stepper__value:focus {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+  background: var(--bg-inset);
+}
+
+.ui-stepper__value:disabled {
+  color: var(--text-muted);
+  background: var(--bg-inset);
+  cursor: not-allowed;
+}
+
+/* 放进三件套中间：左右边框交给按钮，输入框不再自带圆角与外圈 focus-ring。
+   值框默认 72px；设置行 / 音频行按外层宽度伸缩（见 AppShell.css）。
+   这里把 padding / 字号 / 底色再写一遍并压到 (0,2,0)：`.dialog-field input` 的
+   同类声明是 (0,1,1)，靠 `:not()` 排除会把它抬到 (0,2,1)、反过来压掉
+   `.diff-level__level input` 这类同等权重的字段（Lv. 输入框会长出第二层边框）。 */
+.ui-stepper > .ui-stepper__value {
+  width: 72px;
+  flex: 1 1 72px;
+  height: auto;
+  align-self: stretch;
+  padding: 0 6px;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  background: var(--bg-elevated);
+  font-size: var(--text-2xs);
+}
+
+.ui-stepper > .ui-stepper__value:focus {
+  box-shadow: none;
+  background: var(--bg-inset);
+}
+
+.ui-stepper.is-disabled {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-stepper,
+  .ui-stepper__btn,
+  .ui-stepper__value {
+    transition: none;
+  }
+}

@@ -438,40 +438,16 @@
   gap: 4px;
 }
 
-/* 数值框：最大内容就是 `12.0` 四字符 ⇒ 宽度按它给死，不加 padding 撑胖 */
+/* 数值框：外观走共享 `.ui-stepper__value`（票 289），这里只保留本面板的版式：
+   最大内容就是 `12.0` 四字符 ⇒ 宽度按它给死；高度压到 28px 与身旁两对 20px 步进钮同排。 */
 .pdp__number {
   width: 44px;
   flex: 0 0 44px;
+  height: 28px;
   margin: 0 3px;
-  padding: 2px 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--bg-inset);
-  color: var(--text);
-  text-align: center;
-  font-family: inherit;
+  padding: 0;
   font-size: var(--text-sm);
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-
-.pdp__number:hover {
-  background: var(--bg-hover);
-}
-
-.pdp__number:focus {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--focus-ring);
-}
-
-/* 浏览器自带的上下小箭头不要（档位有自己那两对步进钮） */
-.pdp__number::-webkit-outer-spin-button,
-.pdp__number::-webkit-inner-spin-button {
-  margin: 0;
-  -webkit-appearance: none;
-  appearance: none;
 }
 
 /* 下段：滑杆吃满剩余宽度，四枚步进钮贴右缘收成一簇 */

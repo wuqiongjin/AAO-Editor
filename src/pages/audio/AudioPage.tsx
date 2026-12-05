@@ -280,6 +280,7 @@ function AudioSection({ active }: { active: boolean }) {
         </div>
         <div className="duration-field">
           <NumberField
+            stepper
             min={1}
             max={MAX_DURATION_SECONDS}
             step={1}

@@ -77,31 +77,13 @@
   white-space: nowrap;
 }
 
-/* 数字输入框：去掉原生步进器（步长由 ↑↓ 自己走），等宽数位让切档不抖 */
+/* 数字输入框：外观走共享 `.ui-stepper__value`（票 289），这里只保留本面板的版式：
+   52px 宽、28px 高、右对齐（旁边还有一枚 `×` 单位），等宽数位让切档不抖。 */
 .pv-rate__value {
   width: 52px;
-  min-height: 24px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-inset);
-  color: var(--text);
+  height: 28px;
   font-size: var(--text-2xs);
-  font-variant-numeric: tabular-nums;
   text-align: right;
-  appearance: textfield;
-}
-
-.pv-rate__value::-webkit-outer-spin-button,
-.pv-rate__value::-webkit-inner-spin-button {
-  margin: 0;
-  appearance: none;
-}
-
-.pv-rate__value:focus {
-  outline: 0;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 /* 手填的值在范围外：先不打断（不即时应用），只提示"确认时会被拉回上下限" */

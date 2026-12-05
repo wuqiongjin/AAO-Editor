@@ -114,6 +114,47 @@ describe('票 03 · CrashBoundary', () => {
     expect(screen.queryByText(t('crash.canvas.title'))).not.toBeInTheDocument();
   });
 
+  it('票 290 · 自绘勾选框：原生 input 仍可聚焦、可访问名不变，自绘层只是视觉替身', () => {
+    const exported: boolean[] = [];
+    render(
+      <CrashBoundary
+        scope="app"
+        logger={silentLogger([])}
+        onExportDiagnostics={(includeChart) => {
+          exported.push(includeChart);
+        }}
+      >
+        <Boom fail />
+      </CrashBoundary>,
+    );
+
+    const box = screen.getByRole('checkbox', { name: t('settings.diagnostics.includeChart') }) as HTMLInputElement;
+    // 语义与焦点链都还在原生 input 上：只隐藏「画」的那一层，不换掉控件本身
+    expect(box).toHaveAttribute('type', 'checkbox');
+    expect(box).toHaveClass('crash-fallback__native');
+    expect(box).not.toBeDisabled();
+    box.focus();
+    expect(box).toHaveFocus();
+
+    // 自绘方块是纯装饰，读屏不重复报一次；它和原生 input 是相邻兄弟（`:checked + span` 的选择器契约）
+    const check = box.nextElementSibling as HTMLElement | null;
+    expect(check).not.toBeNull();
+    expect(check).toHaveClass('crash-fallback__check');
+    expect(check).toHaveAttribute('aria-hidden', 'true');
+
+    // jsdom 不实现 Space 的默认激活（keydown/keyup 不会自己 toggle，也没有 user-event 可用），
+    // 这里锁住「Space 不被拦截、焦点不掉」，随后用浏览器 Space 激活真正派发的那次 click 收尾。
+    // 真实 Space 切换与亮暗 / 焦点环 / 整行点击走手工验收（票 290 锁测）。
+    fireEvent.keyDown(box, { key: ' ' });
+    fireEvent.keyUp(box, { key: ' ' });
+    expect(box).toHaveFocus();
+    fireEvent.click(box);
+    expect(box).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: t('settings.diagnostics.export') }));
+    expect(exported).toEqual([true]);
+  });
+
   it('导出诊断包把勾选状态交给注入的导出函数', async () => {
     const exported: boolean[] = [];
     render(
