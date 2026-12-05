@@ -1031,10 +1031,13 @@ describe('issue 279 · 曲线批量幽灵的选区粒度', () => {
 // issue 283：所有滑条幽灵的连接带体统一「幽灵透明度 × slideOpacity」——
 // SP 扫描线光栅带（baseAlpha）与普通直滑条带（drawBandQuad 的 globalAlpha）都不再继承
 // 外层 ctx.globalAlpha，也不再以 100% 实绘亮度绘制。
-describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () => {
+describe('issue 283 / 287 · 滑条幽灵连接带透明度联动 slideOpacity，图标独立一档', () => {
   const CFG: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
-  const TOOL = 0.6;
-  const DRAG = 0.8;
+  // issue 287：带体档维持 283 定案（0.45 / 0.65 偏淡），图标档降回 0.45 / 0.65 以拉开与 1.0 实绘的对比
+  const TOOL = 0.6;       // 工具预览 · 带体档
+  const DRAG = 0.8;       // 拖拽移动 · 带体档
+  const TOOL_ICON = 0.45; // 工具预览 · 图标档
+  const DRAG_ICON = 0.65; // 拖拽移动 · 图标档
   /** 含 hidden 的 SP 滑条（>2 点 → renderSpanBands 走 renderBandStrip 光栅带） */
   const spSlide = (): ChartNote => ({
     type: 'Slide',
@@ -1113,7 +1116,7 @@ describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () =>
     expect(captureSpBaseAlpha(drag, (ctx) => renderDragGhost(ctx, drag.c, drag.rc))).toEqual([DRAG * 0.5]);
   });
 
-  it('普通直滑条幽灵：drawBandQuad 的 globalAlpha = 0.6 / 0.8 × slideOpacity（图标仍用幽灵透明度）', () => {
+  it('普通直滑条幽灵：drawBandQuad 的 globalAlpha = 0.6 / 0.8 × slideOpacity（结点图标走 0.45 / 0.65 图标档）', () => {
     // 滑条工具两击 live 预览
     const live = scene({
       tool: 'slide', hover: { lane: 4, beat: 52 },
@@ -1123,7 +1126,7 @@ describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () =>
     renderToolPreview(rec.proxy, live.c, live.rc);
     const liveAlphas = propValues(rec.calls, 'globalAlpha');
     expect(liveAlphas).toContain(TOOL * 0.5); // 带体
-    expect(liveAlphas).toContain(TOOL);       // 端点图标不乘 slideOpacity
+    expect(liveAlphas).toContain(TOOL_ICON);  // 端点图标走图标档、不乘 slideOpacity
 
     // 左右镜像
     const mirror = scene({
@@ -1134,7 +1137,7 @@ describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () =>
     renderToolPreview(recMirror.proxy, mirror.c, mirror.rc);
     const mirrorAlphas = propValues(recMirror.calls, 'globalAlpha');
     expect(mirrorAlphas).toContain(TOOL * 0.5);
-    expect(mirrorAlphas).toContain(TOOL);
+    expect(mirrorAlphas).toContain(TOOL_ICON);
 
     // 拖拽移动（0.5 档）
     const drag = scene({ tool: 'mouse', dragGhost: [straight()], slideOpacity: 0.5 });
@@ -1142,7 +1145,7 @@ describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () =>
     renderDragGhost(recDrag.proxy, drag.c, drag.rc);
     const dragAlphas = propValues(recDrag.calls, 'globalAlpha');
     expect(dragAlphas).toContain(DRAG * 0.5);
-    expect(dragAlphas).toContain(DRAG);
+    expect(dragAlphas).toContain(DRAG_ICON);
   });
 
   it('slideOpacity 缺省 = 1（幽灵带保持幽灵透明度本身）', () => {
@@ -1181,7 +1184,23 @@ describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () =>
     expect(ghost?.slide.spanParams?.bySpan[1]).toEqual(sp);
     const rec = makeRecordingCtx();
     renderToolPreview(rec.proxy, s.c, s.rc);
-    expect(propValues(rec.calls, 'globalAlpha')).toContain(TOOL);
+    expect(propValues(rec.calls, 'globalAlpha')).toContain(TOOL_ICON);
+  });
+
+  it('issue 287：点音符幽灵（放置 / 拖拽）只走图标档，不出现带体档值', () => {
+    const place = scene({ tool: 'single', hover: { lane: 3, beat: 50 } });
+    const recPlace = makeRecordingCtx();
+    renderToolPreview(recPlace.proxy, place.c, place.rc);
+    const placeAlphas = propValues(recPlace.calls, 'globalAlpha');
+    expect(placeAlphas).toContain(TOOL_ICON);
+    expect(placeAlphas).not.toContain(TOOL);
+
+    const drag = scene({ tool: 'mouse', hover: null, dragGhost: [{ type: 'Single', beat: 20, lane: 3, subBeat: 0 }] });
+    const recDrag = makeRecordingCtx();
+    renderDragGhost(recDrag.proxy, drag.c, drag.rc);
+    const dragAlphas = propValues(recDrag.calls, 'globalAlpha');
+    expect(dragAlphas).toContain(DRAG_ICON);
+    expect(dragAlphas).not.toContain(DRAG);
   });
 });
 
@@ -1192,14 +1211,14 @@ describe('issue 286 #1/#2 · 曲线草稿去重绘与滑条幽灵尾端 flickTop
     connections,
   });
 
-  it('曲线草稿异拍预览时光标端点只画一次（alpha=0.6），同拍仍绘制孤立端点一次', () => {
+  it('曲线草稿异拍预览时光标端点只画一次（图标档 alpha=0.45），同拍仍绘制孤立端点一次', () => {
     const draft = { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null };
     const diffBeat = scene({
       tool: 'curve', hover: { lane: 4, beat: 52 }, curveConfig: CFG286, curveDraft: draft,
     });
     const rec = makeRecordingCtx();
     renderToolPreview(rec.proxy, diffBeat.c, diffBeat.rc);
-    // 校验总渲染数为 2（起终点各一次）、光标处仅 1 次，且画布级 globalAlpha = TOOL(0.6)
+    // 校验总渲染数为 2（起终点各一次）、光标处仅 1 次，且画布级 globalAlpha = 工具图标档(0.45，issue 287)
     expect(diffBeat.cap.renders).toHaveLength(2);
     const cursorPt = diffBeat.c.virtualToCanvas(
       diffBeat.c.getNoteVirtualX(4),
@@ -1210,7 +1229,7 @@ describe('issue 286 #1/#2 · 曲线草稿去重绘与滑条幽灵尾端 flickTop
       return cfg.canvasX === cursorPt.x && cfg.canvasY === cursorPt.y;
     });
     expect(atCursor).toHaveLength(1);
-    expect(propValues(rec.calls, 'globalAlpha')).toContain(0.6);
+    expect(propValues(rec.calls, 'globalAlpha')).toContain(0.45);
 
     // 同拍时未进入 renderSlideGhost，仍绘出孤立光标端点 1 次
     const sameBeat = scene({
