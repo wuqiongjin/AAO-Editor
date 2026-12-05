@@ -284,7 +284,7 @@
 
 /* ---- 表单内容 primitive：字段 / 并排字段 / 分段 tab / 封面两栏 ---- */
 .dialog-field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; font-size: var(--text-xs); color: var(--text-muted); }
-.dialog-field input, .dialog-field select, .dialog-field textarea {
+.dialog-field input, .dialog-field textarea {
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -1413,4 +1413,181 @@
   text-align: center;
   font-size: var(--text-xs);
   color: var(--text-subtle);
+}
+
+/* ============================================================
+   菜单壳（原 ProjectsPage.css，票 288 下沉到 ui/）
+   ------------------------------------------------------------
+   不只工程页在用它：作用域切换器、可搜索列表、各类 portal 浮层都复用
+   `.pp-menu__panel[.is-portaled]` + `.pp-menu__item` 这一套，故收进公共层。
+   ============================================================ */
+
+.pp-menu__panel { min-width: 200px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-lg); }
+.pp-menu__panel.is-portaled { position: fixed; z-index: 10000; }
+.pp-menu__item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: none; border-radius: var(--radius-sm); background: none; color: var(--text); font-size: var(--text-sm); text-align: left; cursor: pointer; white-space: nowrap; }
+.pp-menu__item:hover:not(:disabled) { background: var(--bg-hover); }
+.pp-menu__item:disabled { opacity: .4; cursor: not-allowed; }
+.pp-menu__item.is-danger { color: var(--danger-text); }
+/* 当前态标活（票 41 状态菜单「现在在哪」）——背景口径照 `.chart-switcher__row.is-active`；
+   排在 :hover 之后，悬停不冲掉当前态底色。 */
+.pp-menu__item.is-active { background: var(--accent-soft); font-weight: 600; }
+/* 状态菜单收内容宽（票 41 验收反馈）：两条 4 字标签撑不满全局 200px 下限，
+   只这一种面板松绑；卡片 ⋯ 菜单等长文案菜单的 200px 不动。 */
+.pp-menu__panel--status { min-width: 0; }
+.pp-menu__item em { margin-left: auto; padding-left: 12px; font-style: normal; font-size: var(--text-2xs); color: var(--text-subtle); }
+
+/* ============================================================
+   Popover（src/ui/Popover.tsx，票 288）
+   ------------------------------------------------------------
+   portal + 贴边对齐 / 向上翻转 / 滚动关闭 / 点外关 / Esc / 焦点归还。
+   面板壳仍走 `.pp-menu__panel.is-portaled`（配色、圆角、阴影与菜单同一套）。
+   宽度与限高由组件内联：宽度跟着触发钮走，不套 ScopePicker 的 288 目标宽。
+   ============================================================ */
+
+.ui-popover {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  animation: ui-popover-in var(--dur-fast) var(--ease);
+}
+
+@keyframes ui-popover-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-popover { animation: none; }
+}
+
+/* ============================================================
+   可复用单选（src/ui/Select.tsx，票 288）
+   ------------------------------------------------------------
+   A 方案：盒式触发（"这是个可编辑值"）+ 紧凑菜单浮层（宽度贴合内容）。
+   触发钮 32px（面板内 `.ui-select--compact` 28px），自绘 ChevronDown；
+   选项行 30px，选中 = accent 文字 + 600 字重 + 右侧对勾。
+   ============================================================ */
+
+.ui-select {
+  display: inline-flex;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+/* 单类选择器会被 `.app-shell button { font: inherit }`（0,1,1）压掉字号
+   —— 正是票 288 记录的旧病灶。这里用两级类（0,2,0）把 12px 钉住。 */
+.ui-select .ui-select__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 132px;
+  max-width: 172px;
+  height: 32px;
+  padding: 0 9px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.ui-select__trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.ui-select__trigger:focus-visible,
+.ui-select.is-open .ui-select__trigger {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.ui-select__trigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ui-select__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-select__caret {
+  flex: 0 0 auto;
+  color: var(--text-subtle);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.ui-select.is-open .ui-select__caret {
+  transform: rotate(180deg);
+}
+
+/* 面板宽度：内联 min-width（触发钮实测宽）+ max-content + 260 上限。
+   必须压掉菜单壳的 200px 下限 —— 同一份样式表里本规则排在壳之后。 */
+.ui-select__panel {
+  min-width: 0;
+  width: max-content;
+  max-width: 260px;
+}
+
+.ui-select__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ui-select__row:hover:not(:disabled),
+.ui-select__row.is-active:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.ui-select__row:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ui-select__row.is-selected {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.ui-select__row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ui-select__check {
+  flex: 0 0 auto;
+  color: var(--accent-text);
+}
+
+/* 面板内紧凑档（工作台 / 预览页 / 视频导出浮层的行高是 28px） */
+.ui-select--compact .ui-select__trigger {
+  height: 28px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-select__caret {
+    transition: none;
+  }
 }

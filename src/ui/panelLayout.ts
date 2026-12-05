@@ -41,3 +41,62 @@ export function panelLayoutFor(rect: PanelAnchorRect, align: 'left' | 'right'): 
     : window.innerWidth - VIEWPORT_MARGIN - width;
   return { top, left: finalLeft, width };
 }
+
+// ---------------------------------------------------------------------------
+// 下拉浮层的几何（票 288）。与上面的 `panelLayoutFor` 分开：
+//   - 上面的宽度是**目标宽 288 / 下限 160**（给可搜索列表定的），下拉要按内容宽 + 触发钮宽；
+//   - 下拉要上下翻转与限高（设置页滚到底部 / 面板贴视口下缘时不能顶出窗口）。
+// `panelWidth` / `panelHeight` 由调用方量出（首帧量不到面板时传 0，函数按可用空间估）。
+// ---------------------------------------------------------------------------
+
+/** 浮层与触发钮的间距 */
+export const POPOVER_GAP = 4;
+/** 下拉浮层高度上限 */
+export const POPOVER_MAX_H = 280;
+
+export interface PopoverAnchorRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+export interface PopoverLayout {
+  top: number;
+  left: number;
+  maxHeight: number;
+  placement: 'down' | 'up';
+}
+
+/**
+ * 贴边对齐 + 纵向翻转。
+ *
+ * 水平：`align='right'` 让面板右缘贴触发钮右缘（默认，A 原型），`left` 贴左缘；
+ * 两侧都夹在视口留白内，宽度不够时由 CSS 的 `max-width` 收窄。
+ * 纵向：下方放不下面板实际高度、且上方更宽裕时向上弹；`max-height` 按可用空间钳制。
+ */
+export function popoverLayoutFor(
+  rect: PopoverAnchorRect,
+  align: 'left' | 'right',
+  panelWidth: number,
+  panelHeight: number,
+  maxHeight: number = POPOVER_MAX_H,
+): PopoverLayout {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const margin = VIEWPORT_MARGIN;
+  const width = Math.min(Math.max(0, panelWidth), Math.max(0, vw - margin * 2));
+  const preferredLeft = align === 'right' ? rect.right - width : rect.left;
+  const left = Math.max(margin, Math.min(preferredLeft, vw - margin - width));
+
+  const below = vh - margin - (rect.bottom + POPOVER_GAP);
+  const above = rect.top - POPOVER_GAP - margin;
+  const placement: 'down' | 'up' = panelHeight > below && above > below ? 'up' : 'down';
+  const space = Math.max(0, placement === 'down' ? below : above);
+  const heightLimit = Math.max(0, Math.min(maxHeight, space));
+  const actualHeight = Math.min(panelHeight || heightLimit, heightLimit);
+  const top = placement === 'down'
+    ? rect.bottom + POPOVER_GAP
+    : Math.max(margin, rect.top - POPOVER_GAP - actualHeight);
+  return { top, left, maxHeight: heightLimit, placement };
+}

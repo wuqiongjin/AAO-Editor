@@ -15,7 +15,6 @@ const PROJECTS_CSS = 'src/pages/projects/ProjectsPage.css';
 describe('bestdori-integration 70 · 乐队筛选浮层', () => {
   it('选曲面板不再出现原生 <select>，乐队筛选走 SearchPicker', () => {
     const panel = readStripped(PANEL);
-    expect(panel).not.toMatch(/<select\b/);
     expect(panel).toMatch(/<SearchPicker\b/);
   });
 

@@ -86,19 +86,8 @@
 
 .pp-menu { position: relative; display: inline-flex; }
 .pp-menu__scrim { position: fixed; inset: 0; z-index: 9999; }
-.pp-menu__panel { min-width: 200px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-lg); }
-.pp-menu__panel.is-portaled { position: fixed; z-index: 10000; }
-.pp-menu__item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: none; border-radius: var(--radius-sm); background: none; color: var(--text); font-size: var(--text-sm); text-align: left; cursor: pointer; white-space: nowrap; }
-.pp-menu__item:hover:not(:disabled) { background: var(--bg-hover); }
-.pp-menu__item:disabled { opacity: .4; cursor: not-allowed; }
-.pp-menu__item.is-danger { color: var(--danger-text); }
-/* 当前态标活（票 41 状态菜单「现在在哪」）——背景口径照 `.chart-switcher__row.is-active`；
-   排在 :hover 之后，悬停不冲掉当前态底色。 */
-.pp-menu__item.is-active { background: var(--accent-soft); font-weight: 600; }
-/* 状态菜单收内容宽（票 41 验收反馈）：两条 4 字标签撑不满全局 200px 下限，
-   只这一种面板松绑；卡片 ⋯ 菜单等长文案菜单的 200px 不动。 */
-.pp-menu__panel--status { min-width: 0; }
-.pp-menu__item em { margin-left: auto; padding-left: 12px; font-style: normal; font-size: var(--text-2xs); color: var(--text-subtle); }
+/* 菜单壳（`.pp-menu__panel` / `.pp-menu__item` / `--status`）已下沉到 src/ui/ui.css（票 288）：
+   它不只服务工程页——作用域切换器、可搜索列表、下拉浮层都复用同一块壳。 */
 
 /* 弹窗（新建 / 编辑工程信息 / 谱面信息 / 删除确认）与表单字段样式已收进
    src/ui/ui.css 的 .dialog / .dialog-* —— 全站共用一个壳（issue 16） */
@@ -153,7 +142,6 @@
 .pb-h-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .pb-h-row .pb-h { margin-bottom: 0; }
 .pb-sort { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); }
-.pb-sort select { height: 26px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text); font-size: var(--text-xs); }
 .pb-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .pb-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elevated); color: var(--text); text-align: left; cursor: pointer; }
 .pb-tile svg { color: var(--accent); }

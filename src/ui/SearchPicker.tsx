@@ -16,9 +16,7 @@ import { ChevronDown, Search } from 'lucide-react';
 import { useDismissOnOutside } from './useDismissOnOutside';
 import { PANEL_TARGET_W, panelLayoutFor } from './panelLayout';
 import { usePanelFollow } from './usePanelFollow';
-// 浮层复用菜单壳（`.pp-menu__panel.is-portaled`）。它目前定义在 ProjectsPage.css 里，
-// 所以显式 import 进来——照 ScopePicker / ChartSwitcher 的做法，别指望宿主页一定先挂载。
-import '../pages/projects/ProjectsPage.css';
+// 浮层复用菜单壳（`.pp-menu__panel.is-portaled`）。票 288 起壳定义在 `ui.css`。
 import './ui.css';
 
 /** 一项：`id` 是值（`''` 留给「全部」这类未选态，由调用方提供该行），`meta` 是行尾次要信息 */

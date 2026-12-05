@@ -8,7 +8,9 @@ import { ConfigProvider, useConfig } from '@/src/app/providers/ConfigProvider';
 import WorkspaceDisplayPanel from '@/src/pages/workspace/WorkspaceDisplayPanel';
 import { WorkspacePrewarmContext } from '@/src/pages/workspace/WorkspacePrewarmContext';
 import { defaultSettings } from '@/src/settings/AppSettings';
-import { setActiveUiLanguage } from '@/src/i18n';
+import { buildGridOptions, buildQualityOptions } from '@/src/pages/displayPanelOptions';
+import { setActiveUiLanguage, t } from '@/src/i18n';
+import { optionLabels, pickOption } from '@/tests/support/select';
 import { SETTINGS_KEY, seedZhSettings } from '@/tests/support/storage';
 
 interface StoredSettings {
@@ -52,6 +54,10 @@ const stretchCurveHelpBtn = () => within(panel()).getByRole('button', { name: /�
 const judgeLineOffsetSlider = () => within(panel()).getByRole('slider', { name: '判定线偏移' });
 const resetBtn = () => within(panel()).getByRole('button', { name: '恢复默认' });
 
+/** 值 → 当前语言下的选项文案（票 288：触发钮显示的是文案，不再是原生 select 的 value） */
+const qualityLabel = (value: string) => buildQualityOptions().find((o) => o.value === value)!.label;
+const gridLabel = (value: string) => buildGridOptions().find((o) => o.value === value)!.label;
+
 describe('issue 170 · 工作台画布显示浮层面板', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -87,15 +93,15 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     expect(dualSwitch()).toHaveAttribute('aria-checked', String(defaults.simultaneousClickLines));
     expect(colorAssistSwitch()).toHaveAttribute('aria-checked', String(defaults.colorAssist));
     expect(verticalRatioSlider()).toHaveValue(String(Math.round(defaults.verticalRatio * 100)));
-    expect(qualitySelect()).toHaveValue(defaults.imageQuality);
-    expect(gridStyleSelect()).toHaveValue(defaults.gridStyle);
+    expect(qualitySelect()).toHaveTextContent(qualityLabel(defaults.imageQuality));
+    expect(gridStyleSelect()).toHaveTextContent(gridLabel(defaults.gridStyle));
     expect(lineShapeTiersSwitch()).toHaveAttribute('aria-checked', String(defaults.lineShapeTiers));
     expect(gridOpacitySlider()).toHaveValue(String(Math.round(defaults.gridOpacity * 100)));
     expect(labelScaleSlider()).toHaveValue(String(Math.round(defaults.labelScale * 100)));
-    expect(timePrecisionSelect()).toHaveValue(defaults.timePrecision);
+    expect(timePrecisionSelect()).toHaveTextContent(t('settings.timePrecision.standard'));
     expect(seVolumeSlider()).toHaveValue(String(Math.round(defaultSettings().audio.seVolume * 100)));
     expect(invertWheelSwitch()).toHaveAttribute('aria-checked', String(defaults.invertWheel));
-    expect(pinchModeSelect()).toHaveValue(defaults.pinchMode);
+    expect(pinchModeSelect()).toHaveTextContent(t('settings.pinchMode.smooth'));
     expect(pinchModeHelpBtn()).toBeInTheDocument();
     expect(stretchCurveSwitch()).toHaveAttribute('aria-checked', String(defaults.stretchCurveOnNodeDrag));
     expect(stretchCurveHelpBtn()).toBeInTheDocument();
@@ -134,16 +140,16 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     expect(stored().display.labelScale).toBe(1.8);
 
     // 调整画质与轨道样式下拉框
-    fireEvent.change(qualitySelect(), { target: { value: 'smooth' } });
+    pickOption(qualitySelect(), qualityLabel('smooth'));
     expect(stored().display.imageQuality).toBe('smooth');
 
-    fireEvent.change(gridStyleSelect(), { target: { value: 'amber' } });
+    pickOption(gridStyleSelect(), gridLabel('amber'));
     expect(stored().display.gridStyle).toBe('amber');
 
     // 调整时间显示精度（3档测试）
-    fireEvent.change(timePrecisionSelect(), { target: { value: 'centisecond' } });
+    pickOption(timePrecisionSelect(), t('settings.timePrecision.centisecond'));
     expect(stored().display.timePrecision).toBe('centisecond');
-    fireEvent.change(timePrecisionSelect(), { target: { value: 'millisecond' } });
+    pickOption(timePrecisionSelect(), t('settings.timePrecision.millisecond'));
     expect(stored().display.timePrecision).toBe('millisecond');
 
     // 调整 SE 音量
@@ -155,7 +161,7 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     expect(stored().display.invertWheel).toBe(true);
 
     // 调整滑条拖拽变形风格
-    fireEvent.change(pinchModeSelect(), { target: { value: 'triangle' } });
+    pickOption(pinchModeSelect(), t('settings.pinchMode.triangle'));
     expect(stored().display.pinchMode).toBe('triangle');
   });
 
@@ -164,10 +170,10 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
 
     // 先改动画布项、音频 SE 音量与播放条按钮
     fireEvent.change(noteSizeSlider(), { target: { value: '160' } });
-    fireEvent.change(gridStyleSelect(), { target: { value: 'cyan' } });
-    fireEvent.change(timePrecisionSelect(), { target: { value: 'millisecond' } });
+    pickOption(gridStyleSelect(), gridLabel('cyan'));
+    pickOption(timePrecisionSelect(), t('settings.timePrecision.millisecond'));
     fireEvent.click(invertWheelSwitch());
-    fireEvent.change(pinchModeSelect(), { target: { value: 'triangle' } });
+    pickOption(pinchModeSelect(), t('settings.pinchMode.triangle'));
     fireEvent.change(seVolumeSlider(), { target: { value: '70' } });
 
     expect(stored().display.noteSize).toBe(1.6);
@@ -210,14 +216,10 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     setup();
     const select = pinchModeSelect();
     expect(select).toBeInTheDocument();
-    expect(select).toHaveValue('smooth');
+    expect(select).toHaveTextContent('圆滑曲线');
 
-    const options = within(select).getAllByRole('option');
-    expect(options).toHaveLength(2);
-    expect(options[0]).toHaveValue('smooth');
-    expect(options[0]).toHaveTextContent('圆滑曲线');
-    expect(options[1]).toHaveValue('triangle');
-    expect(options[1]).toHaveTextContent('三角拉弓');
+    // 选项只在打开时 portal 到 body 的 listbox 里（票 288）
+    expect(optionLabels(select)).toEqual(['圆滑曲线', '三角拉弓']);
 
     // 帮助气泡交互
     const helpBtn = pinchModeHelpBtn();
@@ -339,19 +341,13 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     const tpSelect = timePrecisionSelect();
     const pmSelect = pinchModeSelect();
 
-    expect(within(qSelect).getByRole('option', { name: '标准' })).toBeInTheDocument();
-    expect(within(qSelect).getByRole('option', { name: '流畅' })).toBeInTheDocument();
-    expect(within(qSelect).getByRole('option', { name: '高清' })).toBeInTheDocument();
+    expect(optionLabels(qSelect)).toEqual(expect.arrayContaining(['标准', '流畅', '高清']));
 
-    expect(within(gSelect).getByRole('option', { name: '灰阶' })).toBeInTheDocument();
-    expect(within(gSelect).getByRole('option', { name: '多彩' })).toBeInTheDocument();
+    expect(optionLabels(gSelect)).toEqual(expect.arrayContaining(['灰阶', '多彩']));
 
-    expect(within(tpSelect).getByRole('option', { name: '0.1 秒' })).toBeInTheDocument();
-    expect(within(tpSelect).getByRole('option', { name: '0.01 秒' })).toBeInTheDocument();
-    expect(within(tpSelect).getByRole('option', { name: '0.001 秒' })).toBeInTheDocument();
+    expect(optionLabels(tpSelect)).toEqual(expect.arrayContaining(['0.1 秒', '0.01 秒', '0.001 秒']));
 
-    expect(within(pmSelect).getByRole('option', { name: '圆滑曲线' })).toBeInTheDocument();
-    expect(within(pmSelect).getByRole('option', { name: '三角拉弓' })).toBeInTheDocument();
+    expect(optionLabels(pmSelect)).toEqual(expect.arrayContaining(['圆滑曲线', '三角拉弓']));
 
     // 2. 切换语言为 en 并触发重渲（模拟运行时切语言）
     setActiveUiLanguage('en');
@@ -364,19 +360,13 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     const tpSelectEn = within(panelEn).getByRole('combobox', { name: 'Time display precision' });
     const pmSelectEn = within(panelEn).getByRole('combobox', { name: 'Slide Pinch Mode' });
 
-    expect(within(qSelectEn).getByRole('option', { name: 'Standard' })).toBeInTheDocument();
-    expect(within(qSelectEn).getByRole('option', { name: 'Smooth' })).toBeInTheDocument();
-    expect(within(qSelectEn).getByRole('option', { name: 'HD' })).toBeInTheDocument();
+    expect(optionLabels(qSelectEn)).toEqual(expect.arrayContaining(['Standard', 'Smooth', 'HD']));
 
-    expect(within(gSelectEn).getByRole('option', { name: 'Mono' })).toBeInTheDocument();
-    expect(within(gSelectEn).getByRole('option', { name: 'Vivid' })).toBeInTheDocument();
+    expect(optionLabels(gSelectEn)).toEqual(expect.arrayContaining(['Mono', 'Vivid']));
 
-    expect(within(tpSelectEn).getByRole('option', { name: '0.1s' })).toBeInTheDocument();
-    expect(within(tpSelectEn).getByRole('option', { name: '0.01s' })).toBeInTheDocument();
-    expect(within(tpSelectEn).getByRole('option', { name: '0.001s' })).toBeInTheDocument();
+    expect(optionLabels(tpSelectEn)).toEqual(expect.arrayContaining(['0.1s', '0.01s', '0.001s']));
 
-    expect(within(pmSelectEn).getByRole('option', { name: 'Smooth Curve' })).toBeInTheDocument();
-    expect(within(pmSelectEn).getByRole('option', { name: 'Triangle Pull' })).toBeInTheDocument();
+    expect(optionLabels(pmSelectEn)).toEqual(expect.arrayContaining(['Smooth Curve', 'Triangle Pull']));
 
     setActiveUiLanguage('zh-CN');
   });

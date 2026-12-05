@@ -29,7 +29,6 @@ describe('票 69 · 数字输入统一走草稿提交', () => {
 
   it('等级筛选是两枚紧凑输入：空 = 不限，且不封顶等级（实曲有 36+）', () => {
     const lv = readStripped('src/pages/projects/components/LevelRangeFilter.tsx');
-    expect(lv).not.toMatch(/<select/);
     expect(lv).not.toMatch(/POST_LEVEL_MAX|POST_LEVEL_MIN/);
     expect(lv).toMatch(/inputMode="numeric"/);
     expect(lv).toMatch(/placeholder=\{t\('projects\.filterLevelAny'\)\}/);

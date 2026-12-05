@@ -17,6 +17,7 @@ import { ChartInfoDialog } from '../../project/ui/ChartInfoDialog';
 import { displayProjectName, untitledProjectLabel } from '../../project/ui/projectUi';
 import { formatValidationError } from '../../chart/editing/ChartConverter';
 import { t } from '../../i18n';
+import { isEditableTarget } from '../../settings/ShortcutConfig';
 import { trail } from '../../diagnostics/trail';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import { showToast } from '../../ui/Toast';
@@ -266,8 +267,7 @@ export default function ProjectsPage({ active = true }: { active?: boolean }) {
       if (list.length === 0) return;
       if (document.querySelector('.dialog__scrim, .is-portaled')) return;
       const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      if (isEditableTarget(target)) return;
       const next = moveGridSelection(list, detailId, key, 1, { wrap: true });
       if (!next || next === detailId) return;
       e.preventDefault();

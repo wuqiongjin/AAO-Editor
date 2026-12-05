@@ -31,6 +31,7 @@ import { exportDiagnostics, getDiagnosticsExportBridge } from '../../diagnostics
 import { PRODUCT_LINKS, shortUrl } from '../../app/productLinks';
 import ExternalLinkAnchor from '../../ui/ExternalLinkAnchor';
 import NumberField from '../../ui/NumberField';
+import Select from '../../ui/Select';
 
 // 设置页：接入 AppPageShell（Sidebar 扁平导航 + Body 设置详情），修改立即生效并持久化。
 type Section = 'appearance' | 'data' | 'about';
@@ -551,15 +552,15 @@ export default function SettingsPage({ active = true }: { active?: boolean }) {
                   <strong>{t('settings.uiLanguage')}</strong>
                   <span>{t('settings.uiLanguage.hint')}</span>
                 </div>
-                <select
-                  className="select-control"
+                <Select<AppSettings['uiLanguage']>
+                  label={t('settings.uiLanguage')}
                   value={settings.uiLanguage}
-                  onChange={(e) => setUiLanguage(e.target.value as AppSettings['uiLanguage'])}
-                  aria-label={t('settings.uiLanguage')}
-                >
-                  <option value="zh-CN">{t('settings.uiLanguage.zh-CN')}</option>
-                  <option value="en">{t('settings.uiLanguage.en')}</option>
-                </select>
+                  options={[
+                    { value: 'zh-CN', label: t('settings.uiLanguage.zh-CN') },
+                    { value: 'en', label: t('settings.uiLanguage.en') },
+                  ]}
+                  onChange={(uiLanguage) => setUiLanguage(uiLanguage)}
+                />
               </div>
               <PercentSliderRow
                 label={t('settings.uiTypeScale')} hint={t('settings.uiTypeScale.hint')}
@@ -571,16 +572,12 @@ export default function SettingsPage({ active = true }: { active?: boolean }) {
                   <strong>{t('settings.uiFont')}</strong>
                   <span>{t('settings.uiFont.hint')}</span>
                 </div>
-                <select
-                  className="select-control"
+                <Select<AppSettings['uiFontStack']>
+                  label={t('settings.uiFont')}
                   value={settings.uiFontStack}
-                  onChange={(e) => setUiFontStack(e.target.value as AppSettings['uiFontStack'])}
-                  aria-label={t('settings.uiFont')}
-                >
-                  {UI_FONT_STACK_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{t(opt.labelKey)}</option>
-                  ))}
-                </select>
+                  options={UI_FONT_STACK_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.labelKey) }))}
+                  onChange={(uiFontStack) => setUiFontStack(uiFontStack)}
+                />
               </div>
             </>
           )}

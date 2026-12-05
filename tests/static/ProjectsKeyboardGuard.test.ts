@@ -27,11 +27,12 @@ describe('chart-projects 14: 工程网格键盘监听守卫装配', () => {
     }
   });
 
-  it('keydown 处理器放行输入焦点（INPUT / TEXTAREA / SELECT / contentEditable）', () => {
+  it('keydown 处理器放行输入焦点（INPUT / TEXTAREA / SELECT / contentEditable / combobox）', () => {
+    // 票 288：口径收敛到 isEditableTarget —— 自绘下拉的触发钮是 `button[role=combobox]`，
+    // 不是 SELECT；两份守卫各写一份 tag 判断的话，这里会漏。
     for (const [name, src] of listeners) {
-      expect(src, name).toMatch(
-        /tag === 'INPUT' \|\| tag === 'TEXTAREA' \|\| tag === 'SELECT' \|\| target\?\.isContentEditable\) return;/,
-      );
+      expect(src, name).toMatch(/if \(isEditableTarget\(target\)\) return;/);
+      expect(src, name).toMatch(/import \{ isEditableTarget \} from '.*settings\/ShortcutConfig';/);
     }
   });
 

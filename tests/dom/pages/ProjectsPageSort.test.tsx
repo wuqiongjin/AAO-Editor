@@ -15,6 +15,7 @@ import { ChartProjectStore, type ChartProject, type ProjectChart } from '@/src/p
 import { relTime } from '@/src/pages/projects/projectFormat';
 import { makeMemoryProjectBackend, renderWithProviders } from '@/tests/support/providers';
 import { SETTINGS_KEY, seedZhSettings } from '@/tests/support/storage';
+import { pickOption } from '@/tests/support/select';
 
 const navValue = {
   activePage: 'projects' as PageId,
@@ -96,8 +97,8 @@ function heroMeta(): HTMLElement {
   return p;
 }
 
-function sortSelect(): HTMLSelectElement {
-  return screen.getByRole('combobox', { name: '排序' }) as HTMLSelectElement;
+function sortSelect(): HTMLElement {
+  return screen.getByRole('combobox', { name: '排序' });
 }
 
 function storedSort(): unknown {
@@ -112,7 +113,7 @@ describe('issue 19 #4 · 启动台排序', () => {
     await screen.findByText('全部工程');
 
     await waitFor(() => expect(cardOrder()).toEqual(['p2', 'p1', 'p3']));
-    expect(sortSelect().value).toBe('lastOpened');
+    expect(sortSelect()).toHaveTextContent('最近打开');
     expect(heroName()).toHaveTextContent('Alpha');
   });
 
@@ -121,7 +122,7 @@ describe('issue 19 #4 · 启动台排序', () => {
     await screen.findByText('全部工程');
     await waitFor(() => expect(cardOrder()).toEqual(['p2', 'p1', 'p3']));
 
-    fireEvent.change(sortSelect(), { target: { value: 'chartCount' } });
+    pickOption(sortSelect(), '谱面数量');
 
     await waitFor(() => expect(cardOrder()).toEqual(['p2', 'p3', 'p1']));
     expect(storedSort()).toBe('chartCount');
@@ -134,7 +135,7 @@ describe('issue 19 #4 · 启动台排序', () => {
     renderHub();
 
     await waitFor(() => expect(cardOrder()).toEqual(['p3', 'p1', 'p2']));
-    expect(sortSelect().value).toBe('lastModified');
+    expect(sortSelect()).toHaveTextContent('最近修改');
     // issue 40 定案 A：时间键下横幅 = 该键的头——最近修改 → p3（Mike）
     expect(heroName()).toHaveTextContent('Mike');
   });
@@ -175,7 +176,7 @@ describe('issue 37 · 列表时间戳跟随排序键', () => {
     expect(heroName()).toHaveTextContent('Alpha');
     expect(heroMeta()).toHaveTextContent(`上次打开 ${relTime(T - 30 * MIN, Date.now())}`);
 
-    fireEvent.change(sortSelect(), { target: { value: 'lastModified' } });
+    pickOption(sortSelect(), '最近修改');
 
     await waitFor(() => expect(cardOrder()).toEqual(['p3', 'p1', 'p2']));
     // issue 40 定案 A：锚随排序走——hero 换成修改序的头 p3，标签与时间都是它的修改口径

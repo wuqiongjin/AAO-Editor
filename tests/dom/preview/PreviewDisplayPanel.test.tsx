@@ -21,6 +21,8 @@ import { normalizeNoteSkinSelection, noteSkinPresetLabel } from '@/src/rendering
 import { listSimBackgroundPacks, listSimFieldPacks, simPackDisplayName } from '@/src/preview/video/sim/simAssetPacks';
 import { setActiveUiLanguage } from '@/src/i18n';
 import { DEFAULT_PREVIEW_SETTINGS, defaultSettings } from '@/src/settings/AppSettings';
+import { buildGridOptions, buildQualityOptions } from '@/src/pages/displayPanelOptions';
+import { optionLabels, pickOption } from '@/tests/support/select';
 import { SETTINGS_KEY, seedZhSettings } from '@/tests/support/storage';
 import { discoveryKey } from '@/src/pages/preview/previewFeatureDiscovery';
 
@@ -131,6 +133,10 @@ const qualitySelect = () => within(panel()).getByRole('combobox', { name: '图�
 const noteSizeSlider = () => within(panel()).getByRole('slider', { name: '节奏图示大小' });
 const gridOpacitySlider = () => within(panel()).getByRole('slider', { name: '轨道线透明度' });
 
+/** 值 → 当前语言下的选项文案（票 288：触发钮显示文案，不再是原生 select 的 value） */
+const qualityLabel = (value: string) => buildQualityOptions().find((o) => o.value === value)!.label;
+const gridLabel = (value: string) => buildGridOptions().find((o) => o.value === value)!.label;
+
 describe('chart-preview 08 · 面板打开与默认档', () => {
   it('点「设置」弹出面板：标记 / 画布显示 / 音符皮肤三组都在', () => {
     setup();
@@ -143,8 +149,8 @@ describe('chart-preview 08 · 面板打开与默认档', () => {
   it('默认档（用户定案）：BPM / Combo 标记开、时间标记 5 秒、节拍线 1/1、不镜像', () => {
     setup();
     expect(bpmSwitch()).toHaveAttribute('aria-checked', 'true');
-    expect(timeSelect()).toHaveValue('5');
-    expect(beatSelect()).toHaveValue('1');
+    expect(timeSelect()).toHaveTextContent('5 秒');
+    expect(beatSelect()).toHaveTextContent('1/1');
     expect(comboswitch()).toHaveAttribute('aria-checked', 'true');
     expect(mirrorSwitch()).toHaveAttribute('aria-checked', 'false');
     expect(DEFAULT_PREVIEW_SETTINGS.timeMarks).toBe(5);
@@ -189,14 +195,10 @@ describe('chart-preview 08 · 面板打开与默认档', () => {
     const qSel = qualitySelect();
     const gSel = within(panel()).getByRole('combobox', { name: '轨道颜色' });
 
-    expect(within(tSel).getByRole('option', { name: '关闭' })).toBeInTheDocument();
-    expect(within(tSel).getByRole('option', { name: '1 秒' })).toBeInTheDocument();
-    expect(within(bSel).getByRole('option', { name: '关闭' })).toBeInTheDocument();
-    expect(within(bSel).getByRole('option', { name: '1/1' })).toBeInTheDocument();
-    expect(within(qSel).getByRole('option', { name: '标准' })).toBeInTheDocument();
-    expect(within(qSel).getByRole('option', { name: '流畅' })).toBeInTheDocument();
-    expect(within(gSel).getByRole('option', { name: '灰阶' })).toBeInTheDocument();
-    expect(within(gSel).getByRole('option', { name: '多彩' })).toBeInTheDocument();
+    expect(optionLabels(tSel)).toEqual(expect.arrayContaining(['关闭', '1 秒']));
+    expect(optionLabels(bSel)).toEqual(expect.arrayContaining(['关闭', '1/1']));
+    expect(optionLabels(qSel)).toEqual(expect.arrayContaining(['标准', '流畅']));
+    expect(optionLabels(gSel)).toEqual(expect.arrayContaining(['灰阶', '多彩']));
 
     // 2. 切语言为 en 并触发重渲
     setActiveUiLanguage('en');
@@ -209,14 +211,10 @@ describe('chart-preview 08 · 面板打开与默认档', () => {
     const qSelEn = within(panelEn).getByRole('combobox', { name: 'Image quality' });
     const gSelEn = within(panelEn).getByRole('combobox', { name: 'Lane colors' });
 
-    expect(within(tSelEn).getByRole('option', { name: 'Off' })).toBeInTheDocument();
-    expect(within(tSelEn).getByRole('option', { name: '1s' })).toBeInTheDocument();
-    expect(within(bSelEn).getByRole('option', { name: 'Off' })).toBeInTheDocument();
-    expect(within(bSelEn).getByRole('option', { name: '1/1' })).toBeInTheDocument();
-    expect(within(qSelEn).getByRole('option', { name: 'Standard' })).toBeInTheDocument();
-    expect(within(qSelEn).getByRole('option', { name: 'Smooth' })).toBeInTheDocument();
-    expect(within(gSelEn).getByRole('option', { name: 'Mono' })).toBeInTheDocument();
-    expect(within(gSelEn).getByRole('option', { name: 'Vivid' })).toBeInTheDocument();
+    expect(optionLabels(tSelEn)).toEqual(expect.arrayContaining(['Off', '1s']));
+    expect(optionLabels(bSelEn)).toEqual(expect.arrayContaining(['Off', '1/1']));
+    expect(optionLabels(qSelEn)).toEqual(expect.arrayContaining(['Standard', 'Smooth']));
+    expect(optionLabels(gSelEn)).toEqual(expect.arrayContaining(['Mono', 'Vivid']));
 
     setActiveUiLanguage('zh-CN');
   });
@@ -230,10 +228,10 @@ describe('chart-preview 08 · 标记项落 settings.preview', () => {
     expect(bpmSwitch()).toHaveAttribute('aria-checked', 'false');
     expect(stored().preview.bpmMarks).toBe(false);
 
-    fireEvent.change(timeSelect(), { target: { value: '10' } });
+    pickOption(timeSelect(), '10 秒');
     expect(stored().preview.timeMarks).toBe(10);
 
-    fireEvent.change(beatSelect(), { target: { value: '4' } });
+    pickOption(beatSelect(), '1/4');
     expect(stored().preview.beatMarks).toBe(4);
 
     fireEvent.click(comboswitch());
@@ -263,7 +261,7 @@ describe('chart-preview 08 · 画布显示组落 settings.display（与设置页
     expect(colorAssistSwitch()).toHaveAttribute('aria-checked', 'false');
     expect(stored().display.colorAssist).toBe(false);
 
-    fireEvent.change(qualitySelect(), { target: { value: 'standard' } });
+    pickOption(qualitySelect(), qualityLabel('standard'));
     expect(stored().display.imageQuality).toBe('standard');
 
     fireEvent.change(noteSizeSlider(), { target: { value: '150' } });
@@ -291,10 +289,11 @@ describe('chart-preview 08 · 画布显示组落 settings.display（与设置页
     expect(noteSizeSlider()).toHaveValue('50');
     expect(dualSwitch()).toHaveAttribute('aria-checked', 'false');
     expect(colorAssistSwitch()).toHaveAttribute('aria-checked', 'false');
-    expect(qualitySelect()).toHaveValue('smooth');
+    expect(qualitySelect()).toHaveTextContent(qualityLabel('smooth'));
     expect(gridOpacitySlider()).toHaveValue('50');
     // 没在种子里的项读的是 settings.display 的默认值（面板不自己造一套默认）
-    expect(within(panel()).getByRole('combobox', { name: '轨道颜色' })).toHaveValue(defaultSettings().display.gridStyle);
+    expect(within(panel()).getByRole('combobox', { name: '轨道颜色' }))
+      .toHaveTextContent(gridLabel(defaultSettings().display.gridStyle));
     expect(bpmSwitch()).toHaveAttribute('aria-checked', 'true');
   });
 });
@@ -741,16 +740,16 @@ describe('issue 29 · 面板定位（盒宽对齐 + 开着时伸缩跟随）', (
 describe('issue 205 · 画布与预览设置浮层条目重构与三端对齐', () => {
   it('静态预览：节拍线下拉选项扩充至 9 档（包含 1/3、1/6、1/12），选择后正确落盘', () => {
     setup();
-    const options = within(beatSelect()).getAllByRole('option');
+    const options = optionLabels(beatSelect());
     expect(options).toHaveLength(9);
-    expect(options.map((o) => o.textContent)).toEqual([
+    expect(options).toEqual([
       '关闭', '1/1', '1/2', '1/3', '1/4', '1/6', '1/8', '1/12', '1/16',
     ]);
 
-    fireEvent.change(beatSelect(), { target: { value: '3' } });
+    pickOption(beatSelect(), '1/3');
     expect(stored().preview.beatMarks).toBe(3);
 
-    fireEvent.change(beatSelect(), { target: { value: '12' } });
+    pickOption(beatSelect(), '1/12');
     expect(stored().preview.beatMarks).toBe(12);
   });
 

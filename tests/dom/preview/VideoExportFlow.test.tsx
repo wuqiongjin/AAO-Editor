@@ -17,6 +17,7 @@ import { useVideoExport, type UseVideoExportArgs } from '@/src/pages/preview/use
 import { OPENING_SECONDS } from '@/src/preview';
 import type { VideoExportOutcome, VideoExportRequest, VideoExportSupport } from '@/src/preview';
 import type { VideoExportSpec } from '@/src/pages/preview/useVideoExport';
+import { optionLabels, pickOption } from '@/tests/support/select';
 
 const outcome = (patch: Partial<VideoExportOutcome>): VideoExportOutcome => ({
   ok: true,
@@ -274,13 +275,24 @@ describe('规格弹层 · 点里面不关、点外面才关', () => {
 
   it('点面板里的下拉也不关（清晰度 / 文件格式）', () => {
     openPanel(() => undefined);
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: t('preview.video.export.tier') }));
+    fireEvent.pointerDown(screen.getByRole('combobox', { name: t('preview.video.export.tier') }));
+    expect(screen.getByRole('dialog', { name: t('preview.video.export.title') })).toBeInTheDocument();
+  });
+
+  it('下拉选项 portal 到 body：点选项时宿主面板不自关，值已写入（票 288 P0-1）', () => {
+    const onSpecChange = vi.fn();
+    openPanel(onSpecChange);
+    pickOption(
+      screen.getByRole('combobox', { name: t('preview.video.export.tier') }),
+      t('preview.video.export.tier.720p'),
+    );
+    expect(onSpecChange).toHaveBeenCalledWith({ tier: '720p' });
     expect(screen.getByRole('dialog', { name: t('preview.video.export.title') })).toBeInTheDocument();
   });
 
   it('点面板**外**才关（这条没退化成"点哪都关"）', () => {
     openPanel(() => undefined);
-    fireEvent.mouseDown(document.body);
+    fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('dialog', { name: t('preview.video.export.title') })).toBeNull();
   });
 });
@@ -421,8 +433,8 @@ describe('本机编码能力 · 说明跟着探测结论走（不写死"AAC 不�
   it('文件格式是一个下拉：默认「自动（推荐）」，三档（自动 / MP4 / WebM）', () => {
     withSupport({ ok: true, container: 'mp4', videoCodec: 'avc1.640033', audioCodec: 'mp4a.40.2' });
     const select = screen.getByRole('combobox', { name: t('preview.video.export.format') });
-    expect(select).toHaveValue('auto');
-    expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+    expect(select).toHaveTextContent(t('preview.video.export.format.auto'));
+    expect(optionLabels(select)).toEqual([
       t('preview.video.export.format.auto'),
       t('preview.video.export.format.mp4'),
       t('preview.video.export.format.webm'),
@@ -434,9 +446,10 @@ describe('本机编码能力 · 说明跟着探测结论走（不写死"AAC 不�
   it('手选 WebM 就写进规格（不静默）', () => {
     const onSpecChange = vi.fn();
     withSupport(null, {}, onSpecChange);
-    fireEvent.change(screen.getByRole('combobox', { name: t('preview.video.export.format') }), {
-      target: { value: 'webm' },
-    });
+    pickOption(
+      screen.getByRole('combobox', { name: t('preview.video.export.format') }),
+      t('preview.video.export.format.webm'),
+    );
     expect(onSpecChange).toHaveBeenCalledWith({ container: 'webm' });
   });
 
@@ -469,8 +482,8 @@ describe('本机编码能力 · 说明跟着探测结论走（不写死"AAC 不�
   it('清晰度默认 1080p，两档只有档位名', () => {
     withSupport(null);
     const select = screen.getByRole('combobox', { name: t('preview.video.export.tier') });
-    expect(select).toHaveValue('1080p');
-    expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+    expect(select).toHaveTextContent(t('preview.video.export.tier.1080p'));
+    expect(optionLabels(select)).toEqual([
       t('preview.video.export.tier.1080p'),
       t('preview.video.export.tier.720p'),
     ]);
@@ -704,10 +717,10 @@ describe('失败态 · 明确文案，不静默', () => {
     // 形态三档都可改（2026-11-09 用户验收：CLEAR 正式支持）
     const stampSelect = screen.getByLabelText(t('preview.video.export.ending.stamp'));
     expect(stampSelect).toBeInTheDocument();
-    expect([...stampSelect.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
-      'ap',
-      'fc',
-      'clear',
+    expect(optionLabels(stampSelect)).toEqual([
+      t('preview.video.export.ending.stamp.ap'),
+      t('preview.video.export.ending.stamp.fc'),
+      t('preview.video.export.ending.stamp.clear'),
     ]);
 
     // 关掉后子项置灰（与开场那组同一套行为）
@@ -719,15 +732,17 @@ describe('失败态 · 明确文案，不静默', () => {
 
     // 选 FC 写回 stamp
     rerender(view());
-    fireEvent.change(screen.getByLabelText(t('preview.video.export.ending.stamp')), {
-      target: { value: 'fc' },
-    });
+    pickOption(
+      screen.getByLabelText(t('preview.video.export.ending.stamp')),
+      t('preview.video.export.ending.stamp.fc'),
+    );
     expect(onEndingChange).toHaveBeenCalledWith({ stamp: 'fc' });
 
     // 选 CLEAR 也写回 stamp（无章形态，渲染层已支持）
-    fireEvent.change(screen.getByLabelText(t('preview.video.export.ending.stamp')), {
-      target: { value: 'clear' },
-    });
+    pickOption(
+      screen.getByLabelText(t('preview.video.export.ending.stamp')),
+      t('preview.video.export.ending.stamp.clear'),
+    );
     expect(onEndingChange).toHaveBeenCalledWith({ stamp: 'clear' });
   });
 

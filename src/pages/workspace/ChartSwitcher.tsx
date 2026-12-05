@@ -38,7 +38,8 @@ import {
   ProjectMenuItem,
   untitledProjectLabel,
 } from '../../project/ui/projectUi';
-import '../projects/ProjectsPage.css';
+// 菜单壳（票 288：已从 ProjectsPage.css 下沉到 ui.css）
+import '../../ui/ui.css';
 import './ChartSwitcher.css';
 
 export default memo(function ChartSwitcher() {

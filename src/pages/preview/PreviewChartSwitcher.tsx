@@ -1,10 +1,9 @@
 // 预览页的谱面切换器（ADR-0016 §4）：作用域条只管**工程**，谱面级定位是**本页自己的事**。
 // 它列的是作用对象工程的谱面；换掉只改这一页在看哪张——不写作用域、不动当前工程。
 //
-// 浮层复用菜单壳（`.pp-menu__*`，定义在 ProjectsPage.css），照 ChartSwitcher / ScopePicker 的做法
-// 显式 import 进来，别指望"反正工程管理页一定先挂载"。
+// 浮层复用菜单壳（`.pp-menu__*`）。票 288 起壳定义在 ui.css（原 ProjectsPage.css）。
 // 已知债（第三份了）：portal + 遮罩 + 定位这三件在 ScopePicker / ChartSwitcher / 本文件各写一遍，
-// 菜单壳本身也还住在 ProjectsPage.css —— 摘进 `ui/` 是正解，属另一次清理（票 22 已登记）。
+// 收敛到 ui/Popover 属另一次清理。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
@@ -15,7 +14,7 @@ import { ChartStatusIcon, untitledProjectLabel } from '../../project/ui/projectU
 import { countChartNotes } from '../../chart/editing/NoteEditing';
 import { t } from '../../i18n';
 import { useDismissOnOutside } from '../../ui/useDismissOnOutside';
-import '../projects/ProjectsPage.css';
+import '../../ui/ui.css';
 
 export default function PreviewChartSwitcher({ project, chartId, onPick }: {
   /** 作用对象工程；null = 记录还在路上（走下面的占位触发钮，见那里的注释） */

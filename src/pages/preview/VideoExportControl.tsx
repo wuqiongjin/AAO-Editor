@@ -5,7 +5,7 @@
 //   ② 进度卡（按帧数走 + 取消 + 失败文案）—— portal 到 body、贴视口右下角，不带 scrim。
 //
 // **控件词汇与「显示」面板同一套**：
-//   - **文件格式** / **清晰度** = 下拉（`.select-control`，同「图像品质」「轨道颜色」）；
+//   - **文件格式** / **清晰度** = 下拉（`ui/Select`，同「图像品质」「轨道颜色」）；
 //   - **声音** = 开关（`.switch`，同「色觉辅助」）——开 = 视频带声音，状态在控件上，不靠说明句；
 //   - **文件格式**默认「自动（推荐）」= 按本机编码能力挑最通用的一格；
 //   - **清晰度**只给档位名（1080p / 720p），尺寸在触发钮的 tooltip；
@@ -20,6 +20,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Clapperboard, HelpCircle, X } from 'lucide-react';
 import IconButton from '../../ui/IconButton';
+import Select from '../../ui/Select';
+import { useDismissOnOutside } from '../../ui/useDismissOnOutside';
 import { t, type MessageKey } from '../../i18n';
 import {
   CONTAINER_FALLBACK_ORDER,
@@ -41,8 +43,8 @@ import {
 import type { VideoExportNotice, VideoExportSpec } from './useVideoExport';
 // 面板定位的量算与「显示」面板共用一份（同一块浮层壳，盒宽口径必须一致，见 issue 29）
 import { panelLayoutFor } from './PreviewDisplayPanel';
-// 浮层复用菜单壳（与 PreviewDisplayPanel 同因：`.pp-menu__*` 定义在 ProjectsPage.css）
-import '../projects/ProjectsPage.css';
+// 浮层复用菜单壳（与 PreviewDisplayPanel 同因：`.pp-menu__*` 已下沉到 ui/ui.css，票 288）
+import '../../ui/ui.css';
 import './PreviewPage.css';
 
 /** 一行：[标签] [控件]（与「显示」面板同一套行版式；标签不许被控件挤成竖排） */
@@ -54,32 +56,6 @@ function Row({
       <div className="pvex__row-text"><strong>{label}</strong></div>
       {children}
     </div>
-  );
-}
-
-/** 下拉（与「显示」面板同一枚 `.select-control`——图像品质 / 轨道颜色那一套，不新造样式） */
-function Select<T extends string>({
-  value, label, options, onChange, disabled,
-}: {
-  value: T;
-  label: string;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange: (v: T) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <select
-      className="select-control"
-      value={value}
-      aria-label={label}
-      disabled={disabled}
-      onChange={(e) => {
-        const hit = options.find((o) => o.value === e.target.value);
-        if (hit) onChange(hit.value);
-      }}
-    >
-      {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-    </select>
   );
 }
 
@@ -342,21 +318,14 @@ export default function VideoExportControl({
   // **触发钮与面板都要算"里面"**：面板是 portal 出去的，只认触发钮的话，点面板里任何一颗
   // 控件都会被判成"点在外面" ⇒ mousedown 先把面板卸载，后面的 click 落在已摘除的节点上，
   // 表现为"弹窗里点什么都是关窗、且那个控件根本没生效"（2026-10-10 验收缺陷）。
+  // 票 288：收敛到 useDismissOnOutside —— 它还豁免 `[data-popover-layer]`（下拉选项浮层）。
+  useDismissOnOutside(open, () => setOpen(false), [btnRef, panelRef]);
+
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (btnRef.current?.contains(target)) return;
-      if (panelRef.current?.contains(target)) return;
-      setOpen(false);
-    };
     const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
+    return () => document.removeEventListener('keydown', onKeyDown);
   }, [open]);
 
   // 开着时跟随触发钮（issue 29 同款病灶：这一排贴页面右缘，伸缩窗口就把它挪走；
@@ -431,6 +400,7 @@ export default function VideoExportControl({
             {/* 行序：文件格式 → 清晰度 → 声音（声音收尾）；说明行是格式行的脚注，不与它隔开 */}
             <Row label={t('preview.video.export.format')}>
               <Select<VideoContainerChoice>
+                compact
                 label={t('preview.video.export.format')}
                 value={spec.container}
                 options={formatOptions}
@@ -442,6 +412,7 @@ export default function VideoExportControl({
 
             <Row label={t('preview.video.export.tier')}>
               <Select<VideoTierId>
+                compact
                 label={t('preview.video.export.tier')}
                 value={spec.tier}
                 options={tierOptions}
@@ -514,6 +485,7 @@ export default function VideoExportControl({
                 </div>
                 <Row label={t('preview.video.export.ending.stamp')} disabled={!ending.enabled}>
                   <Select<EndingStamp>
+                    compact
                     label={t('preview.video.export.ending.stamp')}
                     value={ending.stamp}
                     disabled={!ending.enabled}

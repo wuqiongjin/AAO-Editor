@@ -289,7 +289,7 @@
 
 /* ---- 「显示」面板（标注 + 画布共享 + 音符皮肤；chart-preview 08） ----
    浮层壳复用菜单壳（`.pp-menu__panel.is-portaled`，与 ScopePicker / 谱面切换器同一套，见 PreviewDisplayPanel.tsx），
-   这里只补内容版式：控件本身仍是设置页那套 `.slider-control` / `.switch` / `.select-control`。 */
+   这里只补内容版式：控件本身仍是设置页那套 `.slider-control` / `.switch` / `.ui-select`。 */
 .pdp {
   display: inline-flex;
   min-width: 0;
@@ -426,11 +426,6 @@
   width: 38px;
   flex: 0 0 38px;
   font-size: var(--text-2xs);
-}
-
-.pdp__panel .select-control {
-  min-height: 28px;
-  max-width: 132px;
 }
 
 /* ---- 音符速度档（票 24）：滑杆 + 步进 + 数字输入框 ----
@@ -1336,7 +1331,7 @@
   white-space: nowrap;
 }
 
-/* 控件不新造样式：下拉 = `.select-control`、开关 = `.switch`（与「显示」面板同一套词汇）。
+/* 控件不新造样式：下拉 = `.ui-select`、开关 = `.switch`（与「显示」面板同一套词汇）。
    分段药丸钮那一套已撤（2026-10-10 三轮验收：与全站控件风格不符）。 */
 
 /* 文件格式行下的平实结论（随探测结论走）：没有结论时这一行不出现——

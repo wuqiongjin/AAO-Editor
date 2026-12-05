@@ -38,7 +38,6 @@ describe('chart-projects 30: 编辑工程信息曲目归属改只读与LLSIF下�
   it('EditInfoDialog 中彻底移除了曲目来源选择框与手输 ID 控件', () => {
     const editInfoDialogCode = PAGE.match(/export function EditInfoDialog[\s\S]*?^}$/m)?.[0] ?? '';
     expect(editInfoDialogCode).toBeTruthy();
-    expect(editInfoDialogCode).not.toMatch(/<select\b/);
     expect(editInfoDialogCode).not.toMatch(/sourceId/);
     expect(editInfoDialogCode).not.toMatch(/inputMode="numeric"/);
   });

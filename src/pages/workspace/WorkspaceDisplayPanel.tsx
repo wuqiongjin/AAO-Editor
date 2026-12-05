@@ -8,10 +8,13 @@ import { defaultSettings, type AppSettings, type PinchMode, type TimePrecision }
 import type { GridStylePreset } from '../../rendering/gridStyle';
 import { normalizeNoteSkinSelection, noteSkinPresetLabel } from '../../rendering/skin/noteSkin';
 import HelpHint from '../../ui/HelpHint';
+import Select from '../../ui/Select';
 import { useDismissOnOutside } from '../../ui/useDismissOnOutside';
 import { getActiveUiLanguage, t, type MessageKey } from '../../i18n';
 import { buildGridOptions, buildQualityOptions } from '../displayPanelOptions';
 import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
+// 菜单壳 + 控件词汇（票 288：菜单壳已从 ProjectsPage.css 下沉到 ui.css）
+import '../../ui/ui.css';
 import './WorkspaceDisplayPanel.css';
 
 /** 时间精度选项（映射至 settings.timePrecision.* 键） */
@@ -70,29 +73,6 @@ function Toggle({
     >
       <span />
     </button>
-  );
-}
-
-function Select<T extends string | number>({
-  value, label, options, onChange,
-}: {
-  value: T;
-  label: string;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange: (v: T) => void;
-}) {
-  return (
-    <select
-      className="select-control"
-      value={String(value)}
-      aria-label={label}
-      onChange={(e) => {
-        const hit = options.find((o) => String(o.value) === e.target.value);
-        if (hit) onChange(hit.value);
-      }}
-    >
-      {options.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
-    </select>
   );
 }
 
@@ -232,6 +212,7 @@ const WorkspaceDisplayPanelBody = memo(function WorkspaceDisplayPanelBody({
         </Row>
         <Row label={t('settings.gridStyle')}>
           <Select<GridStylePreset>
+            compact
             label={t('settings.gridStyle')}
             value={display.gridStyle}
             options={gridOptions}
@@ -265,6 +246,7 @@ const WorkspaceDisplayPanelBody = memo(function WorkspaceDisplayPanelBody({
         </Row>
         <Row label={t('settings.timePrecision')}>
           <Select<TimePrecision>
+            compact
             label={t('settings.timePrecision')}
             value={display.timePrecision}
             options={precisionOptions}
@@ -273,6 +255,7 @@ const WorkspaceDisplayPanelBody = memo(function WorkspaceDisplayPanelBody({
         </Row>
         <Row label={t('settings.imageQuality')}>
           <Select<AppSettings['display']['imageQuality']>
+            compact
             label={t('settings.imageQuality')}
             value={display.imageQuality}
             options={qualityOptions}
@@ -320,6 +303,7 @@ const WorkspaceDisplayPanelBody = memo(function WorkspaceDisplayPanelBody({
           hint={<HelpHint text={t('settings.pinchMode.hint')} placement="up" active={open} />}
         >
           <Select<PinchMode>
+            compact
             label={t('settings.pinchMode')}
             value={display.pinchMode}
             options={pinchModeOptions}

@@ -252,7 +252,10 @@ export function normalizeKeyEvent(e: KeyboardEvent): string {
 export function isEditableTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   const tag = el?.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el?.isContentEditable;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el?.isContentEditable) return true;
+  // 票 288：自绘下拉的触发钮是 `<button role="combobox">`，不再是 SELECT ——
+  // 焦点落在它上面时按键归下拉（方向键 / 首字母），不能拿去切工具或播放。
+  return typeof el?.closest === 'function' && el.closest('[role="combobox"]') != null;
 }
 
 export function getDefaultConfig(): ShortcutConfig {

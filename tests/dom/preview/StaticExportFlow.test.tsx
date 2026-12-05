@@ -87,7 +87,7 @@ describe('chart-preview 37 · 静态导出控件弹窗打开与关闭', () => {
     fireEvent.click(trigger());
     expect(panel()).toBeInTheDocument();
 
-    fireEvent.mouseDown(document.body);
+    fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('dialog', { name: '导出图片' })).toBeNull();
   });
 });

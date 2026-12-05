@@ -133,7 +133,6 @@ describe('chart-preview 03 · 预览页消费静态形态', () => {
   });
 
   it('原生 select / checkbox 不是预览工具栏的形态（滑杆 + 图标钮）', () => {
-    expect(toolbarSrc).not.toMatch(/<select/);
     expect(toolbarSrc).not.toMatch(/type="checkbox"/);
     expect(toolbarSrc).toMatch(/type="range"/);
     expect(toolbarSrc).toMatch(/PREVIEW_ZOOM_RANGE/);

@@ -15,6 +15,7 @@ import ProjectsPage from '@/src/pages/projects/ProjectsPage';
 import { ChartProjectStore, type ChartProject, type ProjectChart } from '@/src/project/ChartProject';
 import { makeMemoryProjectBackend, renderWithProviders } from '@/tests/support/providers';
 import { seedZhSettings } from '@/tests/support/storage';
+import { pickOption } from '@/tests/support/select';
 
 const navValue = {
   activePage: 'projects' as PageId,
@@ -108,8 +109,8 @@ function cardOrder(): (string | undefined)[] {
 
 const heroName = () => screen.getByRole('heading', { level: 2 });
 
-function sortSelect(): HTMLSelectElement {
-  return screen.getByRole('combobox', { name: '排序' }) as HTMLSelectElement;
+function sortSelect(): HTMLElement {
+  return screen.getByRole('combobox', { name: '排序' });
 }
 
 /** 卡片播放角标：从主页直接进工作台的那条路（保活，hub 不卸载） */
@@ -140,7 +141,7 @@ describe('issue 40 · 横幅锚跟随排序键（定案 A）', () => {
     await waitFor(() => expect(cardOrder()).toEqual(['p2', 'p1', 'p3']));
     expect(heroName()).toHaveTextContent('Alpha');
 
-    fireEvent.change(sortSelect(), { target: { value: 'lastModified' } });
+    pickOption(sortSelect(), '最近修改');
 
     await waitFor(() => expect(cardOrder()).toEqual(['p3', 'p1', 'p2']));
     expect(heroName()).toHaveTextContent('Mike');
@@ -151,7 +152,7 @@ describe('issue 40 · 横幅锚跟随排序键（定案 A）', () => {
     await screen.findByText('全部工程');
     await waitFor(() => expect(cardOrder()).toEqual(['p2', 'p1', 'p3']));
 
-    fireEvent.change(sortSelect(), { target: { value: 'chartCount' } });
+    pickOption(sortSelect(), '谱面数量');
 
     await waitFor(() => expect(cardOrder()).toEqual(['p3', 'p2', 'p1']));
     // 列表头是 p3（两张谱面），横幅仍是最最近打开的 p2
@@ -219,7 +220,7 @@ describe('issue 40 · 手动浏览焦点让位（定案 Q2）', () => {
     fireEvent.keyDown(window, { key: 'ArrowRight' }); // 浏览到 p1（Zulu）
     expect(heroName()).toHaveTextContent('Zulu');
 
-    fireEvent.change(sortSelect(), { target: { value: 'lastModified' } });
+    pickOption(sortSelect(), '最近修改');
 
     await waitFor(() => expect(cardOrder()).toEqual(['p3', 'p1', 'p2']));
     // 手动焦点被清：横幅 = 修改序的头 p3，不是浏览中的 p1

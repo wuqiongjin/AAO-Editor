@@ -8,7 +8,7 @@ export interface SegmentedOption<T extends string> {
 
 /**
  * 两档（或少数几档）互斥选择：滑块跟过去，不要原生 `<select>`。
- * 图像品质那种三档长名单仍走 `.select-control`（issue 39 已否过分段）。
+ * 图像品质那种三档长名单仍走 `ui/Select`（issue 39 已否过分段）。
  */
 export default function SegmentedControl<T extends string>({
   value, options, onChange, label, labelledBy, disabled = false, size = 'md',

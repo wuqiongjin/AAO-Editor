@@ -330,7 +330,8 @@ describe('07 · 导出面板的用词与跟随（2026-10-10 验收回修；三�
     // 档位只留数字（常识不写进标签；"导出更快"还会随机器真伪变化）
     expect(zh['preview.video.export.tier.1080p']).toBe('1080p');
     expect(zh['preview.video.export.tier.720p']).toBe('720p');
-    expect(control).toMatch(/className="select-control"/);
+    expect(control).toMatch(/import Select from '\.\.\/\.\.\/ui\/Select';/);
+    expect(control).toMatch(/<Select</);
     expect(control).toMatch(/role="switch"/);
     // 分段药丸钮那一套已撤（三轮验收：与全站控件词汇不一致）
     expect(control).not.toMatch(/role="radiogroup"/);
@@ -358,7 +359,7 @@ describe('07 · 导出面板的用词与跟随（2026-10-10 验收回修；三�
   });
 
   it('面板里的控件不再被判成"点外面"（触发钮 + 面板两个 ref 都算里面）', () => {
-    expect(control).toMatch(/if \(panelRef\.current\?\.contains\(target\)\) return;/);
+    expect(control).toMatch(/useDismissOnOutside\(open, \(\) => setOpen\(false\), \[btnRef, panelRef\]\);/);
     expect(control).toMatch(/ref=\{panelRef\}/);
   });
 });

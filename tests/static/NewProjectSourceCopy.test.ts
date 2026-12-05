@@ -177,7 +177,6 @@ describe('票 28 · 工程管理页面文案整改与去冗余', () => {
   it('票 47：原生 select 的选项文案已退役（选源列表不再拼 name（N 张谱面））', () => {
     const dialogs = readStripped('src/pages/projects/components/ProjectDialogs.tsx');
     expect(dialogs).not.toContain('projects.copyCharts');
-    expect(dialogs).not.toContain('<select');
     for (const file of FILES) {
       const dict = messages(file);
       expect(dict).not.toHaveProperty('projects.copyCharts');

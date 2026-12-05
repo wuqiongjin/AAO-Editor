@@ -12,6 +12,7 @@ import {
   type ShortcutConfig,
 } from '@/src/settings/ShortcutConfig';
 import { useShortcutDispatch } from '@/src/settings/useShortcutDispatch';
+import Select from '@/src/ui/Select';
 import {
   HOLD_REPEAT_DELAY_MS,
   HOLD_REPEAT_INTERVAL_MS,
@@ -252,5 +253,36 @@ describe('issue 251 · 工作台键盘 seek 分发', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// 票 288 P0-2：自绘下拉的触发钮是 `button[role=combobox]`，不是 SELECT。
+// 焦点在它上面时按键归下拉（首字母 / 方向键），不能被应用级快捷键拿去切工具 / 播放。
+describe('票 288 · 自绘下拉触发钮豁免应用级快捷键', () => {
+  function ComboHarness({ runFunction }: { runFunction: (fn: FunctionId) => void }) {
+    useShortcutDispatch({ shortcutConfig: CFG, active: true, runFunction });
+    return (
+      <Select
+        label="文件格式"
+        value="auto"
+        options={[{ value: 'auto', label: '自动' }, { value: 'mp4', label: 'MP4' }]}
+        onChange={() => {}}
+      />
+    );
+  }
+
+  it('聚焦触发钮按 f / 空格：不分发任何功能；焦点回到页面后才照常分发', () => {
+    const runFunction = vi.fn();
+    render(<ComboHarness runFunction={runFunction} />);
+    const trigger = screen.getByRole('combobox', { name: '文件格式' });
+    trigger.focus();
+
+    fireEvent.keyDown(trigger, { key: 'f' });
+    fireEvent.keyDown(trigger, { key: ' ' });
+    expect(runFunction).not.toHaveBeenCalled();
+
+    // 对照：焦点离开控件时 f = 单点工具（默认绑定）
+    fireEvent.keyDown(window, { key: 'f' });
+    expect(runFunction).toHaveBeenCalledWith('switchSingle');
   });
 });

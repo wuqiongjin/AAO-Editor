@@ -8,6 +8,7 @@ import SettingsPage from '@/src/pages/settings/SettingsPage';
 import { renderWithProviders } from '@/tests/support/providers';
 import { stubPageShellEnv } from '@/tests/support/domEnv';
 import { SETTINGS_KEY, seedZhSettings } from '@/tests/support/storage';
+import { pickOption } from '@/tests/support/select';
 import { readSource, stripComments } from '@/tests/support/source';
 
 function renderSettings() {
@@ -72,6 +73,21 @@ describe('issue 172 · 设置页清理布局空态与扁平化侧栏分组', () 
     expect(screen.queryByText('节奏图示大小')).toBeNull();
     expect(screen.queryByText('长压线不透明度')).toBeNull();
     expect(screen.queryByText('同时点击线')).toBeNull();
+  });
+
+  it('界面语言 / 界面字体是自绘下拉：点开浮层选值 → 写回 settings（票 288）', () => {
+    renderSettings();
+
+    const font = screen.getByRole('combobox', { name: '界面字体' });
+    expect(font).toHaveTextContent('Geist');
+    pickOption(font, '微软雅黑');
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}').uiFontStack).toBe('yahei');
+    expect(screen.getByRole('combobox', { name: '界面字体' })).toHaveTextContent('微软雅黑');
+
+    const language = screen.getByRole('combobox', { name: '界面语言' });
+    expect(language).toHaveTextContent('简体中文');
+    pickOption(language, 'English');
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}').uiLanguage).toBe('en');
   });
 
   it('切换到【存储与数据】正常渲染，偏好设置导出导入均正常生效', async () => {

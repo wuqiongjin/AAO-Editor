@@ -1543,16 +1543,6 @@ button.skin-preset-thumb:disabled {
   color: var(--text-muted);
 }
 
-.skin-item select {
-  min-height: 30px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font-size: 12px;
-  padding: 0 8px;
-}
-
 .skin-items .flow-note {
   margin-top: 10px;
 }
@@ -2451,7 +2441,7 @@ button.skin-pill {
   min-width: 0;
 }
 .settings-row .slider-control,
-.settings-row .select-control,
+.settings-row .ui-select,
 .settings-row .number-control,
 .settings-row .switch,
 .settings-row .inline-actions,
@@ -2549,23 +2539,6 @@ button.skin-pill {
   font-variant-numeric: tabular-nums;
   color: var(--text);
   font-size: var(--text-xs);
-}
-
-/* 下拉选择（图像品质三档，issue 39 追加问题：替换丑的分段按钮） */
-.select-control {
-  min-height: 34px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-inset);
-  color: var(--text);
-  padding: 0 10px;
-  font-size: var(--text-2xs);
-  cursor: pointer;
-}
-.select-control:focus {
-  outline: 0;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 /* 行内动作组（恢复默认「确认/取消」双按钮） */

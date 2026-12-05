@@ -18,10 +18,8 @@ import { useDismissOnOutside } from './useDismissOnOutside';
 import { PANEL_TARGET_W, panelLayoutFor } from './panelLayout';
 import { usePanelFollow } from './usePanelFollow';
 import { displayProjectName } from '../project/ui/projectUi';
-// 浮层复用菜单壳（`.pp-menu__panel.is-portaled`）。它目前定义在
-// ProjectsPage.css 里，所以显式 import 进来——照 ChartSwitcher 的做法，别指望"反正工程管理页
-// 一定先挂载"。把菜单壳摘进 ui.css 才是正解，属另一次清理。
-import '../pages/projects/ProjectsPage.css';
+// 浮层复用菜单壳（`.pp-menu__panel.is-portaled`）。票 288 起壳定义在 `ui.css`
+// （原在 ProjectsPage.css；下沉后不必再拉整页样式）。
 import './ui.css';
 
 /** 切换器列表里的一项：只需身份 + 音频摘要 + 锁（不放封面——这条是"选作用域"，不是"挑作品"） */

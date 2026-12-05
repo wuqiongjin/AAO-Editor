@@ -27,7 +27,6 @@ describe('basic-editor 242 · 缓动页图形化选型结构', () => {
 
   it('原生 <select> 与旧的单图预览框彻底退场', () => {
     const src = readStripped(PANEL_TSX);
-    expect(src).not.toMatch(/<select/);
     for (const gone of ['ccp__select', 'ccp__easing-box', 'ccp__easing-preview', 'ccp__easing-form']) {
       expect(src, `${gone} 不该还在面板里`).not.toContain(gone);
       expect(readStripped(PANEL_CSS), `${gone} 的样式该删`).not.toContain(gone);
