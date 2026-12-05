@@ -938,14 +938,17 @@ describe('96 · 长谱末段：流式封装 + 流式落盘', () => {
     expect(writerSrc).toMatch(/class WriteQueue/);
   });
 
-  it('浏览器：OPFS 随机位置写 + 复用 03 的下载动作并延迟清理；两路都不行才回落内存', () => {
+  it('浏览器：OPFS 随机位置写 + 复用 03 的下载动作；下载后只 revoke，残留在下次打开时过期清扫', () => {
     expect(writerSrc).toMatch(/navigator\.storage/);
     expect(writerSrc).toContain("getDirectoryHandle('video-export', { create: true })");
     // 下载动作只有 saveBinary 一份（`<a download>` + createObjectURL）
     expect(writerSrc).toMatch(/from '\.\.\/\.\.\/static\/saveBinary'/);
-    expect(writerSrc).toMatch(/downloadBlob\(req\.suggestedName, file, OPFS_CLEANUP_DELAY_MS\)/);
+    expect(writerSrc).toMatch(/downloadBlob\(req\.suggestedName, file, OPFS_URL_REVOKE_DELAY_MS\)/);
+    expect(writerSrc).toMatch(/OPFS_STALE_EXPORT_MS/);
+    expect(writerSrc).toMatch(/lastModified/);
     expect(writerSrc).toMatch(/removeEntry/);
-    expect(writerSrc).toMatch(/OPFS_CLEANUP_DELAY_MS/);
+    // 下载后不能定时删源文件：旧常量必须已移除，只保留 URL revoke
+    expect(writerSrc).not.toContain('OPFS_CLEANUP_DELAY_MS');
     expect(writerSrc).toMatch(/status: 'unavailable'/);
   });
 

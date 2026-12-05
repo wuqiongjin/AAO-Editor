@@ -140,7 +140,7 @@ describe('96 · Electron .part 桥', () => {
 });
 
 describe('96 · 浏览器 OPFS', () => {
-  function installOpfs() {
+  function installOpfs(sweepEntries: unknown[] = []) {
     const streamWrites: Array<{ type: string; position: number; data: number[] }> = [];
     const file = new File([new Uint8Array([1, 2, 3, 4, 5])], 'staged.tmp');
     const stream = {
@@ -154,16 +154,37 @@ describe('96 · 浏览器 OPFS', () => {
       getFile: vi.fn(async () => file),
       createWritable: vi.fn(async () => stream),
     };
+    let createdName: string | null = null;
+    // 目录枚举若与新建竞争，这条模拟「刚建的文件也在目录里」；清扫必须因年龄跳过它
+    const newFileEntry = {
+      kind: 'file' as const,
+      name: '',
+      getFile: vi.fn(async () => ({ name: createdName ?? '', size: 0, lastModified: Date.now() })),
+    };
     const dir = {
-      getFileHandle: vi.fn(async () => fileHandle),
-      removeEntry: vi.fn(async () => undefined),
+      // 用泛型声明参数，让 mock.calls[0][0] 保持 string 类型
+      getFileHandle: vi.fn<(name: string, options?: { create?: boolean }) => Promise<typeof fileHandle>>(
+        async (name) => {
+          createdName = name;
+          return fileHandle;
+        },
+      ),
+      removeEntry: vi.fn<(name: string) => Promise<void>>(async () => undefined),
+      // 打开时的后台过期清扫走这里；默认空目录
+      values: async function* () {
+        for (const entry of sweepEntries) yield entry;
+        if (createdName) {
+          newFileEntry.name = createdName;
+          yield newFileEntry;
+        }
+      },
     };
     const root = { getDirectoryHandle: vi.fn(async () => dir) };
     Object.defineProperty(navigator, 'storage', {
       configurable: true,
       value: { getDirectory: vi.fn(async () => root) },
     });
-    return { streamWrites, file, stream, fileHandle, dir, root };
+    return { streamWrites, file, stream, fileHandle, dir, root, newFileEntry };
   }
 
   function stubDownload() {
@@ -178,7 +199,7 @@ describe('96 · 浏览器 OPFS', () => {
     return { createObjectURL, revokeObjectURL, clicked };
   }
 
-  it('随机位置写进 OPFS，下载后延迟 revoke 并删临时文件', async () => {
+  it('随机位置写进 OPFS，下载后只延迟 revoke；源文件不在下载后定时删', async () => {
     vi.useFakeTimers();
     const { streamWrites, file, dir, root } = installOpfs();
     const { createObjectURL, revokeObjectURL, clicked } = stubDownload();
@@ -198,12 +219,12 @@ describe('96 · 浏览器 OPFS', () => {
     expect(createObjectURL).toHaveBeenCalledWith(file);
     expect(clicked).toEqual([{ download: '回放.webm', href: 'blob:video' }]);
 
-    // 下载可能还在读 → revoke / 删文件延迟到定时器
+    // 只延迟 revoke；源文件必须留着 —— 下载没读完时删会让 blob URL / File 直接失效
     expect(revokeObjectURL).not.toHaveBeenCalled();
     expect(dir.removeEntry).not.toHaveBeenCalled();
     vi.advanceTimersByTime(30_000);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:video');
-    expect(dir.removeEntry).toHaveBeenCalledWith(expect.stringMatching(/^export-.*\.tmp$/));
+    expect(dir.removeEntry).not.toHaveBeenCalled();
   });
 
   it('abort：关写入流 + 删 OPFS 临时文件', async () => {
@@ -212,6 +233,114 @@ describe('96 · 浏览器 OPFS', () => {
     const writer = opened.status === 'writer' ? opened.writer : null;
     await writer!.abort();
     expect(stream.abort).toHaveBeenCalled();
+    expect(dir.removeEntry).toHaveBeenCalledWith(expect.stringMatching(/^export-.*\.tmp$/));
+  });
+
+  it('abort 先等在途 stream.write settle，再 abort / removeEntry；未发出的排队写跳过', async () => {
+    const { stream, dir } = installOpfs();
+    let releaseWrite!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    stream.write.mockImplementation(async () => {
+      markStarted();
+      await gate;
+    });
+
+    const opened = await openVideoFileWriter(start);
+    const writer = opened.status === 'writer' ? opened.writer : null;
+    writer!.write(new Uint8Array([1, 2, 3]), 0);
+    writer!.write(new Uint8Array([4, 5, 6]), 3); // 在排队，abort 后不该再发出
+    await started;
+
+    const aborting = writer!.abort();
+    await Promise.resolve();
+    // 在途写没落完之前不能 abort 流 / 删文件（否则会抢文件锁）
+    expect(stream.abort).not.toHaveBeenCalled();
+    expect(dir.removeEntry).not.toHaveBeenCalled();
+
+    releaseWrite();
+    await aborting;
+    expect(stream.write).toHaveBeenCalledTimes(1);
+    expect(stream.abort).toHaveBeenCalledTimes(1);
+    expect(dir.removeEntry).toHaveBeenCalledWith(expect.stringMatching(/^export-.*\.tmp$/));
+  });
+
+  it('在途写失败时 abort 仍会关流 + 删文件（不被写错误中断）', async () => {
+    const { stream, dir } = installOpfs();
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    stream.write.mockImplementation(async () => {
+      markStarted();
+      throw new Error('disk I/O error');
+    });
+
+    const opened = await openVideoFileWriter(start);
+    const writer = opened.status === 'writer' ? opened.writer : null;
+    writer!.write(new Uint8Array([1]), 0);
+    await started;
+
+    await expect(writer!.abort()).resolves.toBeUndefined();
+    expect(stream.abort).toHaveBeenCalledTimes(1);
+    expect(dir.removeEntry).toHaveBeenCalledWith(expect.stringMatching(/^export-.*\.tmp$/));
+  });
+
+  it('打开时清扫超过 24h 的残留；不删本次新建、新鲜文件与 .crswap', async () => {
+    const now = Date.now();
+    const entry = (name: string, ageMs: number) => ({
+      kind: 'file',
+      name,
+      getFile: async () => ({ name, size: 0, lastModified: now - ageMs }),
+    });
+    const { dir, newFileEntry } = installOpfs([
+      entry('export-111-old.tmp', 25 * 60 * 60 * 1000),
+      entry('export-222-fresh.tmp', 60 * 60 * 1000),
+      entry('export-333-old.tmp.crswap', 25 * 60 * 60 * 1000),
+    ]);
+
+    const opened = await openVideoFileWriter(start);
+    expect(opened.status).toBe('writer');
+    // 本次新建条目排在清扫迭代的最后，等它被读到即代表整轮清扫跑完
+    await vi.waitFor(() => expect(newFileEntry.getFile).toHaveBeenCalled());
+
+    expect(dir.removeEntry).toHaveBeenCalledTimes(1);
+    expect(dir.removeEntry).toHaveBeenCalledWith('export-111-old.tmp');
+    expect(dir.removeEntry).not.toHaveBeenCalledWith('export-222-fresh.tmp');
+    expect(dir.removeEntry).not.toHaveBeenCalledWith(newFileEntry.name);
+  });
+
+  it('清扫遇到活跃文件锁（NoModificationAllowedError）→ 跳过并继续清后面的过期文件', async () => {
+    const old = (name: string) => ({
+      kind: 'file',
+      name,
+      getFile: async () => ({ name, size: 0, lastModified: 0 }),
+    });
+    const { dir } = installOpfs([old('export-444-active.tmp'), old('export-555-stale.tmp')]);
+    dir.removeEntry.mockImplementation(async (name: string) => {
+      if (name === 'export-444-active.tmp') {
+        throw new DOMException('The file is locked', 'NoModificationAllowedError');
+      }
+    });
+
+    const opened = await openVideoFileWriter(start);
+    expect(opened.status).toBe('writer');
+    await vi.waitFor(() => expect(dir.removeEntry).toHaveBeenCalledTimes(2));
+    expect(dir.removeEntry).toHaveBeenCalledWith('export-444-active.tmp');
+    expect(dir.removeEntry).toHaveBeenCalledWith('export-555-stale.tmp');
+  });
+
+  it('目录不支持 values()（老浏览器 / 桩）→ 照常打开，不抛错', async () => {
+    const { dir } = installOpfs();
+    delete (dir as { values?: unknown }).values;
+    const opened = await openVideoFileWriter(start);
+    expect(opened.status).toBe('writer');
+  });
+
+  it('createWritable 不可用（Safari < 26 等）→ 回落内存并清掉刚建的 0 B 文件', async () => {
+    const { fileHandle, dir } = installOpfs();
+    fileHandle.createWritable.mockRejectedValueOnce(new TypeError('createWritable is not a function'));
+
+    await expect(openVideoFileWriter(start)).resolves.toEqual({ status: 'unavailable' });
     expect(dir.removeEntry).toHaveBeenCalledWith(expect.stringMatching(/^export-.*\.tmp$/));
   });
 });

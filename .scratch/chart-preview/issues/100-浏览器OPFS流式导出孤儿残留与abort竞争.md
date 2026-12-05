@@ -1,7 +1,7 @@
 # 100 · 浏览器 OPFS 流式导出：刷新残留孤儿文件与 `abort()` 锁竞争
 
 Type: bug
-Status: open
+Status: resolved 实现（2026-12-05；Chromium 实测后改为「下载只 revoke + 24 h 过期清扫」，abort 等在途，文案中性化）
 Blocked by: none
 Related: [96](./96-视频导出长谱末段内存溢出白屏.md)、[07](./07-视频导出.md)
 
@@ -58,3 +58,11 @@ Related: [96](./96-视频导出长谱末段内存溢出白屏.md)、[07](./07-�
 ## Comments
 
 - 2026-12-05 开票：由 `a374c39` 评审立项，本轮仅建票跟踪、暂不改代码。
+- 2026-12-05 调查 + 实现（Playwright / Chromium 153 实测，非只读规范）：
+  1. **① 的因果推断不成立**：`createWritable()` 期间数据在 `export-*.tmp.crswap`，真实 `.tmp` 一直是 0 B；刷新后 Chromium 自动清掉 `.crswap`，只剩 0 B `.tmp`。⇒ 导出途中刷新不会累积几百 MB～1 GB。全尺寸孤儿只来自「`close()` 提交后、30 s 定时器前关页」。清扫仍值得做，但理由改为回收这类完成后的残留。
+  2. **② 在 Chromium 未复现**：16 MiB `write` 在途时立刻 `abort()` + `removeEntry` 5/5 成功（`stream.abort()` 自身会等在途写）。仍按票面补了 `WriteQueue.stop()` / `settlePending()`：abort 先停排片并等在途任务，跨浏览器不再赌实现。
+  3. **③a 确认是真问题**：点击 `<a download>` 后 `removeEntry`，`File.slice()` / `getFile()` 立刻 `NotFoundError`、blob URL `fetch` 失败、Playwright 下载被取消；仅 `revokeObjectURL()` 不删文件时 64 MiB 下载完整完成。⇒ 删除源文件才会打断下载，30 s 固定延迟挡不住慢盘 / 长开的「另存为」对话框。
+  4. **多标签页误删风险不需要 `navigator.locks`**：A 页开写入流时 B 页 `removeEntry` 抛 `NoModificationAllowedError`；再加 24 h 年龄阈值，活跃导出 / 刚完成的下载都不会被碰。
+  实现：`save()` 只延迟 revoke（`OPFS_URL_REVOKE_DELAY_MS`），不再 `setTimeout(removeEntry)`；`openOpfsVideoFileWriter()` 成功后 fire-and-forget `sweepStaleOpfsExports()`，只删 `lastModified` 超过 `OPFS_STALE_EXPORT_MS`（24 h）的 `export-*.tmp`，不碰 `.crswap`；打开失败时清掉刚建的 0 B 文件（Safari < 26 没有 `createWritable`）；`failedSave` 文案改为中性共用。
+  锁测：`VideoFileWriter.test.ts` 改「下载后只 revoke、不删源文件」，新增「abort 等在途写 + 跳过排队写」「24 h 清扫只删旧文件」「createWritable 失败清 0 B 文件」；`VideoExportWiring.test.ts` 的 OPFS 静态锁同步。`tsc -b`、eslint、相关 109 项测试全绿；全量 499 个测试文件仅 `RendererPerf` 的 60fps 预算断言失败（17.4 ms > 16 ms），该文件单独复跑 25 项全绿，属全量并行下的环境抖动，与本改动无关。
+  未做：`showSaveFilePicker` 直写（Chromium 桌面另开 [101](./101-浏览器导出改用showSaveFilePicker直写评估.md)）；`pagehide` 清理（卸载时删文件同样会打断下载）。
