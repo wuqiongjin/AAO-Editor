@@ -5,6 +5,7 @@
 // 115 项的乐队筛选另有 `SearchPicker`，不在本组件的覆盖范围。
 //
 // 视觉（prototype A 定案）：触发钮 32px / `bg-inset` / 1px `--border` / 自绘 ChevronDown；
+// 触发钮宽度按**最宽选项**自适应（76–172px，见下方 `.ui-select__sizer`）——换值时不变宽变窄；
 // 面板复用 `.pp-menu__panel` 壳，宽度贴合内容（触发钮像素宽 + max-content + 260 上限），
 // 行 30px，选中 = accent 文字 + 600 字重 + 右侧对勾。
 //
@@ -167,6 +168,15 @@ export default function Select<T extends string | number>({
     <span
       className={`ui-select${open ? ' is-open' : ''}${compact ? ' ui-select--compact' : ''}`}
     >
+      {/* 宽度探针：所有选项文案各占一行、裁成 0 高，与触发钮叠在同一网格格子里，
+          于是触发钮按"最宽选项"定宽（原生 select 的口径）——换值不会变宽变窄，
+          小列表也不会像固定 132px 那样留一片空盒。 */}
+      <span className="ui-select__sizer" aria-hidden="true">
+        {options.map((option) => (
+          <span key={String(option.value)} className="ui-select__sizer-label">{option.label}</span>
+        ))}
+      </span>
+
       <button
         ref={btnRef}
         type="button"

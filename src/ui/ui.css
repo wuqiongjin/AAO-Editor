@@ -1467,21 +1467,46 @@
    选项行 30px，选中 = accent 文字 + 600 字重 + 右侧对勾。
    ============================================================ */
 
+/* 宽度按"最宽选项"走（见下方 `.ui-select__sizer`）：短列表不再顶到统一 132px，
+   长选项仍收到 172px + ellipsis。下限 76px 只防「HD」这类一两个字符被压成碎片。 */
 .ui-select {
-  display: inline-flex;
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
   flex: 0 0 auto;
-  min-width: 0;
+  min-width: 76px;
+  max-width: 172px;
+}
+
+/* 宽度探针：选项文案各占一行、裁成 0 高，与触发钮叠在同一格 →
+   网格轨道的最宽内容就是"最宽选项 + 触发钮的左右留白"。
+   留白口径 = 1px 边框 ×2 + 左 10 + 右 9 + 间隙 8 + 箭头 13。 */
+.ui-select__sizer {
+  grid-area: 1 / 1;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  padding: 0 31px 0 11px;
+  font-size: var(--text-xs);
+}
+
+.ui-select__sizer-label {
+  display: block;
+  white-space: nowrap;
 }
 
 /* 单类选择器会被 `.app-shell button { font: inherit }`（0,1,1）压掉字号
    —— 正是票 288 记录的旧病灶。这里用两级类（0,2,0）把 12px 钉住。 */
 .ui-select .ui-select__trigger {
+  grid-area: 1 / 1;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-width: 132px;
-  max-width: 172px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   height: 32px;
   padding: 0 9px 0 10px;
   border: 1px solid var(--border);

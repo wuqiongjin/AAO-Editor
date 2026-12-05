@@ -54,6 +54,23 @@ describe('票 288 · 自绘下拉', () => {
       expect(btn).toHaveAttribute('aria-controls', listbox().id);
     });
 
+    it('宽度探针：渲染全部选项文案（含禁用项）、对读屏隐藏，触发钮只显示当前值', () => {
+      const { container } = renderSelect({
+        options: [
+          { value: 'a', label: '短' },
+          { value: 'b', label: '很长很长的一个选项' },
+          { value: 'c', label: '禁用项', disabled: true },
+        ],
+        value: 'a',
+      });
+      const sizer = container.querySelector('.ui-select__sizer');
+      expect(sizer).toHaveAttribute('aria-hidden', 'true');
+      expect([...(sizer?.querySelectorAll('.ui-select__sizer-label') ?? [])].map((n) => n.textContent))
+        .toEqual(['短', '很长很长的一个选项', '禁用项']);
+      // 探针只贡献宽度，不能把文案漏进触发钮的读屏名 / 文本
+      expect(trigger()).toHaveTextContent(/^短$/);
+    });
+
     it('未知值的回落显示：显示原始值，不空白', () => {
       renderSelect({ value: 'gone' });
       expect(trigger()).toHaveTextContent('gone');
