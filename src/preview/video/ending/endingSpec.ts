@@ -1,8 +1,9 @@
 // 谱面结束后的**结尾段**（chart-preview 52）：中央章 → 黑幕转场 → 结算。
 //
 // 版式已定稿（票 52「最终版式 · 原型 v9」，2026-10-26 用户：「最终定稿」）——
-// `ENDING_SPEC` 就是用户交回的那份参数 JSON，**键名照抄**；运行时没有参数面板，
-// 只有 `settings.export.ending.{enabled, stamp, sfx}` 三个开关。
+// `ENDING_SPEC` 起步是用户交回的那份参数 JSON，**键名照抄**；后续票 73 / 92 / 102 对这些
+// 键做了局部覆盖（新增键或换值），口径以各票 Comments / 本表字段注释为准，不回退票面 JSON。
+// 运行时没有参数面板，只有 `settings.export.ending.{enabled, stamp, sfx}` 三个开关。
 //
 // 两条硬口径：
 //   - **几何按帧的百分比定义**：`%H` = 帧高、`%W` = 帧宽（1920×1080 下 1%H = 10.8px）。
@@ -71,6 +72,13 @@ export const ENDING_SPEC = {
   lvRight: 2.35,
   lvNumFont: 2.35,
   lvLabelFont: 2.35,
+  /**
+   * 曲名字心的**垂直微调**（%H，正数 = 下移）；0 = 墨迹心落在 `cy = barY + barH/2`。
+   * `textBaseline='middle'` 落在字身框中线，绘制端先按 `actualBoundingBoxAscent/Descent`
+   * 把墨迹心对到 `cy`，再叠这个偏移。票 102 用户在原型微调定档 `0.04`（≈0.43px @1080p）。
+   * 星徽 / 徽章框仍按 `cy` 几何居中，Lv 数字与字标各自按墨迹心居中，不开放旋钮。
+   */
+  titleDY: 0.04,
   // 白卡（票 73：首行让给 Score 行，五行判定整体下移）
   /**
    * 白卡右沿距帧右缘（%H）。2026-11-29 用户对齐要求：**卡右沿 = 右上 SCORE RANK 徽章的中心线**

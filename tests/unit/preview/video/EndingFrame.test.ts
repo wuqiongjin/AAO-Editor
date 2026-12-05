@@ -143,6 +143,8 @@ describe('chart-preview 52 · 定稿参数表（用户 2026-10-26 · 原型 v9�
       lvRight: 2.35,
       lvNumFont: 2.35,
       lvLabelFont: 2.35,
+      // 票 102：曲名字心 Y 微调（%H）；0 = 墨迹心落在 bar 的 cy
+      titleDY: 0.04,
       // 2026-11-29：卡右沿对齐 SCORE RANK 徽章中心线（150 + 156/2 = 228px @1920）
       cardRight: 21.11,
       cardW: 66.7,
@@ -459,6 +461,69 @@ describe('chart-preview 52 · 一帧绘制', () => {
     const zero = gapOf('EXPERT', 0, 0);
     expect(zero.star).toBeCloseTo(0, 6);
     expect(zero.title).toBeCloseTo(0, 6);
+  });
+
+  /**
+   * 票 102 用户验收：顶栏四件「垂直字心齐平」。曲名 / Lv 原先写死 `cy+1 / cy+2`，
+   * 那是 `textBaseline='middle'` 的字身框偏移，不是墨迹心；这里钉住四者墨迹 / 图形心
+   * 都落到 `cy`（曲名另带定版的 `titleDY 0.04`）。逐串给不同的 ascent/descent，
+   * 免得把 `inkCenterDY(...)` 换成常量后测试仍绿。
+   */
+  it('顶栏四件垂直字心齐平：墨迹心对到 cy，titleDY 单独微调', () => {
+    const px = (v: number) => (v / 100) * 1080;
+    const u = endingUnits(1920, 1080);
+    const cy = u.hp('barY') + u.hp('barH') / 2;
+    const metrics = (t: string) => ({
+      width: t.length * 12,
+      actualBoundingBoxAscent: 14 + t.length,
+      actualBoundingBoxDescent: 3 + (t.length % 3),
+      actualBoundingBoxLeft: 0,
+    });
+    const inkCenterDY = (t: string) =>
+      (metrics(t).actualBoundingBoxAscent - metrics(t).actualBoundingBoxDescent) / 2;
+    const badge = {} as CanvasImageSource;
+    const draw = (over: Partial<EndingSpec> = {}) => {
+      const { proxy, calls } = makeRecordingCtx({
+        measureText: (t: unknown) => metrics(String(t)),
+      });
+      drawEndingFrameAt(
+        proxy, 1920, 1080,
+        frameInput({ assets: { ...NO_ASSETS, badgeAp: badge } }),
+        ENDING_SECONDS - 0.1,
+        over,
+      );
+      const yOf = (s: string) => {
+        const hit = calls.find(([k, a]) => k === 'fillText' && String((a as unknown[])[0]) === s);
+        expect(hit, `顶栏缺「${s}」`).toBeTruthy();
+        return Number((hit![1] as unknown[])[2]);
+      };
+      const rectOf = (h: number) => {
+        const hit = calls.find(([k, a]) =>
+          k === 'roundRect' && Math.abs(Number((a as unknown[])[3]) - h) < 1e-6);
+        expect(hit, `缺高 ${h} 的徽章框`).toBeTruthy();
+        return hit![1] as unknown[];
+      };
+      const imageOf = (img: CanvasImageSource) => {
+        const hit = calls.find(([k, a]) => k === 'drawImage' && a[0] === img);
+        expect(hit, '缺星徽贴图').toBeTruthy();
+        return hit![1] as unknown[];
+      };
+      return { yOf, rectOf, imageOf, inkCenterOf: (s: string) => yOf(s) - inkCenterDY(s) };
+    };
+
+    const base = draw();
+    expect(base.inkCenterOf('EXPERT')).toBeCloseTo(cy, 6);
+    expect(base.inkCenterOf('ヒカリへ')).toBeCloseTo(cy + px(ENDING_SPEC.titleDY), 6);
+    expect(base.inkCenterOf('25')).toBeCloseTo(cy, 6);
+    expect(base.inkCenterOf('Lv.')).toBeCloseTo(cy, 6);
+    const pill = base.rectOf(u.hp('diffH'));
+    expect(Number(pill[1]) + Number(pill[3]) / 2).toBeCloseTo(cy, 6);
+    const star = base.imageOf(badge);
+    expect(Number(star[6]) + Number(star[8]) / 2).toBeCloseTo(cy, 6);
+
+    const shifted = draw({ titleDY: 0.1 });
+    expect(shifted.inkCenterOf('ヒカリへ')).toBeCloseTo(cy + px(0.1), 6);
+    expect(shifted.inkCenterOf('EXPERT')).toBeCloseTo(cy, 6);
   });
 
   it('票 73 · Score 行在卡片入场那一段就淡入（不是五行判完才出现）', () => {

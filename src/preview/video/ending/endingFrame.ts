@@ -291,6 +291,15 @@ function ellipsize(ctx: CanvasRenderingContext2D, text: string, maxW: number): s
   return `${out}…`;
 }
 
+/**
+ * `textBaseline='middle'` 落在字身框中线，各字体大写字心并不在那儿。
+ * 量一次墨迹框，返回把**墨迹中心**对到目标 y 所要在 `middle` 基线上叠的偏移。
+ * 缺度量（假 ctx / 老浏览器）按 0 兜底。
+ */
+function inkCenterDY(m: TextMetrics): number {
+  return (Number(m.actualBoundingBoxAscent) - Number(m.actualBoundingBoxDescent)) / 2 || 0;
+}
+
 /** 计数一律四位（`0667` / `0000`）：**只有前导 0** 转灰、末位恒深色是游戏口径 */
 function formatCount(value: number): string {
   return String(Math.max(0, Math.trunc(value))).padStart(4, '0');
@@ -1687,13 +1696,8 @@ function drawBar(ctx: CanvasRenderingContext2D, u: EndingUnits, input: EndingFra
   ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  // 白字按**墨迹框**垂直居中：`middle` 基线落到「字身框」中间，各字体的大写字心并不在那儿
-  // （Windows 的 Segoe 系会偏高 1~2px，用户 2026-11-29 报的就是这个），所以量一次
-  // `actualBoundingBoxAscent / Descent` 把墨迹中心对到 `cy`。缺度量时按 0 兜底。
-  const nameM = ctx.measureText(input.difficultyName);
-  const inkDy =
-    (Number(nameM.actualBoundingBoxAscent) - Number(nameM.actualBoundingBoxDescent)) / 2 || 0;
-  ctx.fillText(input.difficultyName, dx + dw / 2, cy + inkDy);
+  // 白字按**墨迹框**垂直居中（`inkCenterDY`，票 92 口径），不另开旋钮。
+  ctx.fillText(input.difficultyName, dx + dw / 2, cy + inkCenterDY(ctx.measureText(input.difficultyName)));
   ctx.textAlign = 'left';
 
   // 曲名（给 Lv 块留位）
@@ -1708,18 +1712,21 @@ function drawBar(ctx: CanvasRenderingContext2D, u: EndingUnits, input: EndingFra
   const title = ellipsize(ctx, input.title, titleMax);
   ctx.fillStyle = '#4c4c4c';
   ctx.textBaseline = 'middle';
-  const bearing = Number(ctx.measureText(title).actualBoundingBoxLeft) || 0;
-  ctx.fillText(title, titleInkX + bearing, cy + 1);
+  const titleM = ctx.measureText(title);
+  const bearing = Number(titleM.actualBoundingBoxLeft) || 0;
+  ctx.fillText(title, titleInkX + bearing, cy + inkCenterDY(titleM) + u.hp('titleDY'));
 
-  // Lv.（数字与字标同色同重）
+  // Lv.（数字与字标同色同重；各自按墨迹心居中，不另开旋钮）
   const lvText = input.level == null ? '–' : String(input.level);
   ctx.textAlign = 'right';
   ctx.font = `600 ${u.hp('lvNumFont')}px ${HEADER_SANS}`;
   ctx.fillStyle = '#4c4c4c';
-  ctx.fillText(lvText, lvRight, cy + 2);
-  const numW = ctx.measureText(lvText).width;
+  const numM = ctx.measureText(lvText);
+  ctx.fillText(lvText, lvRight, cy + inkCenterDY(numM));
+  const numW = numM.width;
   ctx.font = `600 ${u.hp('lvLabelFont')}px ${HEADER_SANS}`;
-  ctx.fillText('Lv.', lvRight - numW - u.hp('lvLabelFont') * 0.5, cy + 2);
+  const labelM = ctx.measureText('Lv.');
+  ctx.fillText('Lv.', lvRight - numW - u.hp('lvLabelFont') * 0.5, cy + inkCenterDY(labelM));
   ctx.textAlign = 'left';
 }
 

@@ -197,6 +197,7 @@
 - [99 Electron 流式导出 `.part` 会话退出竞态与导航兼容性](./issues/99-Electron流式导出part会话退出竞态与导航兼容性.md) — **resolved 实现（2026-12-05，单测 + 静态锁测全绿；Windows 关窗 / macOS `Cmd+Q` 真机验收待用户）**：已复现关窗/`Cmd+Q` 退出时异步 `unlink` 被截断、目标目录残留 `.part`；`did-start-navigation` 位置参数已废弃且被拦截的导航也会触发；`openVideoStream` 弹框期间销毁漏挂监听。**改成什么** = 退出用 `process.on('exit')` 同步 `unlinkSync` 兜底（不阻塞 `quitAndInstall`）、导航清理改 `did-navigate`、`openVideoStream` 弹框前挂会话并在弹框/open 后二次核验；`statfs` / `MAX_PATH` / `discard` 幂等本轮不做。实现与验证见票内 Comments。
 - [100 浏览器 OPFS 流式导出孤儿残留与 `abort()` 竞争](./issues/100-浏览器OPFS流式导出孤儿残留与abort竞争.md) — **resolved 实现（2026-12-05）**：Chromium 实测纠正①（未 close 的 `.tmp` 恒 0 B，数据在 `.crswap`，刷新自动清）；③a 确认（下载中删源文件 ⇒ File/blob URL 失效、下载取消）。**改成什么** = 下载后只延迟 revoke，不再定时删 OPFS 源文件；打开导出时异步清扫超过 24 h 的 `export-*.tmp`；abort 先停排片并等在途写；配额失败文案中性化。showSaveFilePicker 直写另开 101。
 - [101 浏览器导出改用 showSaveFilePicker 直写评估](./issues/101-浏览器导出改用showSaveFilePicker直写评估.md) — **open（grilling，2026-12-05 票 100 调查后开票，用户选择留后续）**：Chromium 桌面可在导出开始直接选目标文件流式写，绕开 OPFS 与下载时序；待拍板浏览器是否接受「开始前弹保存框」及 Firefox/Safari 回退口径。
+- [102 结算顶栏垂直字心对齐](./issues/102-结算顶栏垂直字心对齐.md) — **resolved（2026-12-05 用户原型定版）**：**改成什么** = 曲名 / Lv 从 `cy+1 / cy+2` 字身框偏移改为按墨迹心对到 `cy`，新增 `titleDY` 旋钮并定档 `0.04%H`（≈0.43px @1080p）；星徽 / 徽章框不动。局部覆盖票 52 JSON（新增键），票 92 覆盖仍有效。
 
 ## Fog
 
