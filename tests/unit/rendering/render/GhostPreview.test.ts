@@ -6,7 +6,7 @@ import { makeCoords } from '@/src/rendering/coords';
 import { renderToolPreview, renderDragGhost, renderSlideBuffer, renderCurveBuffer, renderNotes } from '@/src/rendering/render';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
 import type { RenderCtx } from '@/src/rendering/types';
-import type { ChartNote, SelectionItem } from '@/src/chart/types';
+import type { ChartNote, SelectionItem, SlideNote } from '@/src/chart/types';
 import type { CurveConfig, CurveDraft } from '@/src/chart/editing/CurveTool';
 import { curveBoxGhostNotes, spanParamFromCurveConfig } from '@/src/chart/editing/CurveTool';
 import { effectiveSpanParams, regenerateSpan } from '@/src/chart/editing/SpanCurve';
@@ -372,11 +372,10 @@ describe('曲线工具态悬停既有滑条段（issue 275 / 283）', () => {
       curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
     });
     renderToolPreview(stubCtx, s.c, s.rc);
-    // 落点端点幽灵 + live 曲线的两端结点
-    expect(s.cap.renders).toHaveLength(3);
-    expectNode(s.cap.renders[0], s, 4, 52);
-    expectNode(s.cap.renders[1], s, 2, 48);
-    expectNode(s.cap.renders[2], s, 4, 52);
+    // issue 286 #1：仅由 renderSlideGhost 绘制 live 曲线的两端结点（不重复叠画光标端点）
+    expect(s.cap.renders).toHaveLength(2);
+    expectNode(s.cap.renders[0], s, 2, 48);
+    expectNode(s.cap.renders[1], s, 4, 52);
   });
 
   it('悬停 slideNode / 空白 → 仍画光标端点幽灵（不属于段悬停豁免）', () => {
@@ -433,8 +432,8 @@ describe('issue 282 · 草稿第二击按住时锁定终点预览', () => {
       const cfg = r as { canvasX: number; canvasY: number };
       return cfg.canvasX === atBatch.x && cfg.canvasY === atBatch.y;
     })).toBe(false);
-    // 仍是草稿 live 预览：落点端点 + 曲线两端结点
-    expect(s.cap.renders).toHaveLength(3);
+    // 仍是草稿 live 预览：由 renderSlideGhost 单次绘制曲线两端结点
+    expect(s.cap.renders).toHaveLength(2);
   });
 
   it('按住第二击但按下点非法（无锁定落点）→ 不画终点/连线，也不画 hover 幽灵', () => {
@@ -751,7 +750,7 @@ describe('issue 278 · 右键按住 / 拖拽手势进行中抑制工具幽灵', 
     expectNoGhost({
       tool: 'paste', hover: { lane: 3, beat: 50 }, clipboard: [single(20, 2)], rightButtonHeld: true,
     });
-    // 首击锚点挂起时：锚点→光标 live 预览保留（slide = 带 + 端点；curve = 端点 + 曲线两端结点）
+    // 首击锚点挂起时：锚点→光标 live 预览保留（slide = 带 + 端点；curve = 曲线两端结点，不二次叠画光标端点）
     const slide = scene({
       tool: 'slide', hover: { lane: 4, beat: 52 }, rightButtonHeld: true,
       slideBuffer: { beat: 48, lane: 2, subBeat: 0 },
@@ -764,7 +763,7 @@ describe('issue 278 · 右键按住 / 拖拽手势进行中抑制工具幽灵', 
       curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
     });
     renderToolPreview(stubCtx, curve.c, curve.rc);
-    expect(curve.cap.renders).toHaveLength(3);
+    expect(curve.cap.renders).toHaveLength(2);
   });
 
   it('右键按住 → slide / curve 选区组合幽灵与曲线段悬停幽灵不画', () => {
@@ -800,7 +799,7 @@ describe('issue 278 · 右键按住 / 拖拽手势进行中抑制工具幽灵', 
       curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
     });
     renderToolPreview(stubCtx, curve.c, curve.rc);
-    expect(curve.cap.renders).toHaveLength(3);
+    expect(curve.cap.renders).toHaveLength(2);
     const segment: ChartNote = {
       type: 'Slide', connections: [{ beat: 48, lane: 0, subBeat: 0 }, { beat: 52, lane: 6, subBeat: 0 }],
     };
@@ -846,13 +845,13 @@ describe('issue 278 · 右键按住 / 拖拽手势进行中抑制工具幽灵', 
     renderToolPreview(stubCtx, slide.c, slide.rc);
     expect(slide.cap.renders).toHaveLength(2);
     expect(srcOf(slide.cap.renders[0])).toBe(ICONS.slideBand.src);
-    // curve = 落点端点 + live 曲线两端结点
+    // curve = live 曲线两端结点（不二次叠画光标端点）
     const curve = scene({
       tool: 'curve', hover: { lane: 4, beat: 52 }, dragGhost, dragging: true, curveConfig: CFG,
       curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
     });
     renderToolPreview(stubCtx, curve.c, curve.rc);
-    expect(curve.cap.renders).toHaveLength(3);
+    expect(curve.cap.renders).toHaveLength(2);
   });
 
   it('拖拽进行中 dragGhost === null（碰撞 / 归位）→ 无关幽灵仍抑制、锚点 live 预览仍保留', () => {
@@ -873,7 +872,7 @@ describe('issue 278 · 右键按住 / 拖拽手势进行中抑制工具幽灵', 
       curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
     });
     renderToolPreview(stubCtx, curve.c, curve.rc);
-    expect(curve.cap.renders).toHaveLength(3);
+    expect(curve.cap.renders).toHaveLength(2);
   });
 
   it('拖拽进行中：批量组合 / 重烘焙结果与曲线段悬停预览仍抑制', () => {
@@ -940,7 +939,7 @@ describe('跨工具执行键（Ctrl+E / Shift+W）草稿锚点与移动幽灵预
         curveDraft: { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null },
       });
       renderToolPreview(stubCtx, s.c, s.rc);
-      expect(s.cap.renders, `tool=${tool}`).toHaveLength(3);
+      expect(s.cap.renders, `tool=${tool}`).toHaveLength(2);
       expect(s.cap.renders.some((r) => srcOf(r) === band.src)).toBe(false);
     }
   });
@@ -961,7 +960,7 @@ describe('跨工具执行键（Ctrl+E / Shift+W）草稿锚点与移动幽灵预
     });
     curve.rc.frozenCursor = { lane: 4, preciseBeat: 52 };
     renderToolPreview(stubCtx, curve.c, curve.rc);
-    expect(curve.cap.renders).toHaveLength(3);
+    expect(curve.cap.renders).toHaveLength(2);
   });
 });
 
@@ -1183,5 +1182,83 @@ describe('issue 283 · 滑条幽灵连接带透明度联动 slideOpacity', () =>
     const rec = makeRecordingCtx();
     renderToolPreview(rec.proxy, s.c, s.rc);
     expect(propValues(rec.calls, 'globalAlpha')).toContain(TOOL);
+  });
+});
+
+describe('issue 286 #1/#2 · 曲线草稿去重绘与滑条幽灵尾端 flickTopDecorator', () => {
+  const CFG286: CurveConfig = { family: 'sine', type: 'in', precision: 16 };
+  const slideFlick = (connections: SlideNote['connections']): SlideNote => ({
+    type: 'Slide',
+    connections,
+  });
+
+  it('曲线草稿异拍预览时光标端点只画一次（alpha=0.6），同拍仍绘制孤立端点一次', () => {
+    const draft = { points: [{ beat: 48, lane: 2, subBeat: 0 }], params: {}, noteIndex: null };
+    const diffBeat = scene({
+      tool: 'curve', hover: { lane: 4, beat: 52 }, curveConfig: CFG286, curveDraft: draft,
+    });
+    const rec = makeRecordingCtx();
+    renderToolPreview(rec.proxy, diffBeat.c, diffBeat.rc);
+    // 校验总渲染数为 2（起终点各一次）、光标处仅 1 次，且画布级 globalAlpha = TOOL(0.6)
+    expect(diffBeat.cap.renders).toHaveLength(2);
+    const cursorPt = diffBeat.c.virtualToCanvas(
+      diffBeat.c.getNoteVirtualX(4),
+      diffBeat.c.getNoteVirtualY(52, 0),
+    );
+    const atCursor = diffBeat.cap.renders.filter((r) => {
+      const cfg = r as { canvasX?: number; canvasY?: number };
+      return cfg.canvasX === cursorPt.x && cfg.canvasY === cursorPt.y;
+    });
+    expect(atCursor).toHaveLength(1);
+    expect(propValues(rec.calls, 'globalAlpha')).toContain(0.6);
+
+    // 同拍时未进入 renderSlideGhost，仍绘出孤立光标端点 1 次
+    const sameBeat = scene({
+      tool: 'curve', hover: { lane: 4, beat: 48 }, curveConfig: CFG286, curveDraft: draft,
+    });
+    renderToolPreview(stubCtx, sameBeat.c, sameBeat.rc);
+    expect(sameBeat.cap.renders).toHaveLength(1);
+  });
+
+  it('renderDragGhost / paste / slide 组合的滑条幽灵：尾端 flick 画 flickTopDecorator，首端/中间不画', () => {
+    const tailFlick = slideFlick([
+      { beat: 20, lane: 1, subBeat: 0 },
+      { beat: 22, lane: 2, subBeat: 0 },
+      { beat: 24, lane: 4, subBeat: 0, flick: true },
+    ]);
+    const headMidFlick = slideFlick([
+      { beat: 20, lane: 1, subBeat: 0, flick: true },
+      { beat: 22, lane: 2, subBeat: 0, flick: true },
+      { beat: 24, lane: 4, subBeat: 0 },
+    ]);
+
+    // 1. 拖拽幽灵
+    const drag = scene({ tool: 'mouse', dragGhost: [tailFlick] });
+    renderDragGhost(stubCtx, drag.c, drag.rc);
+    expect(drag.cap.decorators).toEqual([ICONS.flickTopDecorator]);
+
+    const dragNoTail = scene({ tool: 'mouse', dragGhost: [headMidFlick] });
+    renderDragGhost(stubCtx, dragNoTail.c, dragNoTail.rc);
+    expect(dragNoTail.cap.decorators).toHaveLength(0);
+
+    // 2. 粘贴幽灵
+    const paste = scene({ tool: 'paste', hover: { lane: 2, beat: 40 }, clipboard: [tailFlick] });
+    renderToolPreview(stubCtx, paste.c, paste.rc);
+    expect(paste.cap.decorators).toEqual([ICONS.flickTopDecorator]);
+
+    // 3. 滑条选区组合幽灵（末尾单键带 flick → 组合后滑条尾端带 flick）
+    const notes: ChartNote[] = [
+      { type: 'Single', beat: 20, lane: 1, subBeat: 0 },
+      { type: 'Single', beat: 24, lane: 4, subBeat: 0, flick: true },
+    ];
+    const combine = scene({
+      tool: 'slide',
+      hover: { lane: 1, beat: 20 },
+      notes,
+      hoverItem: { kind: 'note', noteIndex: 0 },
+      selectedItems: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+    });
+    renderToolPreview(stubCtx, combine.c, combine.rc);
+    expect(combine.cap.decorators).toEqual([ICONS.flickTopDecorator]);
   });
 });

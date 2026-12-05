@@ -1734,3 +1734,119 @@ describe('issue 280 · 曲线画笔成条清理跨工具滑条锚点', () => {
     expect(r.ops).toContainEqual({ t: 'setSlideBuffer', point: null });
   });
 });
+
+describe('issue 286 #5/#6 · 播放自动滚动不吞单击 & 右键框删出画布外松手', () => {
+  it('播放自动滚动（abortClick: false）期间未移动松手 → 左键放置落点锚定按下拍位，缩放仍作废单击', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world } = worldOf(notes, { armedTool: 'single', surface: TALL_SURFACE });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    const vp0 = { ...world.viewport, scrollY: 4000 };
+    s.bindWorld({ ...world, viewport: vp0 });
+
+    const pressPx = world.geometry.virtualToCanvas(
+      world.geometry.noteVirtualX(2),
+      world.geometry.noteVirtualY(40, 0, vp0.scale, BEAT_DISPLAY),
+      vp0,
+    );
+    press(s, pressPx, (cx, cy) => world.geometry.canvasToVirtual(cx, cy, vp0));
+
+    // 播放滚动推进 scrollY 200px，传入 abortClick: false
+    const vpPlay = { ...vp0, scrollY: 3800 };
+    s.onViewportChange(vpPlay, world.geometry, world.surface, { abortClick: false });
+    const r = s.end(up(pressPx));
+    const setNotes = r.ops.find((op) => op.t === 'setNotes');
+    expect(setNotes).toBeDefined();
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    // 落点必须精准对应按下时刻瞄准的 beat 40 lane 2（而非新视口该像素对应的拍位）
+    expect(setNotes.notes).toContainEqual({ type: 'Single', lane: 2, beat: 40, subBeat: 0 });
+
+    // 对照组：默认缩放/手动滚动（abortClick !== false）仍安全作废单击（issue 197 不回归）
+    s.bindWorld({ ...world, viewport: vp0 });
+    press(s, pressPx, (cx, cy) => world.geometry.canvasToVirtual(cx, cy, vp0));
+    s.onViewportChange({ ...vp0, scale: 1.5 }, world.geometry, world.surface);
+    expect(s.end(up(pressPx)).ops).toHaveLength(0);
+  });
+
+  it('播放自动滚动（abortClick: false）保留 curveClick / penPending 并完成两击与右键点删', () => {
+    const notes = [bpmNote(0, 120), single(2, 40), single(5, 36)];
+    const { world } = worldOf(notes, { armedTool: 'curve', surface: TALL_SURFACE });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    const vp0 = { ...world.viewport, scrollY: 4000 };
+    const atVp0 = (lane: number, beat: number) => world.geometry.virtualToCanvas(
+      world.geometry.noteVirtualX(lane),
+      world.geometry.noteVirtualY(beat, 0, vp0.scale, BEAT_DISPLAY),
+      vp0,
+    );
+
+    // 1. curve 工具空白按下（penPending）+ 播放滚动 → penPending 不清、松手挂锚点
+    s.bindWorld({ ...world, viewport: vp0 });
+    const p1 = atVp0(1, 30);
+    press(s, p1, (cx, cy) => world.geometry.canvasToVirtual(cx, cy, vp0));
+    expect(s.getSnapshot().penPending).toBe(true);
+    const vpPlay = { ...vp0, scrollY: 3880 };
+    s.onViewportChange(vpPlay, world.geometry, world.surface, { abortClick: false });
+    expect(s.getSnapshot().penPending).toBe(true);
+    expect(s.getSnapshot().penPendingPos).toEqual({ lane: 1, preciseBeat: 30 });
+    const r1 = s.end(up(p1));
+    expect(r1.ops).toContainEqual({
+      t: 'setCurveBuffer',
+      draft: { points: [{ beat: 30, lane: 1, subBeat: 0 }], params: {}, noteIndex: null },
+    });
+
+    // 2. curveDraft 第二击按住（curveClickHeld）+ 播放滚动 → 锁定不清除、松手精确落成曲线滑条
+    const draft: CurveDraft = { points: [{ beat: 30, lane: 1, subBeat: 0 }], params: {}, noteIndex: null };
+    s.bindWorld({ ...world, viewport: vp0, curveDraft: draft });
+    const p2 = atVp0(4, 34);
+    press(s, p2, (cx, cy) => world.geometry.canvasToVirtual(cx, cy, vp0));
+    expect(s.getSnapshot().curveClickHeld).toBe(true);
+    expect(s.getSnapshot().lockedCurvePos).toEqual({ lane: 4, preciseBeat: 34 });
+    s.onViewportChange(vpPlay, world.geometry, world.surface, { abortClick: false });
+    expect(s.getSnapshot().curveClickHeld).toBe(true);
+    expect(s.getSnapshot().lockedCurvePos).toEqual({ lane: 4, preciseBeat: 34 });
+    const r2 = s.end(up(p2));
+    const setSlide = r2.ops.find((op) => op.t === 'setNotes');
+    expect(setSlide).toBeDefined();
+
+    // 3. 右键点删 + 播放滚动 → 不吞点删，且精准删掉按下时瞄准的 single(2, 40)
+    s.bindWorld({ ...world, armedTool: null, viewport: vp0 });
+    const pRight = atVp0(2, 40);
+    press(s, pRight, (cx, cy) => world.geometry.canvasToVirtual(cx, cy, vp0), { button: 2 });
+    s.onViewportChange({ ...vp0, scrollY: 3700 }, world.geometry, world.surface, { abortClick: false });
+    const rRight = s.end(up(pRight, { button: 2 }));
+    const afterRight = rRight.ops.find((op) => op.t === 'setNotes');
+    expect(afterRight).toBeDefined();
+    if (afterRight?.t !== 'setNotes') throw new Error('expected setNotes');
+    expect(afterRight.notes.some((n) => n.type === 'Single' && n.beat === 40 && n.lane === 2)).toBe(false);
+    expect(afterRight.notes.some((n) => n.type === 'Single' && n.beat === 36 && n.lane === 5)).toBe(true);
+  });
+
+  it('issue 286 B2：右键拖过 8px 起框后在画布边界外松手 → 仍按边缘钳制框执行删除；未起框在画布外松手 → 不点删', () => {
+    const notes = [bpmNote(0, 120), single(2, 50)];
+    const { world, at, virt } = worldOf(notes, { surface: TALL_SURFACE });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+
+    // 1. 从右下角 (lane 4, beat 48) 起手往左上拖过 8px 拉出选框包住 single(2, 50)，再拖到画布边界外 (-20, -20) 松手 → 按边缘钳制框正常删除
+    const a = at(4, 48);
+    const b = at(1, 52);
+    press(s, a, virt, { button: 2 });
+    s.move(b);
+    expect(s.getSnapshot().selectionBox).not.toBeNull();
+    s.move({ x: -20, y: -20 });
+    const boxedOut = s.end(up({ x: -20, y: -20 }, { button: 2 }));
+    const setNotes = boxedOut.ops.find((op) => op.t === 'setNotes');
+    expect(setNotes).toBeDefined();
+    if (setNotes?.t !== 'setNotes') throw new Error('expected setNotes');
+    expect(setNotes.notes.some((n) => n.type === 'Single')).toBe(false);
+
+    // 2. 未拉出选框（无 selectionBox）在画布外松手 → 安全跳过不删
+    const p = at(2, 50);
+    press(s, p, virt, { button: 2 });
+    expect(s.getSnapshot().selectionBox).toBeNull();
+    const unboxedOut = s.end(up({ x: -10, y: p.y }, { button: 2 }));
+    expect(unboxedOut.ops).toHaveLength(0);
+  });
+});

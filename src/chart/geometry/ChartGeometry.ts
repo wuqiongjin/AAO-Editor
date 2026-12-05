@@ -485,9 +485,50 @@ trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; tr
     return [];
   }
 
+  private forEachIndexInPosRange(
+    notes: readonly ChartNote[],
+    beatDisplay: number,
+    posMin: number,
+    posMax: number,
+    includeSpans: boolean,
+    fn: (index: number) => void,
+  ): void {
+    const idx = this.ensureNoteIndex(notes, beatDisplay);
+    if (includeSpans) {
+      for (const s of idx.spans) {
+        if (s.posMax < posMin || s.posMin > posMax) continue;
+        fn(s.index);
+      }
+    }
+    const pts = idx.points;
+    let lo = 0, hi = pts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].pos < posMin) lo = mid + 1; else hi = mid;
+    }
+    for (let i = lo; i < pts.length && pts[i].pos <= posMax; i++) {
+      fn(pts[i].index);
+    }
+  }
+
+  /**
+   * 布局坐标 `[posMin, posMax]` 窗口内的候选音符下标（issue 286 A1）：
+   * 复用 `ensureNoteIndex` 索引做点音符二分与跨度相交裁剪。
+   */
+  noteIndexesInPosRange(
+    notes: readonly ChartNote[],
+    beatDisplay: number,
+    posMin: number,
+    posMax: number,
+    includeSpans = true,
+  ): number[] {
+    const out: number[] = [];
+    this.forEachIndexInPosRange(notes, beatDisplay, posMin, posMax, includeSpans, (index) => out.push(index));
+    return out;
+  }
+
   /** 视口剔除：只返回可见区域内的音符（含 index 供选中/编辑用）。点音符走 pos 排序索引二分，滑条走区间扫描。 */
   visibleNotes(notes: readonly ChartNote[], viewport: GeometryViewport, beatDisplay: number, boundsOverride?: GeometryBounds): { note: ChartNote; index: number }[] {
-    const idx = this.ensureNoteIndex(notes, beatDisplay);
     const bounds = boundsOverride ?? this.viewportBounds(viewport);
     // 视口虚拟Y范围 → **布局坐标**窗口（issue 104 修法 4：正向直读，不经"秒 → 拍"反查）。
     // 倒流区里同一 pos 会被多个拍经过，用 beat 窗口剔除必然漏画折返带上那一层。
@@ -497,26 +538,9 @@ trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; tr
     // 命中侧 `findItemAt` 用同一套图层优先级择优（键型 > 滑条结点 > 滑条段，同级取后放置者），
     // 二者严格同序（旧实现是点音符在前 → Slide 恒盖住其它音符，且命中按正序取，与绘制相反）。
     const visible: { note: ChartNote; index: number }[] = [];
-
-    // 跨度音符（滑条/长条）：pos 区间与窗口相交即可见
-    for (const s of idx.spans) {
-      if (s.posMax < posMin || s.posMin > posMax) continue;
-      visible.push({ note: notes[s.index]!, index: s.index });
-    }
-
-    // 点音符：按 pos 二分找下界，顺序扫描到窗口上界
-    const pts = idx.points;
-    let lo = 0, hi = pts.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (pts[mid].pos < posMin) lo = mid + 1; else hi = mid;
-    }
-    for (let i = lo; i < pts.length && pts[i].pos <= posMax; i++) {
-      const { index } = pts[i];
-      const note = notes[index]!;
-      visible.push({ note, index });
-    }
-
+    this.forEachIndexInPosRange(notes, beatDisplay, posMin, posMax, true, (index) => {
+      visible.push({ note: notes[index]!, index });
+    });
     return visible;
   }
 }

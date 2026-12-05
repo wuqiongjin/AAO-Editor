@@ -17,7 +17,7 @@ import {
 import { useEditing, useUI, usePlayback, usePlaybackState, useConfig } from '../../../app/ProviderTree';
 import { useChartCodeEditor } from '../code-editor/ChartCodeEditorProvider';
 import {
-  createRenderTarget, resolveCanvasDpr, normalizeBackgroundOpacity, findItemAt, findBpmLineAt, resolveBpmGroupHit,
+  createRenderTarget, resolveCanvasDpr, normalizeBackgroundOpacity, findItemAt, findBpmLineAt, resolveHoverItem, resolveBpmGroupHit,
   displayOptionsFromSettings, warmupBandStripStyles,
   RefreshRateEstimator, DEFAULT_FRAME_INTERVAL_MS,
   type FrameView, type RenderTarget, type ViewportState,
@@ -37,6 +37,7 @@ import {
   canPlaceAtCursor, resolveExecNoteCodeHit,
 } from '../../editing/CanvasGesture';
 import { ctrlWheelZoomFactor, wheelDeltaPx, wheelScrollBoost } from './wheelScroll';
+import { shouldRenderCanvasOnLayoutChange, type LayoutRenderSnapshot } from './layoutRenderGuard';
 // 画布实时信息叠加（issue 22 / issue 179 / issue 188）：判定线处 BPM（左下）+ 已过 / 总数（右下）。
 // 独立子组件消费 currentSeconds，使 80ms 时间码节流更新只重渲本轻量 HUD，不触发整张画布重渲染。
 const CanvasPlayheadHud = memo(function CanvasPlayheadHud({
@@ -111,7 +112,7 @@ interface FinalVirtualCanvasProps {
  */
 export interface FinalVirtualCanvasHandle {
   /** 应用目标 scrollY（画布跟随）：值由 PlaybackScrollModel 计算，画布内部钳制到可滚范围。 */
-  setScrollY: (scrollY: number, source?: 'scrollbar' | 'playbar') => void;
+  setScrollY: (scrollY: number, source?: 'scrollbar' | 'playbar' | 'playback') => void;
   /** issue 101：播放 RAF 启动/停止时同步打标，避免首帧仍走无预算的静止重建。 */
   setPlaybackActive?: (active: boolean) => void;
   /** issue 213：由外部 rAF 循环或测试注入当前屏幕帧间隔（ms），驱动瓦片调度器按 60Hz/120Hz/144Hz 自适应 */
@@ -179,51 +180,6 @@ const MIN_SCALE = 0.1;
 /** 计算判定线向上偏移折算的虚拟 px */
 const offsetVirtualY = (offsetPx: number | undefined, scale: number) =>
     (offsetPx != null && offsetPx > 0 && scale > 0 ? offsetPx / scale : 0);
-
-interface LayoutRenderFlags {
-    hoverActive: boolean;
-    selectionBoxActive: boolean;
-    penActive: boolean;
-    slideBufferActive: boolean;
-    curveDraftActive: boolean;
-    hasSelection: boolean;
-}
-
-interface LayoutRenderSnapshot {
-    visualDeps: readonly unknown[];
-    armedTool: string | null;
-    curveConfig: unknown;
-    flags: LayoutRenderFlags;
-}
-
-/**
- * 局部 Chrome 状态（armedTool / curveConfig）变化时判断是否真正影响画布像素（issue 260）：
- * 当所有其它视觉输入均未变、且无悬停预览/进行中手势/草稿/删除态选区变色时，跳过同步 renderCanvas()。
- */
-function shouldRenderCanvasOnLayoutChange(
-    ref: { current: LayoutRenderSnapshot | null },
-    next: LayoutRenderSnapshot,
-): boolean {
-    const prev = ref.current;
-    if (!prev || prev.visualDeps.some((dep, i) => !Object.is(dep, next.visualDeps[i]))) {
-        ref.current = next;
-        return true;
-    }
-    const { flags } = next;
-    const toolChanged = prev.armedTool !== next.armedTool;
-    const curveChanged = prev.curveConfig !== next.curveConfig;
-    const deleteColorDiff = (prev.armedTool === 'delete' || next.armedTool === 'delete') && flags.hasSelection;
-    const hasInteractivePreview =
-        flags.hoverActive ||
-        flags.selectionBoxActive ||
-        flags.penActive ||
-        flags.slideBufferActive ||
-        flags.curveDraftActive;
-    const needsToolPaint = toolChanged && (hasInteractivePreview || deleteColorDiff);
-    const needsCurvePaint = curveChanged && (flags.curveDraftActive || (next.armedTool === 'curve' && flags.penActive));
-    ref.current = next;
-    return needsToolPaint || needsCurvePaint;
-}
 
 const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanvasProps>(({
     projectId,
@@ -425,17 +381,31 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
      */
     const hitDeps = () => ({ geometry, viewport: liveViewport(), beatDisplay, notes, noteSize: display.noteSize });
 
+    const isHoverSuppressed = (snap: {
+        selectionBox: unknown;
+        dragging: boolean;
+        penPending: boolean;
+        penActive: boolean;
+        curveClickHeld: boolean;
+    }) => Boolean(
+        snap.selectionBox ||
+        snap.dragging ||
+        snap.penPending ||
+        snap.penActive ||
+        snap.curveClickHeld
+    );
+
     // issue 56 c)：hover 命中项 —— 只在 hoverPos 变化时重算（findItemAt 不进每帧渲染路径，C6）。
     // noteSize 与点选/工具点击同口径，否则命中盒与视觉不符；hidden 结点由 findItemAt 侧跳过（A6）。
     const hoverItem = useMemo(() => {
         // issue 278 / 284 #3：框选 / 拖拽 / 曲线按住态无 live 单件 hover，避免按住微移时误亮其它音符/段。
-        if (
-            gestureSnap.selectionBox ||
-            gestureSnap.dragging ||
-            gestureSnap.penPending ||
-            gestureSnap.penActive ||
-            gestureSnap.curveClickHeld
-        ) return null;
+        if (isHoverSuppressed({
+            selectionBox: gestureSnap.selectionBox,
+            dragging: gestureSnap.dragging,
+            penPending: gestureSnap.penPending,
+            penActive: gestureSnap.penActive,
+            curveClickHeld: gestureSnap.curveClickHeld,
+        })) return null;
         if (!hoverPos) return null;
         const deps = hitDeps();
         const hit = findItemAt(hoverPos.cx, hoverPos.cy, deps);
@@ -450,6 +420,22 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         gestureSnap.rightButtonHeld, gestureSnap.selectionBox, gestureSnap.dragging,
         gestureSnap.penPending, gestureSnap.penActive, gestureSnap.curveClickHeld,
     ]);
+
+    /**
+     * issue 286 #3：基于当前实时视口（`liveViewport()`）现算悬停项。
+     * 播放帧（A1 局部窗口）与所有执行键统一调用它，防止 `viewport` state 停在开播前导致悬停冻结或错打旧音符。
+     */
+    const resolveCurrentHoverItem = (
+        vp: ViewportState = liveViewport(),
+        snap = session.getSnapshot(),
+    ) => resolveHoverItem({
+        hoverPos,
+        deps: { geometry, viewport: vp, beatDisplay, notes, noteSize: display.noteSize },
+        armedTool,
+        suppressed: isHoverSuppressed(snap),
+        rightButtonHeld: snap.rightButtonHeld,
+        useWindow: true,
+    });
 
     // 坐标变换（薄封装，保持既有调用签名不变；内部均为 O(log BPM) 缓存查询）
     const getScaledVirtualBounds = (scale: number) => geometry.scaledVirtualBounds(scale);
@@ -762,7 +748,9 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             target.configure({ surface: surf, dpr, frameInterval: frameIntervalRef.current });
         }
 
+        const playing = isPlayingRef.current || playbackActiveRef.current;
         const sessionSnap = session.getSnapshot();
+        const frameHoverItem = playing ? resolveCurrentHoverItem(vp, sessionSnap) : hoverItem;
         const view: FrameView = {
             geometry,
             viewport: vp,
@@ -780,7 +768,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                     return lp ? { lane: lp.lane, preciseBeat: lp.preciseBeat } : null;
                 })()
                 : null,
-            hoverItem,
+            hoverItem: frameHoverItem,
             clipboard,
             // issue 186：片段粘贴态的幽灵载荷（含将写入的 BPM 线）按落点现算，见 pastePayloadAt
             pastePayloadAt,
@@ -805,7 +793,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             spriteIcon: spriteIcon.current,
             noteIcons,
             zoomGesture: performance.now() < zoomGestureUntilRef.current, // 手势期间瓦片只 blit（issue 10）
-            playing: isPlayingRef.current || playbackActiveRef.current, // issue 101 / issue 232：播放滚动帧套瓦片重建预算（ref 覆盖 React 首帧竞态）
+            playing, // issue 101 / issue 232：播放滚动帧套瓦片重建预算（ref 覆盖 React 首帧竞态）
             manualScroll: manualScrollRef.current,
             skinVersion,
             // issue 39：画布显示参数（节奏图示大小/长压线不透明度/同时点击线）
@@ -917,7 +905,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
 
     // 暴露方法给父组件（候选 1 收窄 + ADR-0008 执行键入口；factory 每次渲染重建 → 闭包恒新）
     useImperativeHandle(ref, () => ({
-        setScrollY: (scrollY: number, source?: 'scrollbar' | 'playbar') => {
+        setScrollY: (scrollY: number, source?: 'scrollbar' | 'playbar' | 'playback') => {
             const scaledBounds = getScaledVirtualBounds(viewport.scale);
             const offsetVirtual = offsetVirtualY(judgeLineOffsetY, viewport.scale);
             const newScrollY = Math.max(scaledBounds.minY + offsetVirtual, Math.min(scaledBounds.maxY - surf.h / viewport.scale + offsetVirtual, scrollY));
@@ -925,7 +913,8 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             scrollYRef.current = newScrollY;
             if (playbackActiveRef.current) {
                 // issue 198：播放帧同步通知手势内核实时视口，避免框选起点/落点基于陈旧 React viewport 计算出负数
-                session.onViewportChange(liveViewport(), geometry, surf);
+                // issue 286 #6：播放自动滚动传入 abortClick: false，不作废原地单击、不覆写未移动点击起点
+                session.onViewportChange(liveViewport(), geometry, surf, source === 'playback' ? { abortClick: false } : undefined);
                 renderCanvasRef.current();
                 return;
             }
@@ -988,22 +977,22 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             }));
         },
         // 验收反馈 #9（Shift+W）：执行-曲线，语义分发在 execCurveOps（CurveTool，可单测）。
-        // hit 用 hoverItem 现取（与「执行-音符代码」同口径）——光标悬停在段上 = 重应用而非锚点。
+        // hit 经 resolveCurrentHoverItem() 现算（与「执行-音符代码」同口径），播放期间不读取旧视口缓存。
         execCurve: () => {
             if (readOnly) { onReadonlyReject?.(); return; }
             applyOps(execCurveOps({
                 notes, selectedItems, cursor: cursorChartPos(), chartEndBeat, beatDisplay,
                 slideBuffer: bufferPoint, lastBpm: lastBpmRef.current, clipboard,
                 curveDraft, curveConfig,
-                hit: hoverItem,
+                hit: resolveCurrentHoverItem(),
             }));
         },
         // issue 59 §2：Ctrl+B = 打开光标处音符的代码。与「音符代码」工具单击共用 clickOps，
         // 故粒度（findItemAt 数组序首个）、hidden 不可达、slideRegion 回退整条、BPM 例外全部一致。
         execNoteCode: () => {
-            // 与工具单击同口径：hoverItem（音符/滑条）优先，未命中再按整条 BPM 线判（issue 59）
+            // 与工具单击同口径：当前悬停（音符/滑条）优先，未命中再按整条 BPM 线判（issue 59 / 286）
             const deps = hitDeps();
-            const hit = resolveExecNoteCodeHit({ hoverItem, hoverPos, deps });
+            const hit = resolveExecNoteCodeHit({ hoverItem: resolveCurrentHoverItem(), hoverPos, deps });
             // issue 264：Ctrl+B 与工具单击共用同一个命中→组成员解析
             const { memberIndexes: bpmGroupIndexes } = resolveBpmGroupHit(deps, hit);
             applyOps(clickOps({
@@ -1039,39 +1028,39 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                 chartEndBeat, beatDisplay, selectedItems,
             }));
         },
-        // issue 270 §3 / issue 281：Ctrl+K —— 上下翻转。有选区翻选区；无选区回落到 hoverItem
+        // issue 270 §3 / issue 281：Ctrl+K —— 上下翻转。有选区翻选区；无选区回落到实时悬停对象
         //（经 verticalMirrorTargets 规范化为整条整对象级）。注入现成 geometry.isBeforeOrigin（禁止新建 BpmTimeline）；
         // 完整覆盖的滑条统一折叠为整条 {kind:'note'}；空操作 / < 0 拒绝只回写选区、不发 setNotes。
         execMirrorVertical: () => {
             if (readOnly) { onReadonlyReject?.(); return; }
             applyOps(execMirrorVerticalOps({
-                notes, selectedItems, beatDisplay, hit: hoverItem,
+                notes, selectedItems, beatDisplay, hit: resolveCurrentHoverItem(),
                 isBeforeOrigin: (beat) => geometry.isBeforeOrigin(beat),
             }));
         },
-        // issue 273 / issue 281：Ctrl+Q —— 左右翻转。有选区翻选区；无选区回落到 hoverItem
+        // issue 273 / issue 281：Ctrl+Q —— 左右翻转。有选区翻选区；无选区回落到实时悬停对象
         //（支持 slideNode / slideRegion 局部粒度）。与单击 / 框选共用水平镜像矩阵 op 入口；
         // 注入 beatDisplay 与显示设置，单端 SP 段跟随与拖拽 / 幽灵预览逐点一致；空操作不发 setNotes。
         execMirror: () => {
             if (readOnly) { onReadonlyReject?.(); return; }
             applyOps(execMirrorOps({
-                notes, selectedItems, beatDisplay, hit: hoverItem,
+                notes, selectedItems, beatDisplay, hit: resolveCurrentHoverItem(),
                 stretchCurveOnNodeDrag: display.stretchCurveOnNodeDrag,
             }));
         },
-        // issue 281：Ctrl+T —— 删除。有选区删选区；无选区删 hoverItem（与删除工具单击同粒度）。
+        // issue 281：Ctrl+T —— 删除。有选区删选区；无选区删实时悬停对象（与删除工具单击同粒度）。
         execDelete: () => {
             if (readOnly) { onReadonlyReject?.(); return; }
-            applyOps(execDeleteOps({ notes, selectedItems, hit: hoverItem }));
+            applyOps(execDeleteOps({ notes, selectedItems, hit: resolveCurrentHoverItem() }));
         },
         // issue 281：Ctrl+C —— 复制。**不拦只读**（复制是读操作，不进 CHART_EDIT_FUNCTIONS）。
         execCopy: () => {
-            applyOps(execCopyOps({ notes, selectedItems, hit: hoverItem }));
+            applyOps(execCopyOps({ notes, selectedItems, hit: resolveCurrentHoverItem() }));
         },
-        // issue 281：Ctrl+X —— 剪切。有选区剪切选区；无选区剪切 hoverItem（BPM 线一律拦截）。
+        // issue 281：Ctrl+X —— 剪切。有选区剪切选区；无选区剪切实时悬停对象（BPM 线一律拦截）。
         execCut: () => {
             if (readOnly) { onReadonlyReject?.(); return; }
-            applyOps(execCutOps({ notes, selectedItems, hit: hoverItem }));
+            applyOps(execCutOps({ notes, selectedItems, hit: resolveCurrentHoverItem() }));
         },
     }));
 

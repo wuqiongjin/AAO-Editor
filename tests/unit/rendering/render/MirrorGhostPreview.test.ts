@@ -208,13 +208,23 @@ describe('issue 272 · 左右翻转悬停滑条（段 / 结点）幽灵与执行
     expect(stretched.path).not.toEqual(rebaked.path);
   });
 
-  it('悬停尾端 flick 结点：保留箭头挂件（端点款覆盖单键款）', () => {
+  it('悬停尾端 flick 结点：保留箭头挂件（端点款覆盖单键款，仅尾端绘制 flickTopDecorator）', () => {
     const flickSlide = slide([
       { beat: 48, lane: 0 },
       { beat: 52, lane: 5, flick: true },
     ]);
     const s = ghost({ notes: [flickSlide], hoverItem: { kind: 'slideNode', noteIndex: 0, connIndex: 0 } });
     expect(s.cap.renders.some((r) => sameRect(r, ICONS.flickFor(5)))).toBe(true);
+    expect(s.cap.decorators).toEqual([ICONS.flickTopDecorator]);
+
+    // 首端与中间结点带 flick 时不画顶部箭头挂件（与实绘 renderSlideBody 同口径）
+    const nonTailFlickSlide = slide([
+      { beat: 48, lane: 0, flick: true },
+      { beat: 50, lane: 2, flick: true },
+      { beat: 52, lane: 5 },
+    ]);
+    const nonTail = ghost({ notes: [nonTailFlickSlide], hoverItem: { kind: 'slideNode', noteIndex: 0, connIndex: 0 } });
+    expect(nonTail.cap.decorators).toHaveLength(0);
   });
 
   it('悬停尾端 skill 结点：保留技能键选款', () => {

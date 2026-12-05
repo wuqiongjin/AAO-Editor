@@ -18,7 +18,7 @@ describe('issue 213 · 播放态 DOM 滚动降频与即时吸附', () => {
       coordSrc.indexOf('const startPlaybackLoop'),
       coordSrc.indexOf('const togglePlay'),
     );
-    expect(rafBody).toMatch(/canvas\.setScrollY\(scrollY\)/);
+    expect(rafBody).toMatch(/canvas\.setScrollY\(scrollY,\s*['"]playback['"]\)/);
   });
 
   it('RAF 循环中 container.scrollTop 同步带有 DOM_SCROLL_SYNC_PERIOD_MS 门控守卫', () => {

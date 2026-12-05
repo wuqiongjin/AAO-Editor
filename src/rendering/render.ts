@@ -831,13 +831,7 @@ function renderNotesBody(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx
       if (!dec) return;
       const canvasPos = noteCanvasPosIfVisible(c, rc, note.lane, note.beat, note.subBeat);
       if (!canvasPos) return;
-      const flickCfg = icons.flickFor(note.lane);
-      const anchor = {
-        canvasX: canvasPos.x,
-        canvasY: canvasPos.y,
-        drawW: flickCfg.out?.w ?? NOTE_ICON_SIZE,
-        drawH: flickCfg.out?.h ?? NOTE_ICON_SIZE * NOTE_HEIGHT_SCALE,
-      };
+      const anchor = flickDecoratorAnchor(rc, note.lane, canvasPos.x, canvasPos.y);
       rc.spriteIcon.renderDecorator(ctx, anchor, dec, spriteScale);
     }
   });
@@ -908,12 +902,8 @@ function renderSlideBody(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx
       if (!conn.flick || i !== ends.last) return;
       const pos = noteCanvasPosIfVisible(c, rc, conn.lane, conn.beat, conn.subBeat);
       if (!pos) return;
-      const flickCfg = icons.flickFor(conn.lane);
-      rc.spriteIcon.renderDecorator(ctx, {
-        canvasX: pos.x, canvasY: pos.y,
-        drawW: flickCfg.out?.w ?? NOTE_ICON_SIZE,
-        drawH: flickCfg.out?.h ?? NOTE_ICON_SIZE * NOTE_HEIGHT_SCALE,
-      }, dec, spriteScale);
+      const anchor = flickDecoratorAnchor(rc, conn.lane, pos.x, pos.y);
+      rc.spriteIcon.renderDecorator(ctx, anchor, dec, spriteScale);
     });
   }
 
@@ -1300,6 +1290,22 @@ function ensureRasterScratch(w: number, h: number): HTMLCanvasElement {
   return rasterScratch;
 }
 
+/** 构造 flick 顶部箭头装饰器锚点（实绘与幽灵共用同一宽高与缩放口径） */
+function flickDecoratorAnchor(
+  rc: RenderCtx,
+  lane: number,
+  canvasX: number,
+  canvasY: number,
+) {
+  const flickCfg = rc.noteIcons.flickFor(lane);
+  return {
+    canvasX,
+    canvasY,
+    drawW: flickCfg.out?.w ?? NOTE_ICON_SIZE,
+    drawH: flickCfg.out?.h ?? NOTE_ICON_SIZE * NOTE_HEIGHT_SCALE,
+  };
+}
+
 /** 渲染一条滑条的完整外观幽灵（连接带 + 各结点图标） */
 function renderSlideGhost(
   ctx: CanvasRenderingContext2D,
@@ -1323,6 +1329,14 @@ function renderSlideGhost(
     const icon = slideNodeIconConfig(rc, conn, i === ends.first, i === ends.last);
     renderSpriteGhost(ctx, rc, icon, cpt.x, cpt.y, SLIDE_ICON_SIZE, SLIDE_HEIGHT_SCALE);
   });
+  // issue 286 #2：与 renderSlideBody / renderNoteGhost 同口径补尾端 flick 顶部箭头挂件
+  const dec = rc.noteIcons.flickTopDecorator;
+  const tail = conns[ends.last]!;
+  if (dec && tail.flick) {
+    const cpt = c.virtualToCanvas(c.getNoteVirtualX(tail.lane), c.getNoteVirtualY(tail.beat, tail.subBeat || 0));
+    const anchor = flickDecoratorAnchor(rc, tail.lane, cpt.x, cpt.y);
+    rc.spriteIcon.renderDecorator(ctx, anchor, dec, noteSpriteScale(rc));
+  }
   ctx.restore();
 }
 
@@ -1339,12 +1353,8 @@ function renderNoteGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx
     renderSpriteGhost(ctx, rc, icon, cpt.x, cpt.y, NOTE_ICON_SIZE, NOTE_HEIGHT_SCALE);
     // 滑键幽灵此前只有本体、缺顶部箭头（与画布实绘不一致）→ 补挂件，锚点口径同 renderNotes 的第二层
     if (note.flick && icons.flickTopDecorator) {
-      const flickCfg = icons.flickFor(note.lane);
-      rc.spriteIcon.renderDecorator(ctx, {
-        canvasX: cpt.x, canvasY: cpt.y,
-        drawW: flickCfg.out?.w ?? NOTE_ICON_SIZE,
-        drawH: flickCfg.out?.h ?? NOTE_ICON_SIZE * NOTE_HEIGHT_SCALE,
-      }, icons.flickTopDecorator, noteSpriteScale(rc));
+      const anchor = flickDecoratorAnchor(rc, note.lane, cpt.x, cpt.y);
+      rc.spriteIcon.renderDecorator(ctx, anchor, icons.flickTopDecorator, noteSpriteScale(rc));
     }
     ctx.restore();
   } else if (note.type === "LDirectional" || note.type === "RDirectional") {
@@ -1542,24 +1552,27 @@ function renderCurveDraftPreview(
   pos: { lane: number; preciseBeat: number },
   ghostAlpha: number,
 ) {
-  renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat, ghostAlpha);
   const anchor = rc.curveDraft?.points.at(-1) ?? null;
   const cfg = rc.curveConfig;
-  if (!anchor || !cfg) return;
-  const anchorBeat = anchor.beat + (anchor.subBeat || 0) / rc.beatDisplay;
-  const cursorBeat = pos.preciseBeat;
-  const forward = cursorBeat > anchorBeat + 1e-6;
-  const backwardLegal = (rc.curveDraft?.points.length ?? 0) <= 1;
-  if (forward || (backwardLegal && cursorBeat < anchorBeat - 1e-6)) {
-    const from = forward
-      ? { beat: anchorBeat, lane: anchor.lane }
-      : { beat: cursorBeat, lane: pos.lane };
-    const to = forward
-      ? { beat: cursorBeat, lane: pos.lane }
-      : { beat: anchorBeat, lane: anchor.lane };
-    const conns = previewSpanConnections(from, to, spanParamFromCurveConfig(cfg), rc.beatDisplay);
-    renderSlideGhost(ctx, c, rc, { connections: conns }, ghostAlpha);
+  if (anchor && cfg) {
+    const anchorBeat = anchor.beat + (anchor.subBeat || 0) / rc.beatDisplay;
+    const cursorBeat = pos.preciseBeat;
+    const forward = cursorBeat > anchorBeat + 1e-6;
+    const backwardLegal = (rc.curveDraft?.points.length ?? 0) <= 1;
+    if (forward || (backwardLegal && cursorBeat < anchorBeat - 1e-6)) {
+      const from = forward
+        ? { beat: anchorBeat, lane: anchor.lane }
+        : { beat: cursorBeat, lane: pos.lane };
+      const to = forward
+        ? { beat: cursorBeat, lane: pos.lane }
+        : { beat: anchorBeat, lane: anchor.lane };
+      const conns = previewSpanConnections(from, to, spanParamFromCurveConfig(cfg), rc.beatDisplay);
+      renderSlideGhost(ctx, c, rc, { connections: conns }, ghostAlpha);
+      return;
+    }
   }
+  // issue 286 #1：仅在未进入 renderSlideGhost 时绘孤立光标端点，防止与 renderSlideGhost 叠画成 α=0.84
+  renderSlideEndpointGhost(ctx, c, rc, pos.lane, pos.preciseBeat, ghostAlpha);
 }
 
 /** 工具态预览：光标/框选处绘制低透明度结果幽灵（ADR-0002 §4） */

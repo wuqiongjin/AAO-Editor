@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { readSource, stripComments } from '@/tests/support/source';
 import { bufferSizeFor } from '@/src/rendering/rasterScale';
+import { shouldRenderCanvasOnLayoutChange, type LayoutRenderSnapshot } from '@/src/chart/components/canvas/layoutRenderGuard';
 
 const canvasSrc = stripComments(readSource('src/chart/components/canvas/FinalVirtualCanvas.tsx'));
 
@@ -45,5 +46,64 @@ describe('issue 212 · FinalVirtualCanvas 几何盒模型与像素对齐', () =>
         expect(Math.abs(oldEffectiveScaleW - dpr)).toBeGreaterThan(0.001);
       }
     }
+  });
+});
+
+describe('issue 286 #4 · shouldRenderCanvasOnLayoutChange 曲线配置变更守卫', () => {
+  const baseDeps = [1, 'stable'];
+  const baseFlags = {
+    hoverActive: false,
+    selectionBoxActive: false,
+    penActive: false,
+    slideBufferActive: false,
+    curveDraftActive: false,
+    hasSelection: false,
+  };
+  const makeSnap = (
+    overrides: Partial<LayoutRenderSnapshot> & { flags?: Partial<LayoutRenderSnapshot['flags']> } = {},
+  ): LayoutRenderSnapshot => ({
+    visualDeps: baseDeps,
+    armedTool: 'curve',
+    curveConfig: { family: 'sine', type: 'in', precision: 16 },
+    ...overrides,
+    flags: { ...baseFlags, ...overrides.flags },
+  });
+
+  it('仅 curveConfig 变化且 curve 态下 hoverActive && hasSelection 时返回 true', () => {
+    const ref: { current: LayoutRenderSnapshot | null } = { current: null };
+    expect(shouldRenderCanvasOnLayoutChange(ref, makeSnap({ flags: { hoverActive: true, hasSelection: true } }))).toBe(true);
+    expect(shouldRenderCanvasOnLayoutChange(ref, makeSnap({
+      curveConfig: { family: 'quad', type: 'out', precision: 16 },
+      flags: { hoverActive: true, hasSelection: true },
+    }))).toBe(true);
+  });
+
+  it('仅 curveConfig 变化且 curve 态下 selectionBoxActive 时返回 true', () => {
+    const ref: { current: LayoutRenderSnapshot | null } = { current: null };
+    expect(shouldRenderCanvasOnLayoutChange(ref, makeSnap({ flags: { selectionBoxActive: true } }))).toBe(true);
+    expect(shouldRenderCanvasOnLayoutChange(ref, makeSnap({
+      curveConfig: { family: 'cubic', type: 'inOut', precision: 16 },
+      flags: { selectionBoxActive: true },
+    }))).toBe(true);
+  });
+
+  it('非 curve 态或无选区悬停/框选/草稿/画笔时仅 curveConfig 变化仍跳过重绘（返回 false）', () => {
+    const ref: { current: LayoutRenderSnapshot | null } = { current: null };
+    expect(shouldRenderCanvasOnLayoutChange(ref, makeSnap({ flags: { hoverActive: true, hasSelection: false } }))).toBe(true);
+    expect(shouldRenderCanvasOnLayoutChange(ref, makeSnap({
+      curveConfig: { family: 'quad', type: 'in', precision: 16 },
+      flags: { hoverActive: true, hasSelection: false },
+    }))).toBe(false);
+
+    expect(shouldRenderCanvasOnLayoutChange(ref, makeSnap({
+      armedTool: 'single',
+      curveConfig: { family: 'quad', type: 'in', precision: 16 },
+      flags: { hoverActive: true, hasSelection: true },
+    }))).toBe(true); // toolChanged + hasInteractivePreview
+    expect(shouldRenderCanvasOnLayoutChange(ref, makeSnap({
+      armedTool: 'single',
+      curveConfig: { family: 'sine', type: 'out', precision: 16 },
+      flags: { hoverActive: true, hasSelection: true },
+    }))).toBe(false);
   });
 });

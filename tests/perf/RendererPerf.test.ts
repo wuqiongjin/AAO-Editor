@@ -3,7 +3,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ChartGeometry, LANES } from '@/src/chart/geometry/ChartGeometry';
 import { renderChart, visibleBeatRanges } from '@/src/rendering/render';
-import { findItemAt } from '@/src/rendering/hitTest/hitTest';
+import { findItemAt, findItemAtInWindow } from '@/src/rendering/hitTest/hitTest';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
 import { createNoteLayerCache, tileIndexRange, tileBlitRect, posRangeOf, TILE_PX } from '@/src/rendering/pipeline/noteLayerCache';
 import { createRenderTarget, type RenderTarget } from '@/src/rendering/RenderTarget';
@@ -873,6 +873,38 @@ describe('issue 167 / 179 / 188 · 首个音符抵线卡顿防范（静止期靶
     frameTimesMs.sort((a, b) => a - b);
     const p99 = frameTimesMs[Math.floor(totalFrames * 0.99)];
     expect(p99).toBeLessThan(8.0);
+  });
+
+  it('issue 286 A1：5000 音符密集谱播放帧局部窗口命中 findItemAtInWindow ×600 单次均耗远低于 120Hz 预算', () => {
+    const chartEndBeat = 500;
+    const notes = makeDenseNotes(5000, chartEndBeat);
+    const g = new ChartGeometry(bpm120, { endBeat: chartEndBeat }, SURFACE);
+    const es = 1;
+    let scrollY = g.chartEndVirtualY;
+    // 预热索引缓存
+    findItemAtInWindow(375, 450, {
+      geometry: g,
+      viewport: { scrollX: 0, scrollY, scale: es },
+      beatDisplay: BEAT_DISPLAY,
+      notes,
+      noteSize: 1,
+    });
+
+    const frames = 600;
+    const stepPerFrame = (g.virtualPxPerSecond * 5) / frames;
+    const t0 = performance.now();
+    for (let f = 0; f < frames; f++) {
+      scrollY -= stepPerFrame;
+      findItemAtInWindow(375, 450, {
+        geometry: g,
+        viewport: { scrollX: 0, scrollY, scale: es },
+        beatDisplay: BEAT_DISPLAY,
+        notes,
+        noteSize: 1,
+      });
+    }
+    const avgMs = (performance.now() - t0) / frames;
+    expect(avgMs).toBeLessThan(1.0);
   });
 });
 

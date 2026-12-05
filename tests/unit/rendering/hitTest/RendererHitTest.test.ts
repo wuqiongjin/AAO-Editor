@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { ChartGeometry } from '@/src/chart/geometry/ChartGeometry';
 import { makeCoords } from '@/src/rendering/coords';
-import { findItemAt, findBpmLineAt, findBpmCoincidentIndexes, resolveBpmGroupHit, computeItemsInBox, computeBpmLinesInBox, pointInQuad, type HitTestDeps } from '@/src/rendering/hitTest/hitTest';
+import { findItemAt, findItemAtInWindow, findBpmLineAt, findBpmLineAtInWindow, resolveHoverItem, findBpmCoincidentIndexes, resolveBpmGroupHit, computeItemsInBox, computeBpmLinesInBox, pointInQuad, type HitTestDeps } from '@/src/rendering/hitTest/hitTest';
 import type { ChartNote } from '@/src/chart/types';
 
 const bpm120 = [{ beat: 0, bpm: 120 }];
@@ -595,5 +595,92 @@ describe('findBpmCoincidentIndexes（issue 264）', () => {
     expect(resolveBpmGroupHit(deps, { kind: 'note', noteIndex: 1 }).memberIndexes).toEqual([1, 3]);
     expect(findBpmCoincidentIndexes(deps, 0)).toEqual([0]);
     expect(findBpmCoincidentIndexes(deps, 4)).toEqual([]);
+  });
+});
+
+describe('issue 286 A1 · 局部窗口裁剪命中与全量 findItemAt 严格等价', () => {
+  it('同拍重叠（单键 > 滑条结点 > 滑条段）与数组逆序存放时择优严格一致', () => {
+    // 故意先放 Single 再放 Slide：visibleNotes / noteIndexesInPosRange 顺序与 notes 逆序不同，
+    // 窗口版仍必须选出单键 > 滑条结点 > 滑条段，且同级取后放置者（notes 下标更大）。
+    const notes: ChartNote[] = [
+      { type: 'Single', beat: 50, lane: 3, subBeat: 0 },
+      { type: 'Slide', connections: [{ beat: 48, lane: 3 }, { beat: 50, lane: 3 }, { beat: 52, lane: 3 }] },
+      { type: 'Single', beat: 48, lane: 3, subBeat: 0 },
+      { type: 'Slide', connections: [{ beat: 46, lane: 5 }, { beat: 50, lane: 5 }] },
+      { type: 'Slide', connections: [{ beat: 46, lane: 5 }, { beat: 50, lane: 5 }] },
+    ];
+    const { deps, canvas } = makeDeps(notes);
+
+    // 1. 单键 vs 滑条中间结点同拍（beat 50 lane 3）：单键胜出（index 0）
+    const overlapSingleNode = canvas(3, 50);
+    expect(findItemAtInWindow(overlapSingleNode.x, overlapSingleNode.y, deps))
+      .toEqual(findItemAt(overlapSingleNode.x, overlapSingleNode.y, deps));
+    expect(findItemAtInWindow(overlapSingleNode.x, overlapSingleNode.y, deps))
+      .toEqual({ kind: 'note', noteIndex: 0 });
+
+    // 2. 两条完全重合的滑条段（beat 48 lane 5）：同级取后放置者（index 4）
+    const overlapBands = canvas(5, 48);
+    expect(findItemAtInWindow(overlapBands.x, overlapBands.y, deps))
+      .toEqual(findItemAt(overlapBands.x, overlapBands.y, deps));
+    expect(findItemAtInWindow(overlapBands.x, overlapBands.y, deps))
+      .toEqual({ kind: 'slideRegion', noteIndex: 4, connIndex: 0 });
+
+    // 3. 命中盒子边缘（边界 +HIT_PADDING）仍与全量等价
+    const edgePt = canvas(3, 48);
+    for (const dy of [-12, -10, 0, 10, 12, 14]) {
+      expect(findItemAtInWindow(edgePt.x, edgePt.y + dy, deps))
+        .toEqual(findItemAt(edgePt.x, edgePt.y + dy, deps));
+    }
+  });
+
+  it('跨视口长滑条与倒流区多层折返下结果与全量 findItemAt / findBpmLineAt 严格等价', () => {
+    const bpmEvents = [
+      { beat: 0, bpm: 120 },
+      { beat: 8, bpm: -120 },
+      { beat: 16, bpm: 120 },
+    ];
+    const notes: ChartNote[] = [
+      { type: 'BPM', beat: 0, bpm: 120 },
+      { type: 'BPM', beat: 8, bpm: -120 },
+      { type: 'BPM', beat: 16, bpm: 120 },
+      // 跨整段视口的超长滑条（头在 beat 2，尾在 beat 60）
+      { type: 'Slide', connections: [{ beat: 2, lane: 1 }, { beat: 60, lane: 1 }] },
+      // 倒流区折返音符与滑条（beat 10 与 beat 6 在同一 pos 高度）
+      { type: 'Single', beat: 6, lane: 4, subBeat: 0 },
+      { type: 'Single', beat: 10, lane: 4, subBeat: 0 },
+      { type: 'Slide', connections: [{ beat: 4, lane: 5 }, { beat: 12, lane: 5 }, { beat: 20, lane: 5 }] },
+    ];
+    const geometry = new ChartGeometry(bpmEvents, { endBeat: 80 }, TEST_SURFACE);
+    const scrollY = geometry.beatToVirtualY(10, 1) - 450;
+    const viewport = { scrollX: 0, scrollY, scale: 1 };
+    const deps: HitTestDeps = { geometry, viewport, beatDisplay: 4, notes };
+    const at = (lane: number, beat: number) =>
+      geometry.virtualToCanvas(geometry.noteVirtualX(lane), geometry.noteVirtualY(beat, 0, 1, 4), viewport);
+
+    // 跨视口长滑条中部（两端均不在窗口内）
+    const midLong = at(1, 30);
+    expect(findItemAtInWindow(midLong.x, midLong.y, deps)).toEqual(findItemAt(midLong.x, midLong.y, deps));
+    expect(findItemAtInWindow(midLong.x, midLong.y, deps)).toEqual({ kind: 'slideRegion', noteIndex: 3, connIndex: 0 });
+
+    // 倒流区多层重合（beat 10 beat > beat 6 → 更高 drawOrderKey）
+    const backflowPt = at(4, 10);
+    expect(findItemAtInWindow(backflowPt.x, backflowPt.y, deps)).toEqual(findItemAt(backflowPt.x, backflowPt.y, deps));
+    expect(findItemAtInWindow(backflowPt.x, backflowPt.y, deps)).toEqual({ kind: 'note', noteIndex: 5 });
+
+    // 倒流区折返滑条中间段
+    const backflowSlide = at(5, 10);
+    expect(findItemAtInWindow(backflowSlide.x, backflowSlide.y, deps)).toEqual(findItemAt(backflowSlide.x, backflowSlide.y, deps));
+
+    // BPM 窗口版（仅 delete / rightButtonHeld 兜底）
+    const bpmPt = at(2, 8);
+    expect(findBpmLineAtInWindow(bpmPt.x, bpmPt.y, deps)).toEqual(findBpmLineAt(bpmPt.x, bpmPt.y, deps));
+    expect(resolveHoverItem({
+      hoverPos: { cx: bpmPt.x, cy: bpmPt.y }, deps,
+      armedTool: null, suppressed: false, rightButtonHeld: false, useWindow: true,
+    })).toBeNull();
+    expect(resolveHoverItem({
+      hoverPos: { cx: bpmPt.x, cy: bpmPt.y }, deps,
+      armedTool: 'delete', suppressed: false, rightButtonHeld: false, useWindow: true,
+    })).toEqual({ kind: 'note', noteIndex: 1 });
   });
 });

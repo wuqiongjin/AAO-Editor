@@ -9,7 +9,7 @@ export { createNoteLayerCache, classifyRefreshInterval, RefreshRateEstimator, DE
 export { resolveCanvasDpr, bufferSizeFor, imageQualityDensity, imageQualitySupersample } from './rasterScale';
 export { displayOptionsFromSettings } from './displayOptions';
 export { makeCoords, type Coords } from './coords';
-export { findItemAt, findBpmLineAt, findBpmCoincidentIndexes, resolveBpmGroupHit, computeItemsInBox, computeBpmLinesInBox, pointInQuad, type HitTestDeps } from './hitTest/hitTest';
+export { findItemAt, findItemAtInWindow, findBpmLineAt, findBpmLineAtInWindow, resolveHoverItem, findBpmCoincidentIndexes, resolveBpmGroupHit, computeItemsInBox, computeBpmLinesInBox, pointInQuad, type HitTestDeps } from './hitTest/hitTest';
 export type {
   RenderCtx, FrameView, ViewportState, SelectionBox, SlideBuffer, HoverPos,
   RenderDisplayOptions, RenderBackgroundImage,

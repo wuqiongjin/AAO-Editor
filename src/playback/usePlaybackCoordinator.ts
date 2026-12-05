@@ -147,7 +147,7 @@ export function usePlaybackCoordinator(opts: UsePlaybackCoordinatorOptions): Use
       const container = scrollContainerRef.current as HTMLDivElement | null;
       const maxScroll = knownMaxScrollRef?.current ?? fallbackMaxScrollRef.current;
       const { scrollY, scrollTop } = model.scrollTargetForSeconds(current, maxScroll);
-      canvas.setScrollY(scrollY);
+      canvas.setScrollY(scrollY, 'playback');
       // issue 213 / 265：DOM scrollTop 降频至约 30fps (~33ms) 同步，并用 ref 比较避免每帧读 scrollTop 触发回流
       if (container && now - lastScrollSyncAtRef.current >= DOM_SCROLL_SYNC_PERIOD_MS && Math.abs(scrollTop - lastSyncedScrollTopRef.current) > 0.5) {
         lastScrollSyncAtRef.current = now;

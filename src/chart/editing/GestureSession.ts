@@ -570,27 +570,38 @@ export class GestureSession {
     return { ...this.result(), consumed: true };
   }
 
-  onViewportChange(viewport: ViewportState, geometry: ChartGeometry, surface: SurfaceSize): GestureResult {
+  onViewportChange(
+    viewport: ViewportState,
+    geometry: ChartGeometry,
+    surface: SurfaceSize,
+    options?: { abortClick?: boolean },
+  ): GestureResult {
     if (this.world) {
       this.world = { ...this.world, viewport, geometry, surface };
     }
     const w = this.world;
     if (!w || !this.start) return this.result();
-    this.viewportChangedDuringPress = true;
+    const abortClick = options?.abortClick !== false;
+    if (abortClick) {
+      this.viewportChangedDuringPress = true;
+    }
     const cursor = this.pointerPx;
 
     // issue 197：若尚未越过阈值（原地按住未移动），缩放不产生选框；
-    // 同步将起点重锚定到当前光标处的最新谱面位置，防止后续移动或松手时发生坐标突跳。
+    // 仅在 abortClick === true（缩放/手动滚动）时重锚起点并解除曲线锁定预览；
+    // issue 286 #6：播放自动滚动（abortClick === false）保留按下点虚拟锚点与锁定态，不作废单击。
     if (!this.moved) {
-      if (cursor) {
-        const v = geometry.canvasToVirtual(cursor.x, cursor.y, viewport);
-        const pos = geometry.posOfVirtualY(v.y, viewport.scale);
-        this.start = { x: cursor.x, y: cursor.y, vx: v.x, vy: v.y, pos };
+      if (abortClick) {
+        if (cursor) {
+          const v = geometry.canvasToVirtual(cursor.x, cursor.y, viewport);
+          const pos = geometry.posOfVirtualY(v.y, viewport.scale);
+          this.start = { x: cursor.x, y: cursor.y, vx: v.x, vy: v.y, pos };
+        }
+        // issue 284 #5（方案 A）：视口变化已使未起笔的本次单击作废，解除按下点视觉锁定
+        // 恢复跟随实时光标（不断流、不闪回）；保留 this.curveClick / this.pen 占位拦截框选或允许起笔。
+        if (this.curveClick) this.curveClick.pos = null;
+        this.patchSnap(CLEARED_CURVE_HOLD);
       }
-      // issue 284 #5（方案 A）：视口变化已使未起笔的本次单击作废，解除按下点视觉锁定
-      // 恢复跟随实时光标（不断流、不闪回）；保留 this.curveClick / this.pen 占位拦截框选或允许起笔。
-      if (this.curveClick) this.curveClick.pos = null;
-      this.patchSnap(CLEARED_CURVE_HOLD);
       return this.result();
     }
 
@@ -635,6 +646,7 @@ export class GestureSession {
 
   private commitRightUp(e: GestureEndInput | null): GestureResult {
     const box = this.snap.selectionBox;
+    const start = this.start;
     const viewportChanged = this.viewportChangedDuringPress;
     this.start = null;
     this.moved = false;
@@ -648,8 +660,8 @@ export class GestureSession {
     });
     this.host.detachWindow();
     if (!e) return this.result();
-    if (!this.insideSurface(e.x, e.y)) return this.result();
     const w = this.requireWorld();
+    // issue 286 B2（修订 issue 158）：右键已起框后移出画布边界松手，同样按边缘钳制框执行删除
     if (box) {
       const boxDeps = {
         geometry: w.geometry,
@@ -661,9 +673,12 @@ export class GestureSession {
       const bpmInBox = computeBpmLinesInBox(box, boxDeps);
       return this.result(boxSelectOps('delete', w.notes, items, bpmInBox, w.curveConfig, w.beatDisplay));
     }
+    if (!this.insideSurface(e.x, e.y)) return this.result();
     // issue 197（方案 1，用户拍板）：右键按下期间若发生视口变化且无选框，抬手安全作废点删
-    if (viewportChanged) return this.result();
-    const hit = findItemAt(e.x, e.y, this.hitDeps()) ?? findBpmLineAt(e.x, e.y, this.hitDeps());
+    if (viewportChanged || !start) return this.result();
+    // issue 286 #6：点删与左键单击同口径取虚拟锚点按下位，确保播放自动滚动期间松手仍精准删除按下时瞄准的对象
+    const p = anchorToCanvas(start, { geometry: w.geometry, viewport: w.viewport });
+    const hit = findItemAt(p.x, p.y, this.hitDeps()) ?? findBpmLineAt(p.x, p.y, this.hitDeps());
     if (!hit) return this.result();
     // issue 278：右键点删保留纯坐标的两击锚点（slideBuffer / curveDraft），可中途修错。
     return this.result([
