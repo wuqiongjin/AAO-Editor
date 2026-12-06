@@ -5,7 +5,7 @@ import { ChartGeometry, LANES } from '@/src/chart/geometry/ChartGeometry';
 import { renderChart, visibleBeatRanges } from '@/src/rendering/render';
 import { findItemAt, findItemAtInWindow } from '@/src/rendering/hitTest/hitTest';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
-import { createNoteLayerCache, tileIndexRange, tileBlitRect, posRangeOf, TILE_PX } from '@/src/rendering/pipeline/noteLayerCache';
+import { createNoteLayerCache, tileIndexRange, tileBlitRect, posRangeOf, TILE_PX, TILE_BLEED_DEV_PX } from '@/src/rendering/pipeline/noteLayerCache';
 import { createRenderTarget, type RenderTarget } from '@/src/rendering/RenderTarget';
 import { makeCoords } from '@/src/rendering/coords';
 import { planDragMove } from '@/src/chart/editing/NoteDragging';
@@ -299,18 +299,19 @@ describe('noteLayerCache 瓦片数学', () => {
 
     expect(transforms.length).toBeGreaterThan(0); // 确实渲染了瓦片
     const tileDpr = 1; // rc.dpr = 1
+    const expectedCoreBh = Math.round(TILE_PX * es * tileDpr); // 410：整数量化核心位图高
     for (const tr of transforms) {
       expect(tr.bw).toBe(Math.round(SURFACE.w * tileDpr));
-      expect(tr.bh).toBe(Math.round(TILE_PX * es * tileDpr)); // 410：整数量化位图高
-      // 核心不变量：transform 把 css 跨距【恰好】映射到整数位图（修复前 sy=tileDpr → sy·cssH=409.6 ≠ 410）
+      expect(tr.bh).toBe(expectedCoreBh + 2 * TILE_BLEED_DEV_PX); // 410 + 4（issue 295 上下出血）
+      // 核心不变量：transform 把 css 跨距【恰好】映射到整数核心位图（修复前 sy=tileDpr → sy·cssH=409.6 ≠ 410）
       expect(tr.sx * SURFACE.w).toBeCloseTo(tr.bw, 6);
-      expect(tr.sy * (TILE_PX * es)).toBeCloseTo(tr.bh, 6);
+      expect(tr.sy * (TILE_PX * es)).toBeCloseTo(expectedCoreBh, 6);
     }
     // blit 目标高与位图 css 高恒等（瓦片接缝数学不动，issue 10/36 不变量保持）
     const anchorY = (g.chartEndVirtualY - scrollYForCenterBeat(g, 50, es)) * es + SURFACE.h;
     const r = tileBlitRect(0, es, es, anchorY, SURFACE.w);
     expect(r.h).toBe(TILE_PX * es);
-    expect(r.h * (transforms[0].sy)).toBeCloseTo(transforms[0].bh, 6);
+    expect(r.h * (transforms[0].sy)).toBeCloseTo(expectedCoreBh, 6);
 
     // X 轴同锁：dpr=1.5 + 非整宽（751·1.5 = 1126.5 → bw=1127）时 sx 也必须按实际位图尺寸取
     const g2 = new ChartGeometry(bpm120, { endBeat: chartEndBeat } , { w: 751, h: 900 });
@@ -320,10 +321,12 @@ describe('noteLayerCache 瓦片数学', () => {
     const rc2 = { ...makeRc(g2, notes, chartEndBeat, es, scrollYForCenterBeat(g2, 50, es), false, counters, { w: 751, h: 900 }), dpr: 1.5 };
     noteLayer2.draw(makeCountingCtx(counters), rc2);
     expect(transforms2.length).toBeGreaterThan(0);
+    const expectedCoreBh2 = Math.round(TILE_PX * es * 1.5);
     for (const tr of transforms2) {
       expect(tr.bw).toBe(Math.round(751 * 1.5)); // 1127：round(1126.5)——X 跨距非整
+      expect(tr.bh).toBe(expectedCoreBh2 + 2 * TILE_BLEED_DEV_PX);
       expect(tr.sx * 751).toBeCloseTo(tr.bw, 6); // 修复前 sx=1.5 → 1126.5 ≠ 1127
-      expect(tr.sy * (TILE_PX * es)).toBeCloseTo(tr.bh, 6);
+      expect(tr.sy * (TILE_PX * es)).toBeCloseTo(expectedCoreBh2, 6);
     }
   });
 });

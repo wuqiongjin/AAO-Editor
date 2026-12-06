@@ -34,6 +34,8 @@ import type { BandRasterInput } from '../slideBandGeometry';
 
 /** 瓦片的 pos 空间高度（timeline 像素） */
 export const TILE_PX = 512;
+/** 瓦片上下出血（设备像素，issue 295）：给整数设备像素接缝切分（±0.5px）与高阶滤波留安全采样余量，消除 GPU 瓦片接缝暗线。 */
+export const TILE_BLEED_DEV_PX = 2;
 /** 超过此 es 才直渲。工具栏上限 300%（es=3）；倒流 SP 扫描线在直渲下每帧都付（issue 140），故阈值盖住 UI 最大缩放。 */
 const MAX_CACHE_ES = 3;
 /** |es/refScale − 1| 超过该值视为 stale，需要（手势结束后）高清重建 */
@@ -206,6 +208,8 @@ interface Tile {
   /** issue 146：内容已被音符变更作废（旧位图不代表当前 notes）。位图留着当过渡帧，
    *  重建产出的是没有本标记的新 Tile（`renderTile` 整块替换）。 */
   dirty?: boolean;
+  /** issue 295：瓦片位图上下出血高度（设备像素，旧测试手工构造的 Tile 缺省按 0 处理）。 */
+  bleedDev?: number;
 }
 
 /** 最近一次 `draw` 的瓦片账 */
@@ -402,14 +406,15 @@ export function tileBlitRect(tileId: number, es: number, refScale: number, ancho
 }
 
 /**
- * 单块瓦片位图的**估算字节数**（issue 195）：与 `renderTile` 同一口径
- * （宽 = surface.w，高 = TILE_PX·es，dpr 上限 TILE_DPR_CAP，RGBA 4B/px）。
+ * 单块瓦片位图的**估算字节数**（issue 195 / issue 295）：与 `prepareTile` 同一口径
+ * （宽 = surface.w，高 = TILE_PX·es 量化核高 + 上下 2·TILE_BLEED_DEV_PX 出血，dpr 上限 TILE_DPR_CAP，RGBA 4B/px）。
  * 用于在预取前按 64MiB 预算做容量规划；空瓦片实际 0 字节，这里按满块保守估计。
  */
 export function tileBytesFor(surfaceW: number, es: number, dpr: number): number {
   const tileDpr = getEffectiveDpr(dpr);
   const { w, h } = bufferSizeFor({ w: Math.max(0, surfaceW), h: Math.max(0, TILE_PX * es) }, tileDpr);
-  return w * h * 4;
+  if (w <= 0 || h <= 0) return 0;
+  return w * (h + 2 * TILE_BLEED_DEV_PX) * 4;
 }
 
 /** 当前 surface/es 下 64MiB 预算能容纳的整块瓦片数（至少 1，封顶 MAX_TILES） */
@@ -483,6 +488,17 @@ export function planPrefetchTiles(input: PrefetchPlanInput): number[] {
   return out;
 }
 
+export interface TileDrawRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
+}
+
 /**
  * 把瓦片 dest 矩形裁到视口再映射到位图源矩形（issue 140）。
  * 高倍下 cssH = TILE_PX·es 可超过视口一倍多；整张 blit 会把屏外像素也送去缩放。
@@ -493,7 +509,7 @@ export function clipTileDrawRect(
   viewH: number,
   bitmapW: number,
   bitmapH: number,
-): { sx: number; sy: number; sw: number; sh: number; dx: number; dy: number; dw: number; dh: number } | null {
+): TileDrawRect | null {
   if (dest.w <= 0 || dest.h <= 0 || bitmapW <= 0 || bitmapH <= 0) return null;
   const dx0 = Math.max(0, dest.x);
   const dy0 = Math.max(0, dest.y);
@@ -512,6 +528,145 @@ export function clipTileDrawRect(
     dw,
     dh,
   };
+}
+
+/**
+ * 瓦片横向边界（`edgeIndex = tileId` 为底边、`tileId + 1` 为顶边）在主画布设备像素空间中的精确浮点 Y（issue 295）。
+ * 相邻两块瓦片的共享边经同一表达式计算，保证 `Math.round` 后严格逐位相等，杜绝 1 ULP 浮点差导致的 1px 重叠或空隙。
+ */
+export function tileEdgeDevY(
+  edgeIndex: number,
+  es: number,
+  anchorY: number,
+  scaleY: number,
+  offsetY = 0,
+): number {
+  return offsetY + (anchorY - edgeIndex * TILE_PX * es) * scaleY;
+}
+
+/**
+ * 瓦片在设备像素空间中的纵向整数区间 `[top, bottom)`（同时返回未取整浮点边界 `rawTop / rawBottom`）。
+ * 瓦片 blit 与冷区 `deferredScrollTiles` 裁剪共用此函数，保证冷热块交界绝对同源。
+ */
+function tileDevYSpan(
+  tileId: number,
+  es: number,
+  anchorY: number,
+  scaleY: number,
+  offsetY: number,
+  viewTopDev: number,
+  viewBotDev: number,
+): { rawTop: number; rawBottom: number; top: number; bottom: number } {
+  const rawTop = tileEdgeDevY(tileId + 1, es, anchorY, scaleY, offsetY);
+  const rawBottom = tileEdgeDevY(tileId, es, anchorY, scaleY, offsetY);
+  return {
+    rawTop,
+    rawBottom,
+    top: Math.max(viewTopDev, Math.round(rawTop)),
+    bottom: Math.min(viewBotDev, Math.round(rawBottom)),
+  };
+}
+
+export interface ClipTileDrawRectDevParams {
+  tileId: number;
+  es: number;
+  refScale: number;
+  anchorY: number;
+  surfaceW: number;
+  tileW: number;
+  viewWDev: number;
+  viewHDev: number;
+  bitmapW: number;
+  bitmapH: number;
+  scaleX: number;
+  scaleY: number;
+  offsetX?: number;
+  offsetY?: number;
+  /** 可选覆盖视口设备像素纵向裁剪窗（避免浮点 offsetY 下对 viewHDev 二次取整产生 1px 漂移） */
+  viewTopDev?: number;
+  viewBotDev?: number;
+  bleedDev?: number;
+}
+
+/**
+ * 设备像素空间瓦片贴回矩形（issue 295）：
+ * - 纵向接缝对齐到整数设备像素（`Math.round(tileEdgeDevY(...))`），使相邻瓦片零间隙、零重叠，
+ *   彻底消除 GPU Canvas2D（Skia Graphite / Ganesh）在非整数边界上的边缘抗锯齿暗缝；
+ * - 源矩形 `sy` 利用瓦片上下 `bleedDev` 出血区精确补偿 ±0.5px 切口位置（0 几何偏移、0 拉伸、0 滚动抖动），
+ *   并对极端缩小手势瞬态做 `[0, bitmapH]` 安全钳制防止越界异常；
+ * - 横向无相邻瓦片拼接，保留精确浮点 `dx / dw`（保持 issue 36 F3a / 98 对齐精度）。
+ */
+export function clipTileDrawRectDev(p: ClipTileDrawRectDevParams): TileDrawRect | null {
+  const bleedDev = p.bleedDev ?? 0;
+  const coreBitmapH = p.bitmapH - 2 * bleedDev;
+  if (p.bitmapW <= 0 || coreBitmapH <= 0 || p.scaleX <= 0 || p.scaleY <= 0 || p.es <= 0 || p.refScale <= 0) {
+    return null;
+  }
+  const offsetX = p.offsetX ?? 0;
+  const offsetY = p.offsetY ?? 0;
+  const dest = tileBlitRect(p.tileId, p.es, p.refScale, p.anchorY, p.surfaceW, p.tileW);
+  if (dest.w <= 0 || dest.h <= 0) return null;
+
+  const rawX0 = offsetX + dest.x * p.scaleX;
+  const rawX1 = offsetX + (dest.x + dest.w) * p.scaleX;
+  const rawW = rawX1 - rawX0;
+  const dx0 = Math.max(offsetX, rawX0);
+  const dx1 = Math.min(offsetX + p.viewWDev, rawX1);
+  const dw = dx1 - dx0;
+  if (dw <= 0 || rawW <= 0) return null;
+
+  const viewTopDev = p.viewTopDev ?? Math.round(offsetY);
+  const viewBotDev = p.viewBotDev ?? Math.round(offsetY + p.viewHDev);
+  const { rawTop: rawY0, rawBottom: rawY1, top: dy0, bottom: dy1 } = tileDevYSpan(
+    p.tileId, p.es, p.anchorY, p.scaleY, offsetY, viewTopDev, viewBotDev,
+  );
+  const rawH = rawY1 - rawY0;
+  const dh = dy1 - dy0;
+  if (rawH <= 0 || dh <= 0) return null;
+
+  const sx = (dx0 - rawX0) / rawW * p.bitmapW;
+  const sw = dw / rawW * p.bitmapW;
+  const rawSy0 = bleedDev + (dy0 - rawY0) / rawH * coreBitmapH;
+  const rawSy1 = bleedDev + (dy1 - rawY0) / rawH * coreBitmapH;
+  const sy0 = Math.max(0, Math.min(p.bitmapH, rawSy0));
+  const sy1 = Math.max(sy0, Math.min(p.bitmapH, rawSy1));
+  const sh = sy1 - sy0;
+  if (sh <= 0) return null;
+
+  return { sx, sy: sy0, sw, sh, dx: dx0, dy: dy0, dw, dh };
+}
+
+interface AxisAlignedTransform {
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+/** 读取主上下文轴对齐变换（若遇旋转/斜切/非法值返回 null 走 CSS 回退；单测无 DOMMatrix 替身按 fallbackDpr）。 */
+function readAxisAlignedTransform(ctx: CanvasRenderingContext2D, fallbackDpr: number): AxisAlignedTransform | null {
+  if (typeof ctx.getTransform === 'function') {
+    const m = ctx.getTransform();
+    if (
+      m &&
+      typeof m.a === 'number' && typeof m.d === 'number' &&
+      typeof m.b === 'number' && typeof m.c === 'number' &&
+      typeof m.e === 'number' && typeof m.f === 'number'
+    ) {
+      if (
+        !Number.isFinite(m.a) || !Number.isFinite(m.b) || !Number.isFinite(m.c) ||
+        !Number.isFinite(m.d) || !Number.isFinite(m.e) || !Number.isFinite(m.f)
+      ) {
+        return null;
+      }
+      if (Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6) return null;
+      if (m.a <= 0 || m.d <= 0) return null;
+      return { scaleX: m.a, scaleY: m.d, offsetX: m.e, offsetY: m.f };
+    }
+  }
+  return Number.isFinite(fallbackDpr) && fallbackDpr > 0
+    ? { scaleX: fallbackDpr, scaleY: fallbackDpr, offsetX: 0, offsetY: 0 }
+    : null;
 }
 
 /** 默认瓦片位图工厂（实例可注入替身）。 */
@@ -889,7 +1044,7 @@ export function createNoteLayerCache(options: {
     }
   }
 
-  /** 以 es 渲染一块瓦片（含上下 VIEWPORT_PADDING 外扩，跨瓦片音符在相邻瓦片重复绘制 → 无缝拼接） */
+  /** 以 es 渲染一块瓦片（含上下 VIEWPORT_PADDING 音符外扩与 2px 设备像素出血，跨瓦片音符与滑条无缝拼接） */
   function prepareTile(tileId: number, rc: RenderCtx, es: number): {
     tile: Tile;
     collect: () => BandRasterInput[];
@@ -898,41 +1053,48 @@ export function createNoteLayerCache(options: {
   } {
     const p0 = tileId * TILE_PX, p1 = p0 + TILE_PX;
     const cssH = TILE_PX * es;
-    // 伪视口：让瓦片 pos 区间 [p0, p1] 恰好映射到瓦片画布 [0, cssH]
-    const scrollY = rc.geometry.chartEndVirtualY + rc.surface.h / es - p1;
+    const cssW = rc.surface.w;
+    // issue 212：瓦片有效 dpr 走 getEffectiveDpr，Retina 2.0x 与 Windows 100%~200% 开放 1:1 直通，消除 1.333x 放大失真。
+    const tileDpr = getEffectiveDpr(rc.dpr);
+    // buffer = css × dpr，尺寸口径走 rasterScale 唯一处；上下各外扩 TILE_BLEED_DEV_PX 出血（issue 295）
+    const { w: bw, h: bhCore } = bufferSizeFor({ w: cssW, h: cssH }, tileDpr);
+    const bleedDev = bw > 0 && bhCore > 0 ? TILE_BLEED_DEV_PX : 0;
+    const bh = bhCore + 2 * bleedDev;
+    const sx = cssW > 0 ? bw / cssW : tileDpr;
+    const sy = cssH > 0 ? bhCore / cssH : tileDpr;
+    const bleedCss = sy > 0 ? bleedDev / sy : 0;
+    const bleedPos = es > 0 ? bleedCss / es : 0;
+    const totalCssH = cssH + 2 * bleedCss;
+    // 伪视口：让核心区间 [p0, p1] 恰好映射到瓦片位图 [bleedDev, bleedDev + bhCore]，保持 tctx 平移为 (0, 0)
+    const scrollY = rc.geometry.chartEndVirtualY + rc.surface.h / es - (p1 + bleedPos);
     const vp = { scrollX: 0, scrollY, scale: es, virtualWidth: 0, virtualHeight: 0 };
     const pad = VIEWPORT_PADDING / es;
-    const bounds: GeometryBounds = { minX: 0, maxX: Infinity, minY: scrollY - pad, maxY: scrollY + cssH / es + pad };
+    const bounds: GeometryBounds = { minX: 0, maxX: Infinity, minY: scrollY - pad, maxY: scrollY + totalCssH / es + pad };
     const vis = rc.geometry.visibleNotes(rc.notes, vp, rc.beatDisplay, bounds);
     if (vis.length === 0) {
-      const empty: Tile = { canvas: null, refScale: es, surfaceW: rc.surface.w, bytes: 0, empty: true };
+      const empty: Tile = { canvas: null, refScale: es, surfaceW: rc.surface.w, bytes: 0, empty: true, bleedDev: 0 };
       return { tile: empty, collect: () => [], draw: () => {}, drawSteps: function* () {} };
     }
     // 位图与主画布同宽（cssW = rc.surface.w），无需左右外扩（装饰器/选中圈均在 surface 内）
-    const cssW = rc.surface.w;
     const canvas = createTileCanvas();
-    // issue 212：瓦片有效 dpr 走 getEffectiveDpr，Retina 2.0x 与 Windows 100%~200% 开放 1:1 直通，消除 1.333x 放大失真。
-    const tileDpr = getEffectiveDpr(rc.dpr);
-    // buffer = css × dpr，尺寸口径走 rasterScale 唯一处
-    const { w: bw, h: bh } = bufferSizeFor({ w: cssW, h: cssH }, tileDpr);
     canvas.width = bw;
     canvas.height = bh;
     const tctx = canvas.getContext('2d');
-    // issue 98：transform 按「位图实际尺寸 / css 尺寸」取，而非恒 tileDpr——
+    // issue 98：transform 按「核心位图尺寸 / css 尺寸」取，而非恒 tileDpr——
     // round(css·tileDpr) 与 css·tileDpr 的整数量化差若留在画面上，会以「距瓦片顶边线性增长」的
     // 压缩形式呈现（≤±0.5/tileDpr px，每个 es 重掷 → 快速缩放时音符相对网格瞬态跳动 ≤1px）。
-    // 按实际比例绘制后内容恰好填满整数位图，blit（目标高 = cssH）逐像素精确，瓦片接缝数学不动。
-    tctx.setTransform(bw / cssW, 0, 0, bh / cssH, 0, 0);
+    // 按实际比例绘制后核心内容恰好填满 bhCore 整数位图，配合上下 bleedDev 出血实现零缝贴回。
+    tctx.setTransform(sx, 0, 0, sy, 0, 0);
     // issue 40（渲染质量）：瓦片承载音符精灵，与主画布同一平滑策略（显式置 true，与默认一致不改观感）。
     // issue 212：开放 Retina 2.0x 瓦片直通，1:1 绘制无需二次拉伸，配合 64MiB 预算与 LRU 保护显存。
     tctx.imageSmoothingEnabled = true;
     // issue 40：与主画布同用高阶滤波，压低缩小时精灵边缘的子像素混色/杂色
     tctx.imageSmoothingQuality = 'high';
-    const fakeSurface = { w: cssW, h: cssH };
+    const fakeSurface = { w: cssW, h: totalCssH };
     const fakeRc: RenderCtx = { ...rc, viewport: vp, surface: fakeSurface };
     const c = makeCoords(rc.geometry, vp, rc.beatDisplay, rc.notes, rc.display?.mirror === true);
     // F1：瓦片不含选中态（选中/hover 高亮由主画布叠加层绘制，选择变化不再重建瓦片）
-    const tile: Tile = { canvas, refScale: es, surfaceW: cssW, bytes: bw * bh * 4, empty: false };
+    const tile: Tile = { canvas, refScale: es, surfaceW: cssW, bytes: bw * bh * 4, empty: false, bleedDev };
     return {
       tile,
       collect() {
@@ -942,7 +1104,7 @@ export function createNoteLayerCache(options: {
           rasterizeBand(input) { inputs.push(input); return null; },
         }, vis);
         // 收集期间普通四边形仍沿原绘制路径；只在整块像素就绪后发布瓦片。
-        tctx.clearRect(0, 0, cssW, cssH);
+        tctx.clearRect(0, 0, cssW, totalCssH);
         return inputs;
       },
       draw(rasterizeBand) { renderNotes(tctx, c, { ...fakeRc, rasterizeBand }, vis); },
@@ -1099,19 +1261,59 @@ export function createNoteLayerCache(options: {
     }
 
     // ---- 2) blit：用本帧重建后的瓦片（顺序 lo→hi，旧的"重建即 blit"语义不变） ----
+    // issue 295：轴对齐上下文在设备像素空间按整数接缝切分（相邻块零缝隙/零重叠，消除 GPU AA 暗缝）；
+    // 旋转/斜切等非轴对齐外部上下文自动回退 CSS 空间贴回。
+    const devTransform = readAxisAlignedTransform(ctx, rc.dpr);
+    const viewWDev = devTransform ? rc.surface.w * devTransform.scaleX : 0;
+    const viewTopDev = devTransform ? Math.round(devTransform.offsetY) : 0;
+    const viewBotDev = devTransform ? Math.round(devTransform.offsetY + rc.surface.h * devTransform.scaleY) : 0;
+    const viewHDev = viewBotDev - viewTopDev;
+    const tileDpr = getEffectiveDpr(rc.dpr);
+    const anisotropicScale = devTransform ? Math.abs(devTransform.scaleX - devTransform.scaleY) > 1e-5 : false;
+    const effectiveDrawDpr = devTransform ? devTransform.scaleX : rc.dpr;
+    if (devTransform) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
     for (let id = lo; id <= hi; id++) {
       const t = tiles.get(id);
       if (!t) continue;
       touchTile(id, t);
       if (t.empty || !t.canvas) continue;
       if (isTileStale(t, es)) staleBlit = true;
-      const r = tileBlitRect(id, es, t.refScale, anchorY, rc.surface.w, t.surfaceW);
-      const clipped = clipTileDrawRect(r, rc.surface.w, rc.surface.h, t.canvas.width, t.canvas.height);
+      const bleedDev = t.bleedDev ?? 0;
+      let clipped: TileDrawRect | null;
+      if (devTransform) {
+        clipped = clipTileDrawRectDev({
+          tileId: id,
+          es,
+          refScale: t.refScale,
+          anchorY,
+          surfaceW: rc.surface.w,
+          tileW: t.surfaceW,
+          viewWDev,
+          viewHDev,
+          viewTopDev,
+          viewBotDev,
+          bitmapW: t.canvas.width,
+          bitmapH: t.canvas.height,
+          scaleX: devTransform.scaleX,
+          scaleY: devTransform.scaleY,
+          offsetX: devTransform.offsetX,
+          offsetY: devTransform.offsetY,
+          bleedDev,
+        });
+      } else {
+        const r = tileBlitRect(id, es, t.refScale, anchorY, rc.surface.w, t.surfaceW);
+        const coreH = t.canvas.height - 2 * bleedDev;
+        clipped = clipTileDrawRect(r, rc.surface.w, rc.surface.h, t.canvas.width, coreH);
+        if (clipped && bleedDev > 0) clipped.sy += bleedDev;
+      }
       if (!clipped) continue;
-      // issue 222：浮点 DPI / 子像素偏移仍保留平滑，仅整数 1:1 关闭。
-      const smooth = shouldEnableTileBlitSmoothing({
-        dpr: rc.dpr,
-        tileDpr: getEffectiveDpr(rc.dpr),
+      // issue 222：浮点 DPI / 子像素偏移 / 非等比上下文仍保留平滑，仅整数 1:1 关闭。
+      const smooth = anisotropicScale || shouldEnableTileBlitSmoothing({
+        dpr: effectiveDrawDpr,
+        tileDpr,
         es,
         refScale: t.refScale,
         surfaceW: rc.surface.w,
@@ -1130,13 +1332,19 @@ export function createNoteLayerCache(options: {
         // issue 238：同密度、同缩放的瓦片只需亚像素插值；部分 GPU 在首次滚动使用 high 时会
         // 触发额外的 GPU 着色器链接（实测约 65ms）。实际拉伸 / 密度转换仍用 high。
         // surface 改宽时 tileBlitRect 只把旧瓦片居中平移，不改变其采样密度。
-        const sameResolution = Math.abs(es - t.refScale) < 1e-5
-          && Math.abs(rc.dpr - getEffectiveDpr(rc.dpr)) < 1e-5;
+        const sameResolution = !anisotropicScale
+          && Math.abs(es - t.refScale) < 1e-5
+          && Math.abs(effectiveDrawDpr - tileDpr) < 1e-5;
         ctx.imageSmoothingQuality = sameResolution ? 'medium' : 'high';
       }
       ctx.drawImage(t.canvas, clipped.sx, clipped.sy, clipped.sw, clipped.sh, clipped.dx, clipped.dy, clipped.dw, clipped.dh);
       blitted++;
-      blitCssPx += clipped.dw * clipped.dh;
+      blitCssPx += devTransform
+        ? (clipped.dw / devTransform.scaleX) * (clipped.dh / devTransform.scaleY)
+        : clipped.dw * clipped.dh;
+    }
+    if (devTransform) {
+      ctx.restore();
     }
     ctx.imageSmoothingEnabled = prevSmooth;
     ctx.imageSmoothingQuality = prevQuality;
@@ -1146,24 +1354,39 @@ export function createNoteLayerCache(options: {
     if (deferredScrollTiles.size > 0) {
       const { w, h } = rc.surface;
       // 相邻冷瓦片合并为单个矩形；覆盖整个视口时跳过 ctx.clip()，避免多矩形路径触发 Skia 着色器链接停顿。
+      // issue 295：轴对齐上下文下使用与瓦片 blit 完全同源的整数设备像素接缝，杜绝冷/热块交界暗缝或 0.5px 重叠。
       const ranges: { top: number; bottom: number }[] = [];
+      const clipViewTop = devTransform ? viewTopDev : 0;
+      const clipViewBot = devTransform ? viewBotDev : h;
       for (const id of viewIds) {
         if (!deferredScrollTiles.has(id) || tiles.has(id)) continue;
         deferredCount++;
-        const rect = tileBlitRect(id, es, es, anchorY, w);
-        const top = Math.max(0, rect.y);
-        const bottom = Math.min(h, anchorY - id * TILE_PX * es);
+        const { top, bottom } = devTransform
+          ? tileDevYSpan(id, es, anchorY, devTransform.scaleY, devTransform.offsetY, clipViewTop, clipViewBot)
+          : {
+              top: Math.max(0, tileBlitRect(id, es, es, anchorY, w).y),
+              bottom: Math.min(h, anchorY - id * TILE_PX * es),
+            };
+        if (bottom <= top) continue;
         const previousRange = ranges.at(-1);
         if (previousRange && bottom >= previousRange.top) previousRange.top = top;
         else ranges.push({ top, bottom });
       }
       if (ranges.length > 0) {
-        const clip = ranges.length !== 1 || ranges[0].top > 0 || ranges[0].bottom < h;
+        const clip = ranges.length !== 1 || ranges[0].top > clipViewTop || ranges[0].bottom < clipViewBot;
         ctx.save();
         if (clip) {
-          ctx.beginPath();
-          for (const { top, bottom } of ranges) ctx.rect(0, top, w, bottom - top);
-          ctx.clip();
+          if (devTransform) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.beginPath();
+            for (const { top, bottom } of ranges) ctx.rect(devTransform.offsetX, top, viewWDev, bottom - top);
+            ctx.clip();
+            ctx.setTransform(devTransform.scaleX, 0, 0, devTransform.scaleY, devTransform.offsetX, devTransform.offsetY);
+          } else {
+            ctx.beginPath();
+            for (const { top, bottom } of ranges) ctx.rect(0, top, w, bottom - top);
+            ctx.clip();
+          }
         }
         const c = getFrameCoords();
         renderNotes(ctx, c, { ...rc, previewSlideBands: true }, c.getVisibleNotes());
