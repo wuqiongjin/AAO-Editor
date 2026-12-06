@@ -163,6 +163,24 @@ describe('票 15 · 音频页 = 工程音频的唯一管理入口（作用域版
     expect(screen.getByDisplayValue('120')).toHaveAttribute('readonly');
   });
 
+  it('手动时长：删空不落 0，失焦回退；合法值只在失焦后提交（票 69 NumberField）', async () => {
+    const { backend } = await mountPage([project('pA', 'Alpha')], { openId: 'pA' });
+    const input = (await screen.findByLabelText('谱面时长')) as HTMLInputElement;
+    expect(input.value).toBe('30');
+
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.value).toBe('');
+    fireEvent.blur(input);
+    expect(input.value).toBe('30');
+    expect(backend.disk.get('pA')!.durationSeconds).toBe(30);
+
+    fireEvent.change(input, { target: { value: '45' } });
+    // 草稿只活在输入框里；提交前不写盘
+    expect(backend.disk.get('pA')!.durationSeconds).toBe(30);
+    fireEvent.blur(input);
+    await waitFor(() => expect(backend.disk.get('pA')!.durationSeconds).toBe(45));
+  });
+
   it('三张已上传谱面：横幅显示中性提示，全量名单挂 title 悬停提示', async () => {
     await mountPage([multiLockedProject('p3', 'Triple', 3)], { scope: { projectId: 'p3' } });
 

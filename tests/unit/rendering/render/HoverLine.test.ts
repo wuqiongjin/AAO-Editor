@@ -7,6 +7,8 @@ import type { RenderCtx } from '@/src/rendering/types';
 import type { ChartNote } from '@/src/chart/types';
 import { makeRecordingCtx } from '@/tests/support/canvas';
 
+const TEST_SURFACE = { w: 750, h: 900 };
+
 describe('formatInMinuteTime 分内时间（issue 54 / issue 200）', () => {
   it('基本格式：默认标准档 SS.s 一位小数、分钟位省略', () => {
     expect(formatInMinuteTime(0)).toBe('00.0');
@@ -30,7 +32,6 @@ describe('formatInMinuteTime 分内时间（issue 54 / issue 200）', () => {
 
 describe('renderHoverLine / renderHoverInfo（issue 54）', () => {
   const bpm120 = [{ beat: 0, bpm: 120 }]; // 120bpm：1 拍 = 0.5s
-  const TEST_SURFACE = { w: 750, h: 900 };
   const notes: ChartNote[] = [
     { type: 'Single', lane: 0, beat: 1, subBeat: 0 },
     { type: 'Single', lane: 1, beat: 3, subBeat: 0 },
@@ -41,7 +42,7 @@ describe('renderHoverLine / renderHoverInfo（issue 54）', () => {
     const geometry = new ChartGeometry(bpm120, { endBeat: 8 } , TEST_SURFACE);
     const viewport = { scrollX: 0, scrollY: geometry.chartEndVirtualY, scale: 1 }; // 底部：beat0 在画布底边
     const c = makeCoords(geometry, viewport, 4, notes);
-    const rc = { geometry, viewport, surface: TEST_SURFACE, chartEndBeat: 8, notes, hoverPos: hover } as unknown as RenderCtx;
+    const rc = { geometry, viewport, surface: TEST_SURFACE, chartEndBeat: 8, notes, hoverPos: hover, beatDisplay: 4 } as unknown as RenderCtx;
     return { c, rc };
   }
 
@@ -98,8 +99,8 @@ describe('renderHoverLine / renderHoverInfo（issue 54）', () => {
     expect(timeText).toBe('01.000');
   });
 
-  it('连续跟随：非整拍 Y 的读数按连续 beat 计算（不吸附）', () => {
-    // cy=40 → pos = 2660 − (1760+40) = 860 → beat ≈ 3.909：时间 1.9545s → "01.95"；beat1、beat3 已过 → ♪ 2
+  it('连续跟随：非整拍 Y 的读数按连续时间计算（不吸附）', () => {
+    // cy=40 → pos = 2660 − (1760+40) = 860 → 时间 1.9545s → "01.95"；beat1、beat3 已过 → ♪ 2
     const { c, rc } = makeRc({ cx: 100, cy: 40 });
     rc.display = { timePrecision: 'centisecond' } as RenderCtx['display'];
     const { proxy, calls } = makeRecordingCtx();
@@ -109,5 +110,48 @@ describe('renderHoverLine / renderHoverInfo（issue 54）', () => {
     expect(timeText).toBe('01.95');
     expect(countText).toBe('♪ 2');
     void c;
+  });
+});
+
+// issue 269：倒流区里「y → 拍」多值，hover 右沟槽 `♪ N` 必须与左侧时间取**同一时间轴口径**，
+// 不能按最大 beat 解（否则进折返带提前计入、音符经过时不动）。
+describe('issue 269 · 倒流区 hover 读数按时间轴', () => {
+  const backflowBpm = [
+    { beat: 0, bpm: 120 },
+    { beat: 5, bpm: -240 },
+    { beat: 6.5, bpm: 120 },
+  ];
+  const notes: ChartNote[] = [
+    { type: 'Single', lane: 0, beat: 4.5 },  // t = 2.25
+    { type: 'Single', lane: 1, beat: 6.25 }, // t = 2.1875
+    { type: 'Single', lane: 2, beat: 7 },    // t = 2.375
+  ];
+  const geometry = new ChartGeometry(backflowBpm, { seconds: 4 }, TEST_SURFACE);
+  // 让折返带 t ≈ 2.1~2.4 落在画布内（scrollY = chartEndVirtualY − 300）
+  const viewport = { scrollX: 0, scrollY: geometry.chartEndVirtualY - 300, scale: 1 };
+  const c = makeCoords(geometry, viewport, 4, notes);
+  // 布局坐标 ↔ 画布 cy：pos = (chartEndVirtualY + surface.h − scrollY) − cy
+  const posBase = geometry.chartEndVirtualY + TEST_SURFACE.h - viewport.scrollY;
+
+  const readoutAt = (seconds: number): string => {
+    const cy = posBase - seconds * geometry.virtualPxPerSecond;
+    const rc = {
+      geometry, viewport, surface: TEST_SURFACE, chartEndBeat: geometry.chartEndBeat,
+      notes, hoverPos: { cx: 100, cy }, beatDisplay: 4,
+    } as unknown as RenderCtx;
+    const { proxy, calls } = makeRecordingCtx();
+    renderHoverInfo(proxy, c, rc);
+    const texts = calls.filter(([k]) => k === 'fillText') as [string, [string, number, number]][];
+    return texts.map(t => t[1][0])[1] as string;
+  };
+
+  it('t=2.125（进折返带）：右读数 ♪ 0，不是按最大 beat 解的 2', () => {
+    expect(readoutAt(2.125)).toBe('♪ 0');
+  });
+
+  it('B / A / C 依时间序经过时逐次 +1', () => {
+    expect(readoutAt(2.1875)).toBe('♪ 1'); // B
+    expect(readoutAt(2.25)).toBe('♪ 2');   // A
+    expect(readoutAt(2.375)).toBe('♪ 3');  // C
   });
 });

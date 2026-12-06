@@ -8,8 +8,10 @@ import { chartStatus } from '../../../project/workspaceProject';
 import { displayProjectName, ProjectMenuItem } from '../../../project/ui/projectUi';
 import { useAppNav } from '../../../layouts/AppNav';
 import { useNow } from '../../../app/ProviderTree';
+import { isEditableTarget } from '../../../settings/ShortcutConfig';
 import EmptyState from '../../../ui/EmptyState';
 import LoadingShimmer, { useSlowLoading } from '../../../ui/LoadingShimmer';
+import Select from '../../../ui/Select';
 import { t } from '../../../i18n';
 import { effectiveTitle, projectTimeTag, relTime, statusLabel } from '../projectFormat';
 import { moveGridSelection } from '../projectGridSelection';
@@ -62,7 +64,7 @@ function PendingGrid({ shimmer }: { shimmer: boolean }) {
 }
 
 const ProjectCard = memo(function ProjectCard({
-  p, isCurrent, isSelected, sort, now, onDetail, onOpen, onEdit, onCopy, onDelete,
+  p, isCurrent, isSelected, sort, now, onDetail, onOpen, onEdit, onCopyRequest, onDelete,
 }: {
   p: ProjectSummary;
   isCurrent: boolean;
@@ -72,7 +74,7 @@ const ProjectCard = memo(function ProjectCard({
   onDetail: (id: string) => void;
   onOpen: (id: string) => void;
   onEdit: (p: ProjectSummary) => void;
-  onCopy: (id: string) => void;
+  onCopyRequest: (id: string) => void;
   onDelete: (p: ProjectSummary) => void;
 }) {
   return (
@@ -91,7 +93,7 @@ const ProjectCard = memo(function ProjectCard({
               {() => (
                 <>
                   <ProjectMenuItem icon={<Pencil size={14} />} label={t('projects.editInfo')} onClick={() => onEdit(p)} />
-                  <ProjectMenuItem icon={<Copy size={14} />} label={t('projects.duplicate')} onClick={() => onCopy(p.id)} />
+                  <ProjectMenuItem icon={<Copy size={14} />} label={t('projects.duplicate')} onClick={() => onCopyRequest(p.id)} />
                   <ProjectMenuItem icon={<Trash2 size={14} />} label={t('projects.delete')} danger onClick={() => onDelete(p)} />
                 </>
               )}
@@ -126,7 +128,7 @@ const ProjectCard = memo(function ProjectCard({
 });
 
 export function ProjectStartView({
-  list, ready, currentId, sort, onSort, onDetail, onOpen, onNew, onEdit, onCopy, onDelete, importSources = false,
+  list, ready, currentId, sort, onSort, onDetail, onOpen, onNew, onEdit, onCopyRequest, onDelete, importSources = false,
 }: {
   list: ProjectSummary[];
   /** 目录是否已读回来（issue 29）：未就绪 ≠ 0 工程 —— 未就绪不渲染空态，也不显示 0 计数 */
@@ -136,9 +138,10 @@ export function ProjectStartView({
   onSort: (key: ProjectSortKey) => void;
   onDetail: (id: string) => void;
   onOpen: (id: string, chartId?: string) => void;
-  onNew: (src: NewSource) => void;
+  /** 打开发起弹窗；复制要带源工程 id（票 47：卡片 ⋯ 预选该卡，不再一步直连） */
+  onNew: (src: NewSource, copyFrom?: string) => void;
   onEdit: (p: ProjectSummary) => void;
-  onCopy: (id: string) => void;
+  onCopyRequest: (id: string) => void;
   onDelete: (p: ProjectSummary) => void;
   /** 有没有社区平台出口（静态演示版没有）：决定官方 / 社区两格露不露 */
   importSources?: boolean;
@@ -211,10 +214,10 @@ export function ProjectStartView({
       // 弹窗（新建 / 编辑工程 / 谱面信息 / 删除确认 —— 都走通用壳 .dialog__scrim）与卡片菜单
       // 都挂 scrim，开着就不响应
       if (document.querySelector('.dialog__scrim, .is-portaled')) return;
-      // 焦点在输入框时放行原生行为（与 useShortcutDispatch 同口径）
+      // 焦点在输入框 / 自绘下拉触发钮时放行原生行为（与 useShortcutDispatch 同口径）
       const target = e.target as HTMLElement | null;
+      if (isEditableTarget(target)) return;
       const tag = target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
       if (isArrow) {
         const next = moveGridSelection(list, effectiveSelectedId, key, columns);
         if (next === effectiveSelectedId) return; // 边界停在原地：不吞键，放行 .pb-page 原生滚页
@@ -304,14 +307,21 @@ export function ProjectStartView({
         <div className="pb-h-row">
           <h3 className="pb-h">{t('projects.allProjects')}{ready && <span className="pp-muted"> {list.length}</span>}</h3>
           {showProjects && (
-            <label className="pb-sort">
+            // 票 288：`<button role="combobox">` 不是 labelable，包在 `<label>` 里点文字没反应；
+            // 改用 div + 控件自带 aria-label（可访问名仍是「排序」）。
+            <div className="pb-sort">
               <span className="pp-muted">{t('projects.sortBy')}</span>
-              <select value={sort} onChange={(e) => onSort(e.target.value as ProjectSortKey)}>
-                {PROJECT_SORT_KEYS.map((key) => (
-                  <option key={key} value={key}>{t(`projects.sort.${key}` as 'projects.sort.lastOpened')}</option>
-                ))}
-              </select>
-            </label>
+              <Select<ProjectSortKey>
+                compact
+                label={t('projects.sortBy')}
+                value={sort}
+                options={PROJECT_SORT_KEYS.map((key) => ({
+                  value: key,
+                  label: t(`projects.sort.${key}` as 'projects.sort.lastOpened'),
+                }))}
+                onChange={onSort}
+              />
+            </div>
           )}
         </div>
         {!ready ? (
@@ -340,7 +350,7 @@ export function ProjectStartView({
               onDetail={onDetail}
               onOpen={openProject}
               onEdit={onEdit}
-              onCopy={onCopy}
+              onCopyRequest={onCopyRequest}
               onDelete={onDelete}
             />
           ))}

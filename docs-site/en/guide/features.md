@@ -109,7 +109,7 @@ The workspace edits one chart of the current project, featuring a new compact to
 - Format **Auto** prefers MP4 + AAC; if this machine can't encode AAC it falls back to WebM. You can also force MP4 or WebM. Forcing MP4 with only an Opus track warns that some players may not handle it.
 - Audio can be disabled for a silent video.
 - The song-info intro is ~6.75 seconds (7 toggleable items: cover / difficulty / title / artist / song & charter credits, etc.), followed by an ending results screen.
-- Export runs in five phases: prepare assets → mix audio → render frames → encode audio → mux the file. It can be cancelled midway.
+- Export runs in six phases: prepare assets → mix audio → render frames → encode audio → mux the file → save the file. Audio mixing and audio encoding each have their own progress bar. It can be cancelled midway.
 - Requires WebCodecs. When unsupported, the app suggests the latest Chrome / Edge or the desktop app.
 
 ## Skins and appearance

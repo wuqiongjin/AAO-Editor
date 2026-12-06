@@ -3,14 +3,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ChartGeometry, LANES } from '@/src/chart/geometry/ChartGeometry';
 import { renderChart, visibleBeatRanges } from '@/src/rendering/render';
-import { findItemAt } from '@/src/rendering/hitTest/hitTest';
+import { findItemAt, findItemAtInWindow } from '@/src/rendering/hitTest/hitTest';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
 import { createNoteLayerCache, tileIndexRange, tileBlitRect, posRangeOf, TILE_PX } from '@/src/rendering/pipeline/noteLayerCache';
 import { createRenderTarget, type RenderTarget } from '@/src/rendering/RenderTarget';
 import { makeCoords } from '@/src/rendering/coords';
 import { planDragMove } from '@/src/chart/editing/NoteDragging';
-import { countNotesUpToBeat } from '@/src/chart/editing/NoteEditing';
-import { getBpmEvents, secondsToBeat } from '@/src/audio/AudioTiming';
+import { countNotesUpToPos } from '@/src/chart/editing/NoteEditing';
 import type { RenderCtx } from '@/src/rendering/types';
 import type { ChartNote, SelectionItem } from '@/src/chart/types';
 import { makeCountingCtx, makeCanvasStub, makeTallyingCanvasStub, makeTransformRecordingTile } from '@/tests/support/canvas';
@@ -637,13 +636,14 @@ describe('候选 2 测量：单次交互成本（issue 70）', () => {
     expect(total / MOVES).toBeLessThan(3.5);
   });
 
-  /** 播放 HUD：playheadBeat（getBpmEvents O(n)）+ passedNoteCount（countNotesUpToBeat O(n)）每个 tick 各扫全谱 */
+  /** 播放 HUD：passedNoteCount（countNotesUpToPos O(n·log BPM段)，BPM 段为小常数；issue 269 时间域）每个 tick 扫全谱 */
   it('量：播放 HUD 每个 tick 的全谱扫描 ×100 总耗时', () => {
     const notes = makeDenseNotes(5000, chartEndBeat);
+    const g = new ChartGeometry(bpm120, { endBeat: chartEndBeat }, SURFACE);
+    const positionOfBeat = (beat: number) => g.timeline.positionOfBeat(beat);
     const t0 = performance.now();
     for (let i = 0; i < MOVES; i++) {
-      const beat = secondsToBeat(getBpmEvents(notes), i * 0.1);
-      countNotesUpToBeat(notes, beat);
+      countNotesUpToPos(notes, i * 0.1 * g.virtualPxPerSecond, BEAT_DISPLAY, positionOfBeat);
     }
     const total = performance.now() - t0;
     console.log(`[候选2] 播放 HUD tick ×${MOVES}：总 ${total.toFixed(1)}ms，单 tick ${(total / MOVES).toFixed(3)}ms`);
@@ -873,6 +873,38 @@ describe('issue 167 / 179 / 188 · 首个音符抵线卡顿防范（静止期靶
     frameTimesMs.sort((a, b) => a - b);
     const p99 = frameTimesMs[Math.floor(totalFrames * 0.99)];
     expect(p99).toBeLessThan(8.0);
+  });
+
+  it('issue 286 A1：5000 音符密集谱播放帧局部窗口命中 findItemAtInWindow ×600 单次均耗远低于 120Hz 预算', () => {
+    const chartEndBeat = 500;
+    const notes = makeDenseNotes(5000, chartEndBeat);
+    const g = new ChartGeometry(bpm120, { endBeat: chartEndBeat }, SURFACE);
+    const es = 1;
+    let scrollY = g.chartEndVirtualY;
+    // 预热索引缓存
+    findItemAtInWindow(375, 450, {
+      geometry: g,
+      viewport: { scrollX: 0, scrollY, scale: es },
+      beatDisplay: BEAT_DISPLAY,
+      notes,
+      noteSize: 1,
+    });
+
+    const frames = 600;
+    const stepPerFrame = (g.virtualPxPerSecond * 5) / frames;
+    const t0 = performance.now();
+    for (let f = 0; f < frames; f++) {
+      scrollY -= stepPerFrame;
+      findItemAtInWindow(375, 450, {
+        geometry: g,
+        viewport: { scrollX: 0, scrollY, scale: es },
+        beatDisplay: BEAT_DISPLAY,
+        notes,
+        noteSize: 1,
+      });
+    }
+    const avgMs = (performance.now() - t0) / frames;
+    expect(avgMs).toBeLessThan(1.0);
   });
 });
 

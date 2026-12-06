@@ -1,11 +1,11 @@
 // 工作台窄工具轨（issue 180 Q2 / Q10 / Q11，票 183）：固定宽、不折叠、不拖宽；15 键 5 组。
 // 节拍吸附在顶栏（票 181）、曲线配置在画布左上角胶囊（票 182）、撤销 / 重做与谱面代码在顶栏。
-import { memo, useMemo, type ReactNode } from 'react';
-import { MousePointer2, Music, Copy, Scissors, Clipboard, Trash2, FlipHorizontal2, FileCode } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { MousePointer2, Music, Copy, Scissors, Clipboard, Trash2, FlipHorizontal2, FlipVertical2, FileCode } from 'lucide-react';
 import NoteIconGlyph from '../../rendering/primitives/NoteIconGlyph';
 import type { ToolGlyphItem } from '../../rendering/primitives/noteGlyph';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '../../rendering/skin/noteSkin';
-import { categoryShortcuts } from '../../settings/ShortcutConfig';
+import { categoryShortcuts, formatKey } from '../../settings/ShortcutConfig';
 import { useConfig, useEditing, useUI } from '../../app/ProviderTree';
 import type { ArmedTool } from '../../app/providers/UIProvider';
 import { t, type MessageKey } from '../../i18n';
@@ -25,6 +25,11 @@ export default memo(function WorkspaceToolRail() {
   const { armedTool, setArmedTool, patternPaste } = useUI();
   const { settings } = useConfig();
   const { clipboard } = useEditing();
+  // issue 268：工具被切走时让旧按钮的 tooltip 失效，直到新一次进入 / 再次点击；
+  // 若焦点仍在旧按钮则一并 blur，焦点环随之消失（实测 Tab 起点仍停在该工具后方）。
+  const [suppressedTipIds, setSuppressedTipIds] = useState<Set<string>>(new Set());
+  const prevArmedRef = useRef<ArmedTool | null>(armedTool);
+  const buttonRefs = useRef(new Map<string, HTMLButtonElement>());
   // issue 86：音符图标直接读当前音符皮肤 → 与素材页 / 画布同一套素材与绘制器，换肤即时联动
   const noteIcons = useMemo(
     () => buildActiveNoteIcons(normalizeNoteSkinSelection(settings.visual?.noteSkin)),
@@ -33,6 +38,11 @@ export default memo(function WorkspaceToolRail() {
 
   // issue 194：字形用 28px（与 main 一致）。28 是 4 的倍数，dpr 1.25 / 1.75 下画布盒
   // 仍是整数物理像素；183 的 26px 会落在半像素，方向键边缘出现台阶锯齿。
+  // issue 270 / ADR-0026：镜像工具按当前模式换图标与名称；tooltip 只显示当前模式的两键（切换 / 执行），
+  // 完整四键在画布左上角的镜像胶囊两行里（ADR-0002 §5 例外）。
+  const mirrorMode = settings.mirrorMode ?? 'horizontal';
+  const mirrorLabelKey: MessageKey = mirrorMode === 'vertical' ? 'tool.mirror.vertical' : 'tool.mirror.horizontal';
+  const mirrorIcon = mirrorMode === 'vertical' ? <FlipVertical2 size={17} /> : <FlipHorizontal2 size={17} />;
   const glyph = (item: ToolGlyphItem) => <NoteIconGlyph icons={noteIcons} item={item} size={28} />;
   const groups: RailTool[][] = [
     [{ id: 'mouse', icon: <MousePointer2 size={18} />, labelKey: 'tool.pointer' }],
@@ -56,13 +66,23 @@ export default memo(function WorkspaceToolRail() {
     [
       { id: 'delete', icon: <Trash2 size={17} />, labelKey: 'tool.delete', danger: true },
       // issue 86 #2：镜像用 FlipHorizontal2（左右镜像），不用 RotateCcw（重置 / 撤销语义）
-      { id: 'mirror', icon: <FlipHorizontal2 size={17} />, labelKey: 'tool.mirror' },
+      { id: 'mirror', icon: mirrorIcon, labelKey: mirrorLabelKey },
       { id: 'noteCode', icon: <FileCode size={17} />, labelKey: 'tool.noteCode' },
     ],
   ];
 
-  const keysOf = (id: string) => [...new Set(categoryShortcuts(settings.shortcuts, id).map((l) => l.key))];
-  const isActive = (tool: RailTool) => (armedTool === null ? tool.id === 'mouse' : armedTool === tool.id);
+  const keysOf = (id: string) => {
+    if (id === 'mirror') {
+      // 当前模式的两键（切换 / 执行）；屏蔽（null）的功能不显示
+      const switchId = mirrorMode === 'vertical' ? 'switchMirrorVertical' : 'switchMirror';
+      const execId = mirrorMode === 'vertical' ? 'execMirrorVertical' : 'execMirror';
+      return [formatKey(settings.shortcuts[switchId]), formatKey(settings.shortcuts[execId])]
+        .filter((k) => k !== '—');
+    }
+    return [...new Set(categoryShortcuts(settings.shortcuts, id).map((l) => l.key))];
+  };
+  const toolIdOf = (tool: ArmedTool | null) => tool ?? 'mouse';
+  const isActive = (tool: RailTool) => tool.id === toolIdOf(armedTool);
   const armOrRelease = (tool: RailTool) => {
     if (tool.id === 'mouse') { setArmedTool(null); return; }
     // issue 186 / ADR-0023 §4：片段粘贴态下再点「粘贴」= 回剪贴板来源，而不是退出工具。
@@ -75,6 +95,27 @@ export default memo(function WorkspaceToolRail() {
     // 退出三出口之一（§2 原则 3）：点击当前高亮工具 = 落回指针
     setArmedTool(armedTool === tool.id ? null : (tool.id as ArmedTool));
   };
+  const updateSuppression = useCallback((id: string, suppress: boolean) => {
+    setSuppressedTipIds((prev) => {
+      if (prev.has(id) === suppress) return prev;
+      const next = new Set(prev);
+      if (suppress) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    const prevId = toolIdOf(prevArmedRef.current);
+    const nextId = toolIdOf(armedTool);
+    if (prevId !== nextId) {
+      updateSuppression(prevId, true);
+      updateSuppression(nextId, false);
+      const prevBtn = buttonRefs.current.get(prevId);
+      if (prevBtn && document.activeElement === prevBtn) prevBtn.blur();
+    }
+    prevArmedRef.current = armedTool;
+  }, [armedTool, updateSuppression]);
+  const clearTipSuppression = (id: string) => updateSuppression(id, false);
 
   return (
     <nav className="wtr ws-island" aria-label={t('toolbar.title')}>
@@ -83,15 +124,18 @@ export default memo(function WorkspaceToolRail() {
           {group.map((tool) => {
             const active = isActive(tool);
             const keys = tool.disabled ? [] : keysOf(tool.id);
+            const tipSuppressed = !tool.disabled && suppressedTipIds.has(tool.id);
             return (
               <button
                 key={tool.id}
+                ref={(el) => { if (el) buttonRefs.current.set(tool.id, el); else buttonRefs.current.delete(tool.id); }}
                 type="button"
-                className={`wtr__btn${active ? ' is-active' : ''}${tool.danger ? ' is-danger' : ''}`}
+                className={`wtr__btn${active ? ' is-active' : ''}${tipSuppressed ? ' is-tip-suppressed' : ''}${tool.danger ? ' is-danger' : ''}`}
                 disabled={tool.disabled}
                 aria-pressed={active}
                 aria-label={t(tool.labelKey)}
-                onClick={() => armOrRelease(tool)}
+                onClick={() => { clearTipSuppression(tool.id); armOrRelease(tool); }}
+                onPointerEnter={() => clearTipSuppression(tool.id)}
               >
                 {tool.icon}
                 <span className="wtr__tip" role="tooltip">

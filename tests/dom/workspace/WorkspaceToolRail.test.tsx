@@ -15,6 +15,16 @@ function ArmedProbe() {
   return <output data-testid="armed">{armedTool ?? 'pointer'}</output>;
 }
 
+/** issue 268：模拟工具轨外部的快捷键切工具（不经按钮点击） */
+function SwitchByShortcut() {
+  const { armedTool, setArmedTool } = useUI();
+  return (
+    <button type="button" onClick={() => setArmedTool(armedTool === 'curve' ? 'single' : 'curve')}>
+      switch-by-shortcut
+    </button>
+  );
+}
+
 function SelectOne() {
   const { setNotes, setSelectedItems } = useEditing();
   return (
@@ -73,6 +83,7 @@ function setup() {
           <CopySel />
           <PastePattern />
           <ArmedProbe />
+          <SwitchByShortcut />
           <ClipboardProbe />
           <WorkspaceToolRail />
         </EditingProvider>
@@ -85,11 +96,11 @@ const rail = () => screen.getByRole('navigation', { name: '工具栏' });
 const tool = (name: string) => within(rail()).getByRole('button', { name });
 const armed = () => screen.getByTestId('armed').textContent;
 
-describe('issue 180 · 工作台窄工具轨', () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
+beforeEach(() => {
+  window.localStorage.clear();
+});
 
+describe('issue 180 · 工作台窄工具轨', () => {
   it('15 键按 5 组排列：指针｜七种键型｜BPM｜复制剪切粘贴｜删除镜像音符代码', () => {
     setup();
     const groups = rail().querySelectorAll('.wtr__group');
@@ -101,7 +112,7 @@ describe('issue 180 · 工作台窄工具轨', () => {
       ['单键', '滑键', '技能', '左滑', '右滑', '滑条', '曲线'],
       ['BPM'],
       ['复制', '剪切', '粘贴'],
-      ['删除', '镜像', '音符代码'],
+      ['删除', '镜像（左右）', '音符代码'],
     ]);
   });
 
@@ -161,10 +172,6 @@ describe('issue 180 · 工作台窄工具轨', () => {
 });
 
 describe('issue 186 · 片段粘贴态下的「粘贴」钮', () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
-
   it('剪贴板非空 → 回剪贴板来源（仍持粘贴工具，不退出）', () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: 'select-one' }));
@@ -190,5 +197,54 @@ describe('issue 186 · 片段粘贴态下的「粘贴」钮', () => {
 
     fireEvent.click(tool('粘贴'));
     expect(armed()).toBe('pointer');
+  });
+});
+
+describe('issue 268 · 切走工具后旧按钮 tooltip 失效', () => {
+  const shortcutSwitch = () => fireEvent.click(screen.getByRole('button', { name: 'switch-by-shortcut' }));
+
+  it('外部切走工具后旧按钮失效并失焦，pointerenter / 再点击才解除', () => {
+    setup();
+    const single = tool('单键');
+    single.focus();
+    fireEvent.click(single);
+    expect(single).not.toHaveClass('is-tip-suppressed');
+    expect(document.activeElement).toBe(single);
+    expect(armed()).toBe('single');
+
+    shortcutSwitch();
+    expect(single).toHaveClass('is-tip-suppressed');
+    expect(document.activeElement).not.toBe(single);
+    expect(armed()).toBe('curve');
+    expect(single).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.pointerEnter(single);
+    expect(single).not.toHaveClass('is-tip-suppressed');
+
+    fireEvent.click(single);
+    shortcutSwitch();
+    expect(single).toHaveClass('is-tip-suppressed');
+    fireEvent.pointerEnter(single);
+    expect(single).not.toHaveClass('is-tip-suppressed');
+
+    fireEvent.click(single);
+    shortcutSwitch();
+    expect(single).toHaveClass('is-tip-suppressed');
+    fireEvent.click(single);
+    expect(single).not.toHaveClass('is-tip-suppressed');
+    expect(armed()).toBe('single');
+  });
+
+  it('快捷键切回某工具时清掉它的失效标记', () => {
+    setup();
+    const single = tool('单键');
+    fireEvent.click(single);
+    shortcutSwitch();
+    expect(single).toHaveClass('is-tip-suppressed');
+    expect(armed()).toBe('curve');
+
+    shortcutSwitch();
+    expect(armed()).toBe('single');
+    expect(single).not.toHaveClass('is-tip-suppressed');
   });
 });

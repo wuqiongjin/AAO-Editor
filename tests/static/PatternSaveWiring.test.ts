@@ -49,4 +49,9 @@ describe('issue 185 · 工作台接线', () => {
     expect(page).toContain('usePatternLibrary()');
     expect(page).toContain('useSaveSelectionPattern(patternLibrary)');
   });
+
+  it('issue 261 · 抽屉以 open={restoreEnabled && drawerOpen} 保活挂载，不以 drawerOpen 卸载且收藏快捷键不受影响', () => {
+    expect(page).not.toMatch(/drawerOpen\s*&&\s*\(?\s*<PatternLibraryDrawer/);
+    expect(page).toMatch(/<PatternLibraryDrawer[\s\S]*?open=\{restoreEnabled\s*&&\s*drawerOpen\}/);
+  });
 });

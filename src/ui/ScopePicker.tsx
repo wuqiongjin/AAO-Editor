@@ -15,11 +15,11 @@ import { createPortal } from 'react-dom';
 import { ChevronDown, FolderOpen, Lock, Search } from 'lucide-react';
 import { t } from '../i18n';
 import { useDismissOnOutside } from './useDismissOnOutside';
+import { PANEL_TARGET_W, panelLayoutFor } from './panelLayout';
+import { usePanelFollow } from './usePanelFollow';
 import { displayProjectName } from '../project/ui/projectUi';
-// 浮层复用菜单壳（`.pp-menu__panel.is-portaled`）。它目前定义在
-// ProjectsPage.css 里，所以显式 import 进来——照 ChartSwitcher 的做法，别指望"反正工程管理页
-// 一定先挂载"。把菜单壳摘进 ui.css 才是正解，属另一次清理。
-import '../pages/projects/ProjectsPage.css';
+// 浮层复用菜单壳（`.pp-menu__panel.is-portaled`）。票 288 起壳定义在 `ui.css`
+// （原在 ProjectsPage.css；下沉后不必再拉整页样式）。
 import './ui.css';
 
 /** 切换器列表里的一项：只需身份 + 音频摘要 + 锁（不放封面——这条是"选作用域"，不是"挑作品"） */
@@ -45,38 +45,9 @@ export interface ScopePickerProps {
   align?: 'left' | 'right';
 }
 
-/** 面板目标宽度（CSS px）：空间够时用这个 */
-const PANEL_TARGET_W = 288;
-/** 面板宽度下限：收窄也别比这更窄（再窄搜索框没法用） */
-const PANEL_FLOOR_W = 160;
-/** 面板离视口边缘的留白 */
-const VIEWPORT_MARGIN = 8;
-
-/**
- * 面板定位：贴触发钮哪条边由 `align` 定（2026-10-05 用户定案——预览页工具栏左簇 → 左对齐，
- * 音频页区块头右侧 → 右对齐）。**贴边一侧钉死不动**，另一侧放不下时收窄面板宽度（下限
- * `PANEL_FLOOR_W`）——v1「钳平」与 v2「翻转」都让位置背离触发钮，已被验收否掉。
- * 内联 width + minWidth:0 覆盖 CSS（`.pp-menu__panel{min-width:200}` 因注入顺序压过
- * `.scope-panel{min-width:288}`，曾让面板实测只有 237px）。
- */
-function panelLayoutFor(
-  rect: { left: number; right: number; bottom: number },
-  align: 'left' | 'right',
-) {
-  const top = rect.bottom + 4;
-  if (align === 'right') {
-    const right = Math.min(window.innerWidth - VIEWPORT_MARGIN, rect.right);
-    const width = Math.min(PANEL_TARGET_W, Math.max(PANEL_FLOOR_W, right - VIEWPORT_MARGIN));
-    return { top, left: Math.max(VIEWPORT_MARGIN, right - width), width };
-  }
-  const left = Math.max(VIEWPORT_MARGIN, rect.left);
-  const width = Math.min(PANEL_TARGET_W, Math.max(PANEL_FLOOR_W, window.innerWidth - left - VIEWPORT_MARGIN));
-  // 连下限都放不下时（触发钮贴视口右缘）才把面板往左推——牺牲左对齐换不溢出
-  const finalLeft = left + width <= window.innerWidth - VIEWPORT_MARGIN
-    ? left
-    : window.innerWidth - VIEWPORT_MARGIN - width;
-  return { top, left: finalLeft, width };
-}
+// 定位算法在 `panelLayout.ts`（与 SearchPicker 共用）。内联 width + minWidth:0 覆盖 CSS
+// （`.pp-menu__panel{min-width:200}` 因注入顺序压过 `.scope-panel{min-width:288}`，
+// 曾让面板实测只有 237px）。
 
 export default function ScopePicker({
   scopeId, currentId, scopeName, options, onPick, align = 'left',
@@ -108,35 +79,8 @@ export default function ScopePicker({
     setOpen(!open);
   }, [open, computePos]);
 
-  // 开着时跟随触发钮：伸缩窗口会让触发钮随布局移动，不重新量的话面板停在旧位置、与触发钮脱节
-  // （2026-10-05 音频页验收报，图 2 的形态）。
-  //
-  // 为什么要跨帧补测（2026-10-05 音频页验收，最大化窗口不跟随）：触发钮的位置不是 resize 事件
-  // 当帧就落定的——AppPageShell 的内容壳几何由 ResizeObserver 在布局后**异步**写 --aps-* 变量，
-  // window.resize 先于它派发。当帧量到的是旧几何；拖拽伸缩时 resize 连发、下一发就纠偏（慢一拍
-  // 肉眼无感），而最大化是**单发** resize，量旧了之后没人再量，面板就永久停在旧位（复现：
-  // 916→1900 一次性放大，面板停在旧坐标不动）。跨两帧补测覆盖 RO 落定（第一帧）与极端情况下的
-  // 再落定（第二帧）；等值守卫让补测不制造冗余重渲。
-  useEffect(() => {
-    if (!open) return;
-    let raf1 = 0;
-    let raf2 = 0;
-    const onResize = () => {
-      computePos();
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-      raf1 = requestAnimationFrame(() => {
-        computePos();
-        raf2 = requestAnimationFrame(computePos);
-      });
-    };
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-    };
-  }, [open, computePos]);
+  // 开着时跟随触发钮（伸缩窗口 / 最大化）：细节见 `usePanelFollow` 的头注释。
+  usePanelFollow(open, computePos);
 
   // 打开即聚焦搜索框（显式 focus，不用挂载期隐式抢焦点）
   useEffect(() => {

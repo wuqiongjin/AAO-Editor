@@ -23,8 +23,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     // chart-preview 03：二进制另存（宽图 PNG；07 的视频导出复用）。收 Uint8Array + 建议文件名 + mime，
     // 每次弹系统保存对话框，不记路径。浏览器侧没有这条桥，降级 Blob + <a download>。
+    // 票 96：长视频走**流式落盘会话**（open 先弹保存框 / write(offset) 写目标旁的 .part /
+    // commit 原子改名 / abort 删 .part）——成片不整块过 IPC，静态宽图仍走 saveBinary 不变。
     preview: {
         saveBinary: (payload) => ipcRenderer.invoke('preview:saveBinary', payload),
+        openVideoStream: (payload) => ipcRenderer.invoke('preview:openVideoStream', payload),
+        writeVideoStream: (payload) => ipcRenderer.invoke('preview:writeVideoStream', payload),
+        commitVideoStream: (payload) => ipcRenderer.invoke('preview:commitVideoStream', payload),
+        abortVideoStream: (sessionId) => ipcRenderer.invoke('preview:abortVideoStream', sessionId),
     },
     // issue 117 + 19：数据根（不进设置对象）。open = 打开目录；change = 搬家；claim = 认领已有根。
     dataRoot: {

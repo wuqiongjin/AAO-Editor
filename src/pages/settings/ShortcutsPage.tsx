@@ -260,6 +260,9 @@ export default function ShortcutsPage() {
                 <span className="shortcut-group">{t(`tool.cat.${f.category}` as MessageKey)}</span>
                 <strong className="shortcut-fn-name">
                   <span>{t(f.label as MessageKey)}</span>
+                  {f.id === 'execMirrorVertical' && (
+                    <span className="shortcut-inline-note">{t('shortcuts.mirrorVertical.webNote')}</span>
+                  )}
                   {f.id === 'beatSnapCycle' && (
                     <button
                       className="shortcut-gear-btn"

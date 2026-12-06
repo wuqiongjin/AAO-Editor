@@ -41,4 +41,20 @@ describe('issue 186 · 页面接线', () => {
   it('片段粘贴胶囊挂在画布区（与曲线胶囊同级）', () => {
     expect(page).toContain('<PatternPastePill />');
   });
+
+  it('issue 261 · 片段库抽屉接入空闲预热与 hidden 保活（不再条件挂载）', () => {
+    expect(page).not.toMatch(/drawerOpen\s*&&\s*\(?\s*<PatternLibraryDrawer/);
+    expect(page).toMatch(/<PatternLibraryDrawer[\s\S]*?open=\{restoreEnabled\s*&&\s*drawerOpen\}/);
+
+    const drawer = readStripped('src/pages/workspace/PatternLibraryDrawer.tsx');
+    expect(drawer).toMatch(/useWorkspacePrewarmMount/);
+    expect(drawer).toMatch(/hidden=\{!open\}/);
+
+    const drawerCss = readStripped('src/pages/workspace/PatternLibraryDrawer.css');
+    expect(drawerCss).toMatch(/\.pld\[hidden\]\s*\{[^}]*display:\s*none/);
+
+    const thumb = readStripped('src/pages/workspace/PatternThumbnail.tsx');
+    expect(thumb).toContain('enqueueThumbnailPaint');
+    expect(thumb).toContain('THUMBNAIL_MAX_PER_FRAME');
+  });
 });

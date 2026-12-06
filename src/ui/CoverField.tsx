@@ -17,9 +17,15 @@ export interface CoverFieldProps {
   /** 既有封面的预览 URL（调用方开好 objectURL）；新选的 File 由本组件自己开 */
   previewUrl?: string | null;
   onChange: (next: CoverValue) => void;
+  /** 只读（票 67）：已上传/待确认谱面锁住封面时，不给「添加 / 更换 / 清除」控件 */
+  readOnly?: boolean;
+  /** 只读原因（票 67）：只读时点封面弹 toast 说明，不再常驻一行提示 */
+  lockedToast?: string;
 }
 
-export default function CoverField({ label, value, previewUrl = null, onChange }: CoverFieldProps) {
+export default function CoverField({
+  label, value, previewUrl = null, onChange, readOnly = false, lockedToast,
+}: CoverFieldProps) {
   const pickedUrl = useEphemeralCoverUrl(value instanceof File ? value : undefined);
   // 三态自洽：'clear' 由本组件自己吃掉（调用方不必再为清除而把 previewUrl 置空）；
   // 新选的 File 用自己那份 URL 盖住既有封面。
@@ -28,11 +34,12 @@ export default function CoverField({ label, value, previewUrl = null, onChange }
   return (
     <div className="cover-field" role="group" aria-label={label}>
       <CoverCard
-        editable
+        editable={!readOnly}
         hasCover={!!preview}
         coverUrl={preview}
         busy={false}
         required={false}
+        lockedToast={readOnly ? lockedToast : undefined}
         onPick={onChange}
         onClear={() => onChange('clear')}
       />

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Clock3, FileAudio, FolderOpen, Lock, Music2, Play, SlidersHorizontal, Upload, Volume2 } from 'lucide-react';
 import AppPageShell from '../../layouts/AppPageShell';
 import EmptyState from '../../ui/EmptyState';
+import NumberField from '../../ui/NumberField';
 import ScopePicker from '../../ui/ScopePicker';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import { useAppNav } from '../../layouts/AppNav';
@@ -278,17 +279,15 @@ function AudioSection({ active }: { active: boolean }) {
           </div>
         </div>
         <div className="duration-field">
-          <input
-            type="number"
+          <NumberField
+            stepper
             min={1}
             max={MAX_DURATION_SECONDS}
+            step={1}
             value={Math.round(view.durationSeconds)}
             readOnly={locked || hasAudio}
-            onChange={(e) => {
-              if (locked) return;
-              const v = parseFloat(e.target.value);
-              if (!isNaN(v) && v > 0) changeDuration(clampChartDuration(v));
-            }}
+            ariaLabel={t('audio.duration')}
+            onCommit={(seconds) => changeDuration(clampChartDuration(seconds))}
           />
           <span>{t('audio.seconds')}</span>
         </div>

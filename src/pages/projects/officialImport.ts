@@ -57,7 +57,8 @@ export function createOfficialImportSource(
     },
 
     async cover(input) {
-      const staged = await fetchOfficialCover(transport, input.song);
+      // 票 66：用户主动导入要真打一发 —— 背景取图留下的坏图负缓存不该挡住「平台已恢复」的封面
+      const staged = await fetchOfficialCover(transport, input.song, { bypassNegativeCache: true });
       return staged ? { path: staged.path, name: coverFileName(input.song) } : null;
     },
 

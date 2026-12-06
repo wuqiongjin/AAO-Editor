@@ -18,8 +18,6 @@ on:
 
 permissions:
   contents: read # 只读：本 workflow 不写仓库任何内容
-  pages: write # 部署到 GitHub Pages
-  id-token: write # deploy-pages 用 OIDC 换部署凭据
 
 # Pages 部署串行：进行中的发布不被后来者取消（cancel-in-progress: false），
 # 否则一次手滑的 dispatch 会把正在写的站点掐一半。
@@ -32,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false # 构建 job 不 push / 不签发 OIDC
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -106,5 +106,9 @@ jobs:
     needs: build
     environment: github-pages
     runs-on: ubuntu-latest
+    # Pages 写权限与 OIDC 只给真正部署的 job（build 只跑 npm ci / 构建）
+    permissions:
+      pages: write
+      id-token: write
     steps:
       - uses: actions/deploy-pages@v4

@@ -42,7 +42,7 @@ const {
 } = require('./assets/assetProtocol.cjs');
 const { createThumbMaker, createImageValidator } = require('./assets/assetThumbnails.cjs');
 const { registerBackgroundSkinIpc } = require('./assets/backgroundSkin.cjs');
-const { registerPreviewIpc } = require('./assets/previewExport.cjs');
+const { registerPreviewIpc, cleanupResidualVideoPartsSync } = require('./assets/previewExport.cjs');
 const { t, registerI18nIpc } = require('./foundation/i18n.cjs');
 const { createAppLog, registerAppLogIpc } = require('./diagnostics/appLog.cjs');
 const { registerDiagnosticsExportIpc } = require('./diagnostics/diagnosticsExport.cjs');
@@ -114,6 +114,9 @@ registerBackgroundSkinIpc(ipcMain, { currentDataRoot });
 registerPatternLibraryIpc(ipcMain, { ...saveDialogDeps, currentDataRoot });
 registerChartCodeExportIpc(ipcMain, saveDialogDeps);
 registerPreviewIpc(ipcMain, saveDialogDeps);
+// 票 99：app.quit() 不会等流式会话的异步清理跑完；退出时同步删掉目标目录旁的 .part。
+// 只 unlink、不关在途句柄（fd 由进程退出回收），也不阻塞 quitAndInstall。
+process.on('exit', cleanupResidualVideoPartsSync);
 
 // ---------------------------------------------------------------------------
 // 3. 窗体 OS chrome 与语言（issue 126 / 128）：主题状态留在 window/windowChrome.cjs。

@@ -190,4 +190,45 @@ describe('architecture-refactor 09 · 谱面视口会话（DOM 不变量行为�
     expect(setScrollY).toHaveBeenCalledTimes(1);
     expect(setScrollY).toHaveBeenCalledWith(expected18);
   });
+
+  it('issue 292 · 非 Ctrl 滚轮触发的 scroll 传 wheel；pointerdown 或 Ctrl+滚轮后传 scrollbar', () => {
+    const { box, setScrollY, host, layout } = mount(30);
+    act(() => { box.session!.onCanvasScrollChange(300, SCROLL_HEIGHT); });
+    setScrollY.mockClear();
+
+    // 1) 普通 wheel 后触发 scroll → 'wheel'
+    act(() => {
+      fireEvent.wheel(host, { deltaY: -120 });
+      layout.writeScrollTop(120);
+      fireEvent.scroll(host);
+    });
+    expect(setScrollY).toHaveBeenLastCalledWith(expect.any(Number), 'wheel');
+
+    // 2) pointerdown 或 mousedown（Chromium 点击原生滚动条常只派发 mousedown）均清零滚轮窗口 → 立刻走 'scrollbar'
+    setScrollY.mockClear();
+    act(() => {
+      fireEvent.pointerDown(host);
+      layout.writeScrollTop(60);
+      fireEvent.scroll(host);
+    });
+    expect(setScrollY).toHaveBeenLastCalledWith(expect.any(Number), 'scrollbar');
+
+    setScrollY.mockClear();
+    act(() => {
+      fireEvent.wheel(host, { deltaY: -120 });
+      fireEvent.mouseDown(host);
+      layout.writeScrollTop(40);
+      fireEvent.scroll(host);
+    });
+    expect(setScrollY).toHaveBeenLastCalledWith(expect.any(Number), 'scrollbar');
+
+    // 3) Ctrl+wheel（缩放）不置位滚轮滚动标记 → 后续 scroll 走 'scrollbar'
+    setScrollY.mockClear();
+    act(() => {
+      fireEvent.wheel(host, { deltaY: -120, ctrlKey: true });
+      layout.writeScrollTop(20);
+      fireEvent.scroll(host);
+    });
+    expect(setScrollY).toHaveBeenLastCalledWith(expect.any(Number), 'scrollbar');
+  });
 });

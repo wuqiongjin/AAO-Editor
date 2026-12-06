@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { repoRoot } from '@/tests/support/source';
-import type { ChartNote, SlideNote } from '@/src/chart/types';
+import type { ChartNote, SlideNote, SelectionItem } from '@/src/chart/types';
 import { ChartGeometry } from '@/src/chart/geometry/ChartGeometry';
 import {
   resolvePressIntent, resolveReleaseIntent, penAppendSamples,
@@ -28,7 +28,7 @@ import {
   curveChainClickOps, execCurveOps, normalizeCurveConfig, placeSpanWithCombination,
   resolveLastTemplateId, spanParamFromCurveConfig, type CurveConfig, type CurveDraft,
 } from '@/src/chart/editing/CurveTool';
-import { effectiveSpanParams, countVisibleNodes } from '@/src/chart/editing/SpanCurve';
+import { effectiveSpanParams, countVisibleNodes, regenerateSpan } from '@/src/chart/editing/SpanCurve';
 import { shapeTemplateById } from '@/src/chart/editing/ShapeTemplates';
 import { mirrorNote } from '@/src/chart/editing/NoteEditing';
 import { mirrorLane } from '@/src/chart/editing/NoteEditing';
@@ -110,6 +110,47 @@ describe('issue 09 · 按下仲裁：曲线工具态 = 画笔优先（ADR-0008 �
     const intent = resolvePressIntent({ ...base, cx: p.x, cy: p.y, onMarker: true, armedTool: 'curve', deps: { geometry, viewport, beatDisplay: 4, notes: [] } });
     expect(intent.kind).toBe('marquee');
   });
+
+  // issue 282：草稿态第二击不是起笔 —— 无 Shift、未点中选区/标记线时按 curveClick 处理
+  it('有 curveDraft 时无 Shift 按下 ≠ pen（走 curveClick，带锁定落点）', () => {
+    const p = at(3, 2);
+    const intent = resolvePressIntent({
+      ...base, cx: p.x, cy: p.y, armedTool: 'curve', hasCurveDraft: true,
+      deps: { geometry, viewport, beatDisplay: 4, notes: [] }, selectedItems: [],
+    });
+    expect(intent.kind).toBe('curveClick');
+    if (intent.kind === 'curveClick') {
+      expect(intent.pos).toMatchObject({ lane: 3, beat: 2 });
+    }
+  });
+
+  it('有 curveDraft 但落点非法（轨道外）→ curveClick 且锁定落点 null（交给单击路径清草稿）', () => {
+    const { trackBgX } = geometry.trackGeometry(viewport.scale);
+    const intent = resolvePressIntent({
+      ...base, cx: trackBgX - 5, cy: 20, armedTool: 'curve', hasCurveDraft: true,
+      deps: { geometry, viewport, beatDisplay: 4, notes: [] }, selectedItems: [],
+    });
+    expect(intent.kind).toBe('curveClick');
+    if (intent.kind === 'curveClick') expect(intent.pos).toBeNull();
+  });
+
+  it('有 curveDraft 但 Shift 按下 → 交还既有仲裁（空白 = 框选，不起画笔）', () => {
+    const p = at(3, 8);
+    const intent = resolvePressIntent({
+      ...base, cx: p.x, cy: p.y, shiftKey: true, armedTool: 'curve', hasCurveDraft: true,
+      deps: { geometry, viewport, beatDisplay: 4, notes: [] }, selectedItems: [],
+    });
+    expect(intent.kind).toBe('marquee');
+  });
+
+  it('有 slideBuffer 而无 curveDraft → 仍为 pen（Q9 只判 curveDraft）', () => {
+    const p = at(3, 2);
+    const intent = resolvePressIntent({
+      ...base, cx: p.x, cy: p.y, armedTool: 'curve', hasCurveDraft: false,
+      deps: { geometry, viewport, beatDisplay: 4, notes: [] }, selectedItems: [],
+    });
+    expect(intent.kind).toBe('pen');
+  });
 });
 
 describe('issue 09 · 画笔采样（beat 单调 = 数据模型硬约束；方向锁定）', () => {
@@ -135,6 +176,8 @@ describe('issue 09 · 画笔采样（beat 单调 = 数据模型硬约束；方�
     expect(penAppendSamples({ beat: 1.5, lane: 3 }, { beat: 2, lane: 1 }, 0.25, -1).samples).toEqual([]);
     // 尚未落采样（|delta| < step）→ 方向保持未定
     expect(penAppendSamples({ beat: 1, lane: 0 }, { beat: 1.1, lane: 2 }, 0.25, 0)).toEqual({ samples: [], dir: 0 });
+    // 纯横向零拍差 → 方向同样保持未定（不得误锁正向 1）
+    expect(penAppendSamples({ beat: 1, lane: 0 }, { beat: 1, lane: 2 }, 0.25, 0)).toEqual({ samples: [], dir: 0 });
   });
 
   it('lane 钳制 0..6（自由段小数但不越界）', () => {
@@ -817,6 +860,181 @@ describe('issue 09 验收 #9 · 执行-曲线（execCurveOps，Shift+W）', () =
   });
 });
 
+describe('issue 275 · 点/悬停既有滑条段（草稿优先、无变化不发 setNotes、轨外段执行键）', () => {
+  const target: SlideNote = { type: 'Slide', connections: [{ beat: 1, lane: 0 }, { beat: 2, lane: 4 }] };
+  const regionHit = { kind: 'slideRegion' as const, noteIndex: 1, connIndex: 0 };
+
+  it('已挂首击锚点时第二击落在既有滑条段上 = 两击成条并清草稿，不改写下方既有段', () => {
+    const draft: CurveDraft = { points: [{ beat: 4, lane: 2, subBeat: 0 }], params: {}, noteIndex: null };
+    const ops = input({
+      notes: [bpmAt0, target], hit: regionHit, pos: { beat: 6, lane: 5 }, curveDraft: draft,
+    });
+    const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
+    const slides = setNotes.notes.filter((n) => n.type === 'Slide') as SlideNote[];
+    expect(slides).toHaveLength(2);
+    // 下方的既有滑条原样保留（没有被按当前配置重烘焙）
+    expect(slides[0]).toEqual(target);
+    // 第二击 = 草稿锚点 → 光标落点成条，参数 = 当前配置
+    const made = slides[1]!;
+    expect(made.connections[0]).toMatchObject({ beat: 4, lane: 2 });
+    expect(made.connections.at(-1)).toMatchObject({ beat: 6, lane: 5 });
+    expect(effectiveSpanParams(made)[0]).toEqual({ kind: 'easing', ...CFG });
+    expect(ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('无草稿锚点时对已具相同参数的段重复点击 = 只清选区、不发 setNotes（保 pristine）', () => {
+    const seeded = regenerateSpan(target, 0, spanParamFromCurveConfig(CFG), 4);
+    const ops = input({
+      notes: [bpmAt0, seeded], hit: regionHit, pos: { beat: 9, lane: 0 }, curveDraft: null,
+    });
+    expect(ops).toEqual([{ t: 'setSelection', items: [] }]);
+  });
+
+  it('Shift+W 在轨外大弧段上（cursor=null）但命中合法 slideRegion = 照常重应用', () => {
+    const ops = execCurveOps({
+      notes: [bpmAt0, target], selectedItems: [], cursor: null, slideBuffer: null,
+      chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG, hit: regionHit,
+    });
+    const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
+    const edited = setNotes.notes[1] as SlideNote;
+    expect(effectiveSpanParams(edited)[0]).toEqual({ kind: 'easing', ...CFG });
+  });
+});
+
+describe('issue 276 · 选区批量档的草稿清理与组合后下标（自检 3）', () => {
+  it('命中选区内走批量档时清掉挂起的曲线草稿（不留悬空锚点）', () => {
+    const notes: ChartNote[] = [
+      bpmAt0,
+      { type: 'Single', beat: 1, lane: 1, subBeat: 0 },
+      { type: 'Single', beat: 2, lane: 2, subBeat: 0 },
+    ];
+    const draft: CurveDraft = { points: [{ beat: 5, lane: 3, subBeat: 0 }], params: {}, noteIndex: null };
+    const ops = input({
+      notes, hit: { kind: 'note', noteIndex: 1 }, pos: { beat: 1, lane: 1 }, curveDraft: draft,
+      selectedItems: [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }],
+    });
+    expect(ops.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('无草稿时批量档不额外发 setCurveBuffer（不制造空 op）', () => {
+    const notes: ChartNote[] = [
+      bpmAt0,
+      { type: 'Single', beat: 1, lane: 1, subBeat: 0 },
+      { type: 'Single', beat: 2, lane: 2, subBeat: 0 },
+    ];
+    const ops = input({
+      notes, hit: { kind: 'note', noteIndex: 1 }, pos: { beat: 1, lane: 1 }, curveDraft: null,
+      selectedItems: [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }],
+    });
+    expect(ops.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(ops.some((o) => o.t === 'setCurveBuffer')).toBe(false);
+  });
+
+  it('issue 279：slideRegion 也是触碰来源——与另一来源同选时整条入链（不再"存活"成第二条）', () => {
+    const filler = (beat: number): ChartNote => ({ type: 'Single', beat, lane: 1, subBeat: 0 });
+    const touched: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 4, subBeat: 0 }],
+    };
+    const notes: ChartNote[] = [
+      bpmAt0, filler(2), filler(3), filler(4), filler(5), // 0..4（不被选）
+      { type: 'Single', beat: 10, lane: 2, subBeat: 0 },  // 5：可组合来源
+      { type: 'Single', beat: 11, lane: 3, subBeat: 0 },  // 6：可组合来源
+      filler(12), filler(13),                             // 7 / 8
+      touched,                                            // 9：slideRegion 入选 = 触碰来源
+    ];
+    const items: SelectionItem[] = [
+      { kind: 'note', noteIndex: 5 }, { kind: 'note', noteIndex: 6 },
+      { kind: 'slideRegion', noteIndex: 9, connIndex: 0 },
+    ];
+    const ops = boxSelectOps('curve', notes, items, [], CFG, 4);
+    const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
+    const slides = setNotes.notes.filter((n) => n.type === 'Slide') as SlideNote[];
+    expect(slides).toHaveLength(1); // 来源全部入链，无"未被消耗的既有滑条"
+    const combined = slides[0]!;
+    expect(combined.connections.filter((c) => !c.hidden).map((c) => [c.beat, c.lane]))
+      .toEqual([[10, 2], [11, 3], [20, 0], [24, 4]]);
+    // 新连段 + 本次明确选中的既有段（20→24）都刷当前配置
+    expect(Object.keys(effectiveSpanParams(combined)).sort()).toEqual(['0', '1', '2']);
+  });
+});
+
+// issue 278：Shift+W（execCurveOps）选区 ≥2 批量生效时对齐 Ctrl+E / curveToolClickOps 清草稿；
+// 无实际变更则保留草稿，用户可继续连点。
+describe('issue 278 · execCurveOps 批量档的曲线草稿清理', () => {
+  const draft = (): CurveDraft => ({ points: [{ beat: 5, lane: 3, subBeat: 0 }], params: {}, noteIndex: null });
+
+  it('选区 ≥2 且实际产生变更（ops 非空）→ 追加 setCurveBuffer: null', () => {
+    const notes: ChartNote[] = [
+      bpmAt0,
+      { type: 'Single', beat: 1, lane: 1, subBeat: 0 },
+      { type: 'Single', beat: 2, lane: 2, subBeat: 0 },
+    ];
+    const ops = execCurveOps({
+      notes, selectedItems: [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }],
+      cursor: { beat: 2, lane: 2 }, slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: draft(), curveConfig: CFG, hit: null,
+    });
+    expect(ops.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+
+  it('选区 ≥2 但无实际变更（ops 为空）→ 保留草稿，不制造清理 op', () => {
+    const base: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 20, lane: 0, subBeat: 0 }, { beat: 24, lane: 6, subBeat: 0 }],
+    };
+    const seeded = regenerateSpan(base, 0, spanParamFromCurveConfig(CFG), 4) as SlideNote;
+    const ops = execCurveOps({
+      notes: [bpmAt0, seeded],
+      selectedItems: [
+        { kind: 'slideRegion', noteIndex: 1, connIndex: 0 },
+        { kind: 'slideNode', noteIndex: 1, connIndex: 0 },
+      ],
+      cursor: null, slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: draft(), curveConfig: CFG, hit: null,
+    });
+    expect(ops).toEqual([]);
+  });
+
+  it('与 slideBuffer 互斥：已有 slideBuffer 时挂起 curveDraft 一并清除 slideBuffer', () => {
+    const buf = { beat: 4, lane: 1, subBeat: 0 };
+    expect(execCurveOps({
+      notes: [bpmAt0], selectedItems: [], cursor: { beat: 2, lane: 3 }, chartEndBeat: 16, beatDisplay: 4,
+      slideBuffer: buf, lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG, hit: null,
+    })).toEqual([
+      { t: 'setCurveBuffer', draft: { points: [{ beat: 2, lane: 3, subBeat: 0 }], params: {}, noteIndex: null } },
+      { t: 'setSelection', items: [] },
+      { t: 'setSlideBuffer', point: null },
+    ]);
+    expect(input({ notes: [bpmAt0], pos: { beat: 2, lane: 3 }, slideBuffer: buf })).toEqual([
+      { t: 'setCurveBuffer', draft: { points: [{ beat: 2, lane: 3, subBeat: 0 }], params: {}, noteIndex: null } },
+      { t: 'setSelection', items: [] },
+      { t: 'setSlideBuffer', point: null },
+    ]);
+  });
+
+  it('curveToolClickOps：已挂草稿但 curveConfig 为 null → 安全清草稿与选区且不抛异常（issue 284 #4）', () => {
+    const ops = clickOps({
+      tool: 'curve',
+      notes: [bpmAt0],
+      hit: null,
+      pos: { beat: 4, lane: 2 },
+      slideBuffer: null,
+      lastBpm: 120,
+      clipboard: [],
+      chartEndBeat: 16,
+      beatDisplay: 4,
+      selectedItems: [{ kind: 'note', noteIndex: 0 }],
+      curveDraft: { points: [{ beat: 2, lane: 1, subBeat: 0 }], params: {}, noteIndex: null },
+      curveConfig: null,
+    });
+    expect(ops).toEqual([{ t: 'setCurveBuffer', draft: null }, { t: 'setSelection', items: [] }]);
+  });
+});
+
 describe('issue 09 四轮 · 画笔落子自动组合（placeSpanWithCombination）', () => {
   it('A→B 存在，画笔从 B 画到 C（自由段无参数）→ 合并 A→B→C；既有段参数按签名保留，新段为自由段', () => {
     // 既有：A(1,2) → B(3,4)，缓动段
@@ -836,7 +1054,7 @@ describe('issue 09 四轮 · 画笔落子自动组合（placeSpanWithCombination
       { beat: 4, lane: 2, hidden: true as const },
       { beat: 4.5, lane: 1, hidden: true as const },
     ];
-    const result = placeSpanWithCombination(notes, { beat: 3, lane: 4 }, { beat: 5, lane: 0 }, hidden, null, 4);
+    const result = placeSpanWithCombination(notes, { beat: 3, lane: 4 }, { beat: 5, lane: 0 }, hidden, null);
     const slides = result.filter((n) => n.type === 'Slide') as SlideNote[];
     expect(slides).toHaveLength(1);
     const merged = slides[0]!;
@@ -854,7 +1072,7 @@ describe('issue 09 四轮 · 画笔落子自动组合（placeSpanWithCombination
     const existing: SlideNote = { type: 'Slide', connections: [{ beat: 1, lane: 2, subBeat: 0 }, { beat: 2, lane: 3, subBeat: 0 }] };
     const result = placeSpanWithCombination(
       [bpmAt0, existing], { beat: 4, lane: 0 }, { beat: 5, lane: 1 },
-      [{ beat: 4.5, lane: 0.5, hidden: true }], null, 4,
+      [{ beat: 4.5, lane: 0.5, hidden: true }], null,
     );
     expect(result.filter((n) => n.type === 'Slide')).toHaveLength(2);
   });
@@ -881,5 +1099,292 @@ describe('issue 136 · 曲线放置接缝在 CurveTool，矩阵只调度', () =>
     expect(curveTool).toMatch(/export const spanParamFromCurveConfig/);
     expect(matrix).toMatch(/if \(tool === 'curve'\)/);
     expect(spanCurve).toMatch(/export function bakeSpanPoints/);
+  });
+});
+
+// ───────────────────────── issue 279：曲线工具按选区精确粒度 ─────────────────────────
+
+describe('issue 279 · 曲线子段粒度（slideRegion / 大弧闭包 / 孤立结点）', () => {
+  const CFG279: CurveConfig = { family: 'quad', type: 'in', precision: 16 };
+  const sineInOut = { kind: 'easing', family: 'sine', type: 'inOut', precision: 32 } as const;
+  const quadOut = { kind: 'easing', family: 'quad', type: 'out', precision: 16 } as const;
+  /** 3 可见结点 / 2 逻辑段：两段各带不同配方与既有 hidden 点 */
+  const multi = (): SlideNote => ({
+    type: 'Slide',
+    connections: [
+      { beat: 1, lane: 0 },
+      { beat: 1.5, lane: 1, hidden: true },
+      { beat: 2, lane: 2 },
+      { beat: 2.5, lane: 4, hidden: true },
+      { beat: 3, lane: 6 },
+    ],
+    spanParams: { visibleCount: 3, bySpan: { 0: sineInOut, 1: quadOut } },
+  });
+  /** 第二段（域内下标 2→4）的选区条目 */
+  const seg1: SelectionItem = { kind: 'slideRegion', noteIndex: 1, connIndex: 2 };
+
+  const editedFrom = (ops: ReturnType<typeof boxSelectOps>): SlideNote => {
+    const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
+    return setNotes.notes[1] as SlideNote;
+  };
+
+  const expectOnlySeg1 = (edited: SlideNote) => {
+    // 未选中 span0：既有 hidden 与配方原样
+    expect(effectiveSpanParams(edited)[0]).toEqual(sineInOut);
+    expect(edited.connections[1]).toEqual({ beat: 1.5, lane: 1, hidden: true });
+    // 选中 span1：换成当前配置（1 拍 × 1/16 → 15 个 hidden，原 (2.5,4) 被重烘焙替换）
+    expect(effectiveSpanParams(edited)[1]).toEqual({ kind: 'easing', ...CFG279 });
+    expect(edited.connections.filter((c) => c.hidden)).toHaveLength(1 + 15);
+  };
+
+  it('boxSelectOps：多段滑条只选 1 段 → 仅该段重烘焙，未选中段连接点与参数原样', () => {
+    expectOnlySeg1(editedFrom(boxSelectOps('curve', [bpmAt0, multi()], [seg1], [], CFG279, 4)));
+  });
+
+  it('curveToolClickOps：点选区内已选段 → 与框选同源（只刷该段）', () => {
+    const ops = clickOps({
+      tool: 'curve', notes: [bpmAt0, multi()], hit: seg1, pos: { beat: 9, lane: 0 },
+      slideBuffer: null, lastBpm: 120, clipboard: [], chartEndBeat: 16, beatDisplay: 4,
+      selectedItems: [seg1], curveDraft: null, curveConfig: CFG279,
+    });
+    expectOnlySeg1(editedFrom(ops));
+  });
+
+  it('execCurveOps：单选 1 个 slideRegion 直接生效（门槛 = 有选区）', () => {
+    const ops = execCurveOps({
+      notes: [bpmAt0, multi()], selectedItems: [seg1], cursor: { beat: 9, lane: 0 },
+      slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG279, hit: null,
+    });
+    expectOnlySeg1(editedFrom(ops));
+  });
+
+  it('大弧闭包：两端可见结点均入选（无 slideRegion）→ 仍只刷该逻辑段', () => {
+    const arc: SlideNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 0 },
+        { beat: 1.5, lane: 6, hidden: true }, // 弧顶鼓出选框外 → 选框里没有 slideRegion
+        { beat: 2, lane: 0 },
+        { beat: 3, lane: 2 },
+      ],
+      spanParams: { visibleCount: 3, bySpan: { 0: sineInOut } },
+    };
+    const items: SelectionItem[] = [
+      { kind: 'slideNode', noteIndex: 1, connIndex: 0 },
+      { kind: 'slideNode', noteIndex: 1, connIndex: 2 },
+    ];
+    const edited = editedFrom(boxSelectOps('curve', [bpmAt0, arc], items, [], CFG279, 4));
+    expect(effectiveSpanParams(edited)[0]).toEqual({ kind: 'easing', ...CFG279 });
+    // 第二段（2→3）完全未被波及：无参数、无 hidden
+    expect(effectiveSpanParams(edited)[1]).toBeUndefined();
+    expect(edited.connections.filter((c) => c.hidden)).toHaveLength(15);
+    expect(edited.connections.at(-1)).toMatchObject({ beat: 3, lane: 2 });
+  });
+
+  it('仅孤立 slideNode（不覆盖任何段两端）→ 框选与 Shift+W 均无事发生，不误挂锚点', () => {
+    const items: SelectionItem[] = [{ kind: 'slideNode', noteIndex: 1, connIndex: 2 }]; // 中间结点
+    expect(boxSelectOps('curve', [bpmAt0, multi()], items, [], CFG279, 4)).toEqual([]);
+    expect(execCurveOps({
+      notes: [bpmAt0, multi()], selectedItems: items, cursor: { beat: 9, lane: 0 },
+      slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [],
+      curveDraft: { points: [{ beat: 5, lane: 3, subBeat: 0 }], params: {}, noteIndex: null },
+      curveConfig: CFG279, hit: null,
+    })).toEqual([]);
+  });
+});
+
+describe('issue 279 · Shift+W 选区门槛（>0）与不回落', () => {
+  it('单选 1 颗单键 → []（不再无视选区在光标处挂锚点）', () => {
+    const notes: ChartNote[] = [bpmAt0, { type: 'Single', beat: 1, lane: 1, subBeat: 0 }];
+    expect(execCurveOps({
+      notes, selectedItems: [{ kind: 'note', noteIndex: 1 }], cursor: { beat: 3, lane: 4 },
+      slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG, hit: null,
+    })).toEqual([]);
+  });
+
+  it('单选 1 整条滑条（Ctrl+左键）→ 全部逻辑段刷当前配置', () => {
+    const target: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 1, lane: 0 }, { beat: 2, lane: 2 }, { beat: 3, lane: 6 }],
+    };
+    const ops = execCurveOps({
+      notes: [bpmAt0, target], selectedItems: [{ kind: 'note', noteIndex: 1 }],
+      cursor: { beat: 9, lane: 0 }, slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG, hit: null,
+    });
+    const edited = (ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] }).notes[1] as SlideNote;
+    expect(Object.keys(effectiveSpanParams(edited)).sort()).toEqual(['0', '1']);
+  });
+
+  it('单选 1 段实际生效且挂起草稿 → 追加 setCurveBuffer: null', () => {
+    const target: SlideNote = { type: 'Slide', connections: [{ beat: 1, lane: 0 }, { beat: 2, lane: 4 }] };
+    const draft: CurveDraft = { points: [{ beat: 5, lane: 3, subBeat: 0 }], params: {}, noteIndex: null };
+    const ops = execCurveOps({
+      notes: [bpmAt0, target],
+      selectedItems: [{ kind: 'slideRegion', noteIndex: 1, connIndex: 0 }],
+      cursor: { beat: 9, lane: 0 }, slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: draft, curveConfig: CFG, hit: null,
+    });
+    expect(ops.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(ops).toContainEqual({ t: 'setCurveBuffer', draft: null });
+  });
+});
+
+describe('issue 279 · 组合（1=1）保参：新连段 + 选中既有段刷配置，未选中既有段保形保参', () => {
+  const CFG279: CurveConfig = { family: 'quad', type: 'in', precision: 16 };
+  const p0 = { kind: 'easing', family: 'sine', type: 'inOut', precision: 32 } as const;
+  const p1 = { kind: 'easing', family: 'quad', type: 'out', precision: 16 } as const;
+  const p2 = { kind: 'easing', family: 'cubic', type: 'in', precision: 64 } as const;
+  /** 3 段 SP 滑条 A(1,0)→B(2,0)→C(3,0)→D(4,0)，每段各带不同配方与既有 hidden */
+  const spine = (): SlideNote => ({
+    type: 'Slide',
+    connections: [
+      { beat: 1, lane: 0 },
+      { beat: 1.5, lane: 1, hidden: true },
+      { beat: 2, lane: 0 },
+      { beat: 2.5, lane: 2, hidden: true },
+      { beat: 3, lane: 0 },
+      { beat: 3.5, lane: 3, hidden: true },
+      { beat: 4, lane: 0 },
+    ],
+    spanParams: { visibleCount: 4, bySpan: { 0: p0, 1: p1, 2: p2 } },
+  });
+
+  const combinedSlide = (ops: ReturnType<typeof boxSelectOps>): SlideNote => {
+    const setNotes = ops.find((o) => o.t === 'setNotes') as { t: 'setNotes'; notes: ChartNote[] };
+    return setNotes.notes.find((n) => n.type === 'Slide') as SlideNote;
+  };
+
+  it('选中的既有段刷配置；未选中且未被切开的既有段保形保参；新连段刷配置', () => {
+    const notes: ChartNote[] = [bpmAt0, spine(), { type: 'Single', beat: 5, lane: 0, subBeat: 0 }];
+    const ops = boxSelectOps('curve', notes, [
+      { kind: 'note', noteIndex: 2 },                  // 组合来源
+      { kind: 'slideRegion', noteIndex: 1, connIndex: 0 }, // 明确选中 A→B
+    ], [], CFG279, 4);
+    const combined = combinedSlide(ops);
+    const params = effectiveSpanParams(combined);
+    expect(params[0]).toEqual({ kind: 'easing', ...CFG279 }); // 选中既有段 → 配置
+    expect(params[1]).toEqual(p1);                            // 未选中 intact → 原配方
+    expect(params[2]).toEqual(p2);
+    expect(params[3]).toEqual({ kind: 'easing', ...CFG279 }); // 新连段 D→单键(5)
+    // 保形：未选中段的既有 hidden 原位保留（链路重建会补 subBeat: 0）
+    expect(combined.connections).toContainEqual({ beat: 2.5, lane: 2, subBeat: 0, hidden: true });
+    expect(combined.connections).toContainEqual({ beat: 3.5, lane: 3, subBeat: 0, hidden: true });
+    expect(combined.connections.filter((c) => !c.hidden).map((c) => c.beat)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('单键插入既有 SP 段中间切开 → 两侧新段均重烘焙为当前配置，原段配方随签名消失', () => {
+    const notes: ChartNote[] = [bpmAt0, spine(), { type: 'Single', beat: 2.5, lane: 5, subBeat: 0 }];
+    const ops = boxSelectOps('curve', notes, [
+      { kind: 'note', noteIndex: 2 },
+      { kind: 'slideRegion', noteIndex: 1, connIndex: 2 }, // 选中 B→C（随后被单键切开）
+    ], [], CFG279, 4);
+    const combined = combinedSlide(ops);
+    const params = effectiveSpanParams(combined);
+    // A→B 与 C→D 仍未选中且 intact → 原配方
+    expect(params[0]).toEqual(p0);
+    expect(params[3]).toEqual(p2);
+    // B→单键、单键→C 均为新段 → 当前配置；B→C 的原配方不再存在
+    expect(params[1]).toEqual({ kind: 'easing', ...CFG279 });
+    expect(params[2]).toEqual({ kind: 'easing', ...CFG279 });
+    expect(Object.values(params)).not.toContainEqual(p1);
+    // 原段内的 hidden (2.5, lane 2) 已随切开消失
+    expect(combined.connections.some((c) => c.beat === 2.5 && c.lane === 2 && c.hidden)).toBe(false);
+  });
+
+  it('级联接合进来的未选中滑条保留原既有段参数（不被当前配置全刷）', () => {
+    const cascade: SlideNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 5, lane: 0 },
+        { beat: 5.5, lane: 2, hidden: true },
+        { beat: 6, lane: 0 },
+      ],
+      spanParams: { visibleCount: 2, bySpan: { 0: p1 } },
+    };
+    const notes: ChartNote[] = [bpmAt0, spine(), { type: 'Single', beat: 5, lane: 0, subBeat: 0 }, cascade];
+    const ops = boxSelectOps('curve', notes, [
+      { kind: 'note', noteIndex: 2 },
+      { kind: 'slideRegion', noteIndex: 1, connIndex: 0 },
+    ], [], CFG279, 4);
+    const combined = combinedSlide(ops);
+    const params = effectiveSpanParams(combined);
+    expect(params[0]).toEqual({ kind: 'easing', ...CFG279 }); // 选中既有段
+    expect(params[1]).toEqual(p1);                            // spine 未选中 intact
+    expect(params[2]).toEqual(p2);
+    expect(params[3]).toEqual({ kind: 'easing', ...CFG279 }); // 新连段 D→单键(5)
+    expect(params[4]).toEqual(p1);                            // 级联滑条 (5)→(6) intact → 原配方
+    expect(combined.connections.filter((c) => !c.hidden).map((c) => c.beat)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('issue 285 #4：curveToolClickOps 与 execCurveOps 对非单调 {kind:note} 滑条选区口径一致', () => {
+    const nonMono: SlideNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 3, lane: 0 },
+        { beat: 1, lane: 2 },
+        { beat: 2, lane: 4 },
+      ],
+    };
+    const notes: ChartNote[] = [bpmAt0, nonMono];
+    const sel: SelectionItem[] = [{ kind: 'note', noteIndex: 1 }];
+    const clickResult = clickOps({
+      tool: 'curve', notes, hit: { kind: 'slideNode', noteIndex: 1, connIndex: 0 },
+      pos: { beat: 3, lane: 0 }, slideBuffer: null, lastBpm: 120, clipboard: [],
+      chartEndBeat: 16, beatDisplay: 4, selectedItems: sel, curveDraft: null, curveConfig: CFG279,
+    });
+    const execResult = execCurveOps({
+      notes, selectedItems: sel, cursor: { beat: 3, lane: 0 },
+      slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG279, hit: null,
+    });
+    expect(clickResult).toEqual(execResult);
+
+    const hiddenSlide: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 1, lane: 1, hidden: true }, { beat: 2, lane: 2, hidden: true }],
+    };
+    const notesDeg: ChartNote[] = [bpmAt0, hiddenSlide, { type: 'Single', beat: 3, lane: 3, subBeat: 0 }];
+    const selDeg: SelectionItem[] = [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }];
+    const clickDeg = clickOps({
+      tool: 'curve', notes: notesDeg, hit: { kind: 'note', noteIndex: 2 },
+      pos: { beat: 3, lane: 3 }, slideBuffer: null, lastBpm: 120, clipboard: [],
+      chartEndBeat: 16, beatDisplay: 4, selectedItems: selDeg, curveDraft: null, curveConfig: CFG279,
+    });
+    const execDeg = execCurveOps({
+      notes: notesDeg, selectedItems: selDeg, cursor: { beat: 3, lane: 3 },
+      slideBuffer: null, chartEndBeat: 16, beatDisplay: 4,
+      lastBpm: 120, clipboard: [], curveDraft: null, curveConfig: CFG279, hit: null,
+    });
+    expect(clickDeg).toEqual(execDeg);
+    expect(clickDeg.some((o) => o.t === 'setNotes')).toBe(true);
+  });
+
+  it('issue 285 #6：重合端点滑条组合应用曲线时按源段身份定位，不因坐标签名碰撞误刷未选中同位段', () => {
+    const coincident: SlideNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1 },
+        { beat: 1.5, lane: 2, hidden: true },
+        { beat: 2, lane: 3 },
+        { beat: 1, lane: 1 },
+        { beat: 2, lane: 3 }, // span 2 与 span 0 端点坐标完全重合，但未选中且无参数
+      ],
+      spanParams: { visibleCount: 4, bySpan: { 0: p0 } },
+    };
+    const notes: ChartNote[] = [bpmAt0, coincident, { type: 'Single', beat: 4, lane: 4, subBeat: 0 }];
+    const ops = boxSelectOps('curve', notes, [
+      { kind: 'slideRegion', noteIndex: 1, connIndex: 0 }, // 只选中 span 0
+      { kind: 'note', noteIndex: 2 },
+    ], [], CFG279, 4);
+    const combined = combinedSlide(ops);
+    const params = effectiveSpanParams(combined);
+    expect(params[0]).toEqual({ kind: 'easing', ...CFG279 }); // 选中段 0 刷当前配置
+    expect(params[1]).toBeUndefined();                         // 未选中段 1 原样无参
+    expect(params[2]).toBeUndefined();                         // 未选中同位段 2 保持原样无参，不被误刷
+    expect(params[3]).toEqual({ kind: 'easing', ...CFG279 }); // 新连段 (2,3)→(4,4)
   });
 });

@@ -26,7 +26,7 @@
 import { trail } from '../../diagnostics/trail';
 import { assetRawUrl, assetThumbUrl } from '../assetUrls';
 import { dedupInflight, forwardAbortSignal } from '../inflight';
-import { normalizeLevelWindow } from '../levelWindow';
+import { isLevelWindowActive, levelInWindow, normalizeLevelWindow } from '../levelWindow';
 import { withRetry, type RetryNotice } from '../rateLimit';
 import { abortedRequest, invalidResponse, isJsonFromCache, markJsonFromCache, type CommunityTransport, type StagedBinary } from '../transport';
 import { communityAssetName } from './assetNames';
@@ -64,6 +64,12 @@ export interface PostPageQuery {
   force?: boolean;
   /** 取消信号：立即中断网络等待与重试，不写入 pageCache（票 57） */
   signal?: AbortSignal;
+  /**
+   * 调用方预期内的平台业务码（只豁免错误日志，控制流不变，见 `CommunityRequest.silentPlatformCodes`）。
+   * **只给账号名探测那一发用**：`username` 只认精确账号名，`roaring` 这类歌名同形的查询必然
+   * `REQUEST_INVALID`，那是探测的预期分支，不该记 ERROR（票 65）。主搜索 / 发布回查不传。
+   */
+  silentPlatformCodes?: string[];
 }
 
 /** 一页帖子候选；`total` 是平台侧过滤后的总数（翻页终点判断用它），`rawCount` 是本页原始条数（offset 游标，含被丢弃的条目） */
@@ -186,11 +192,13 @@ export function clearPostIdLookupCache(): void {
 /** POST post/list 单页原语（列表 / 搜索 / 分页都走它）：会话内缓存 + inflight 去重 */
 export async function fetchPostPage(
   transport: CommunityTransport,
-  { query, offset, limit = POST_PAGE_LIMIT, username, onRetry, force = false, signal }: PostPageQuery,
+  { query, offset, limit = POST_PAGE_LIMIT, username, onRetry, force = false, signal, silentPlatformCodes }: PostPageQuery,
 ): Promise<PostPage> {
   if (signal?.aborted) throw abortedRequest();
   const at = Math.max(0, Math.trunc(offset));
   const who = (username ?? '').trim();
+  // 缓存键**不含** silentPlatformCodes（票 65）：它不是数据维度，放进去会让同一页多存一份。
+  // 副作用：探测与真实 `username` 查询共用同一在飞 promise 时，是否记日志取决于谁先发起 —— 可接受。
   const key = pageKey(query.trim(), at, who);
   if (!force) {
     const cached = pageCache.get(key);
@@ -230,6 +238,7 @@ export async function fetchPostPage(
       // **深页不落盘**：offset 随新帖插入整体漂移，跨会话拼两个时刻的快照会把页码语义搞烂。
       ...(at === 0 ? { cacheable: true, freshFirst: true } : {}),
       ...(force ? { revalidate: true } : {}),
+      ...(silentPlatformCodes ? { silentPlatformCodes } : {}),
       signal: controller.signal,
     }),
     { policy: BESTDORI_RETRY_POLICY, onRetry, signal: controller.signal },
@@ -264,7 +273,7 @@ export async function fetchPostPage(
 }
 
 /** 「我自己的作品列表」的入参：查询词恒为空（那是搜索框的事）、谱师由调用方给 */
-export type MyPostsQuery = Partial<Omit<PostPageQuery, 'query' | 'username'>>;
+export type MyPostsQuery = Partial<Omit<PostPageQuery, 'query' | 'username' | 'silentPlatformCodes'>>;
 
 /**
  * 我自己的作品列表（票 10 能力 8）：同一份 `post/list`，只是带上 `username` 让**服务端**过滤。
@@ -375,9 +384,16 @@ async function probeAuthorAccount(
   signal?: AbortSignal,
 ): Promise<PostPage | null> {
   try {
-    // 只带这三项：`onRetry` / `force` 属于关键字那一路 —— 透传下去，探测的网络抖动
-    // 会点亮面板的「重试中」，而它的结果本来就会被丢掉
-    return await fetchPostPage(transport, { query: '', offset: 0, username: query, signal });
+    // 只带这几项：`onRetry` / `force` 属于关键字那一路 —— 透传下去，探测的网络抖动
+    // 会点亮面板的「重试中」，而它的结果本来就会被丢掉。
+    // `REQUEST_INVALID` = 账号不存在 / 平台不认，是探测的预期分支：只豁免错误日志（票 65）。
+    return await fetchPostPage(transport, {
+      query: '',
+      offset: 0,
+      username: query,
+      signal,
+      silentPlatformCodes: ['REQUEST_INVALID'],
+    });
   } catch {
     return null;
   }
@@ -464,6 +480,7 @@ async function fetchCustomBinary(
   suggestedName: string,
   mediaKind: 'audio' | 'image',
   timeoutMs: number = BESTDORI_BINARY_TIMEOUT_MS,
+  bypassNegativeCache = false,
 ): Promise<StagedBinary> {
   return withRetry(
     () => transport.requestBinary({
@@ -473,6 +490,7 @@ async function fetchCustomBinary(
       timeoutMs,
       suggestedName,
       mediaKind,
+      bypassNegativeCache,
     }),
     { policy: BESTDORI_RETRY_POLICY },
   );
@@ -493,13 +511,23 @@ export async function fetchCustomAudio(transport: CommunityTransport, post: Post
 /**
  * 帖内封面 → 素材缓存；帖子没给封面 / SPA 回退页回 **null**（= 未提供封面）。
  * 网关返回的 invalid-response（坏图）与网络/HTTP 错误原样抛出，交给导入层做 coverFailed 降级提示（票 56）。
+ * `options.timeoutMs` 只有「列表背景取图」那条路会改小（票 17/64），导入走默认的 120s。
+ * `options.bypassNegativeCache` 只有**用户主动导入**会带（票 66）：背景取图命中的坏图负缓存不该挡住导入。
  */
 export async function fetchCustomCover(
   transport: CommunityTransport,
   post: PostCandidate,
+  options: { timeoutMs?: number; bypassNegativeCache?: boolean } = {},
 ): Promise<StagedBinary | null> {
   if (post.song.kind !== 'custom' || post.song.coverUrl == null) return null;
-  const staged = await fetchCustomBinary(transport, post.song.coverUrl, customCoverName(post), 'image');
+  const staged = await fetchCustomBinary(
+    transport,
+    post.song.coverUrl,
+    customCoverName(post),
+    'image',
+    options.timeoutMs ?? BESTDORI_BINARY_TIMEOUT_MS,
+    options.bypassNegativeCache === true,
+  );
   if (isPlatformFallbackPage(staged.contentType)) return null;
   if (!looksLikeMedia(staged.contentType, 'image')) {
     throw invalidResponse(`帖内封面不是预期图片类型：post ${post.postId} · ${staged.contentType}`);
@@ -550,17 +578,27 @@ export function customAudioLocalUrl(post: PostCandidate): string {
 /** 同一帖子的「收封面进缓存」并发只发一次（同 songs.ts 的 coverInflight 口径） */
 const coverInflight = new Map<number, Promise<StagedBinary | null>>();
 
-/** 把帖内封面收进素材缓存（票 15/16 同款）：超时用封面那一档（30s，背景取图），失败回 null 不抛 */
+/**
+ * 把帖内封面收进素材缓存（票 15/16 同款）：超时用封面那一档（30s，背景取图）。
+ *
+ * **只有「帖子确实没给封面」回 null**；取图失败（超时 / 限流 / 坏图 / 回退页）原样抛出 ——
+ * 行内缩略图据此把失败留在 `<img>` 的本机 → 直链降级链上，而不是钉成「无封面」图标（票 64）。
+ * `fetchCustomCover` 那条是导入主线（回退页按「未提供封面」降级，ADR-0020 §2 的矩阵不变）；
+ * 这里只是**显示用的背景取图**：平台明明给了 URL 却取不到 = 失败，两档不能混。
+ */
 export function ensureCustomCoverCached(
   transport: CommunityTransport,
   post: PostCandidate,
 ): Promise<StagedBinary | null> {
   if (post.song.kind !== 'custom' || post.song.coverUrl == null) return Promise.resolve(null);
-  const coverUrl = post.song.coverUrl;
-  return dedupInflight(coverInflight, post.postId, () =>
-    fetchCustomBinary(transport, coverUrl, customCoverName(post), 'image', BESTDORI_COVER_TIMEOUT_MS)
-      .then((staged) => (looksLikeMedia(staged.contentType, 'image') ? staged : null))
-      .catch(() => null));
+  return dedupInflight(coverInflight, post.postId, async () => {
+    const staged = await fetchCustomCover(transport, post, { timeoutMs: BESTDORI_COVER_TIMEOUT_MS });
+    // 上面已经拦掉「没给封面」，这里的 null 只剩「平台回了回退页」→ 对显示而言是失败
+    if (staged == null) {
+      throw invalidResponse(`帖内封面取不到（平台回了回退页）：post ${post.postId}`);
+    }
+    return staged;
+  });
 }
 
 /* ---------------- 客户端过滤（§2.2：等级 / 难度没有服务端字段） ----------------
@@ -575,20 +613,21 @@ export function ensureCustomCoverCached(
 export interface PostFilter {
   /** 必须是这个难度（0..4）；null / 省略 = 不限 */
   diff?: number | null;
-  levelMin?: number;
-  levelMax?: number;
+  levelMin?: number | null;
+  levelMax?: number | null;
 }
 
 export function filterPostCandidates(
   posts: readonly PostCandidate[],
   filter: PostFilter,
 ): PostCandidate[] {
-  const { lo, hi } = normalizeLevelWindow(filter);
+  const levelWindow = normalizeLevelWindow(filter);
+  const levelActive = isLevelWindowActive(levelWindow);
   const needDiff = filter.diff ?? null;
   return posts.filter((post) => {
     if (needDiff != null && post.diff !== needDiff) return false;
     // 帖子没填等级时：窗口筛选无从判断，按「不命中」处理（与官方曲库那张等级表的读法一致）
-    if (lo != null && hi != null && (post.level == null || post.level < lo || post.level > hi)) return false;
+    if (levelActive && (post.level == null || !levelInWindow(post.level, levelWindow))) return false;
     return true;
   });
 }

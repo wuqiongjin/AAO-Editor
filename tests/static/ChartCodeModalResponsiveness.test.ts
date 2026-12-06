@@ -27,6 +27,8 @@ describe('谱面代码弹窗 · 打开两段式（不得同步跑全量序列化
     expect(code).toMatch(/disabled=\{!isValid \|\| generating\}/);
     // 挂了取消：target 变化 / 卸载时不留下"回头覆盖新视图"的任务
     expect(code).toMatch(/idleCancelRef\.current\?\.\(\)/);
+    // 265：播放态下通过 requestAnimationFrame 错开开窗首帧与大文本填充
+    expect(code).toMatch(/isPlayingRef\.current[\s\S]*requestAnimationFrame\(/);
   });
 
   it('完整视图显示走投影文本入口（每条音符一行 = 排版成本的主导项；弹窗不再自己拼序列化）', () => {

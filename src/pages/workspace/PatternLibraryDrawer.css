@@ -11,6 +11,10 @@
   animation: pld-slide 180ms var(--ease);
 }
 
+.pld[hidden] {
+  display: none;
+}
+
 .pld__resizer {
   position: absolute;
   left: 0;

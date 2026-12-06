@@ -16,9 +16,10 @@ import { getCommunityAccount, resetCommunityAccount } from '@/src/community/best
 import { userMeUrl } from '@/src/community/bestdori/endpoints';
 import type { EditChartOutcome, PublishInput, PublishOutcome, PublishStage } from '@/src/community/bestdori/publish';
 import type { CommunityWireResult } from '@/src/community/transport';
-import type { ChartProject, ProjectChart } from '@/src/project/ChartProject';
+import type { ChartProject, PendingChartPublish, ProjectChart } from '@/src/project/ChartProject';
 import type { ProjectUploadRefs } from '@/src/project/ChartProjectRecord';
 import { PublishDialog } from '@/src/pages/projects/components/PublishDialog';
+import ToastHost from '@/src/ui/Toast';
 
 const AT = 1_700_000_000_000;
 
@@ -78,25 +79,30 @@ function renderDialog(options: {
   uploadRefs?: ProjectUploadRefs | null;
   /** 需要观察「封面写回后重取引用」时给函数桩；优先于 uploadRefs */
   loadUploadRefs?: () => Promise<ProjectUploadRefs | null>;
+  /** 需要断言封面 toast 时把 ToastHost 一起挂上 */
+  withToastHost?: boolean;
 } = {}) {
   const onPublish = options.onPublish ?? vi.fn(async () => ({ ok: true as const, postId: 1, recordWritten: true }));
   render(
-    <PublishDialog
-      project={options.project ?? makeProject()}
-      chart={options.chart ?? makeChart()}
-      chartCode={options.chartCode ?? CHART_CODE}
-      onPublish={onPublish}
-      onEdit={options.onEdit}
-      onRecover={options.onRecover}
-      onClose={options.onClose}
-      onUpdateProject={options.onUpdateProject}
-      onOpenAudio={options.onOpenAudio}
-      {...(options.loadUploadRefs
-        ? { loadUploadRefs: options.loadUploadRefs }
-        : options.uploadRefs === undefined
-          ? {}
-          : { loadUploadRefs: async () => options.uploadRefs as ProjectUploadRefs | null })}
-    />,
+    <>
+      <PublishDialog
+        project={options.project ?? makeProject()}
+        chart={options.chart ?? makeChart()}
+        chartCode={options.chartCode ?? CHART_CODE}
+        onPublish={onPublish}
+        onEdit={options.onEdit}
+        onRecover={options.onRecover}
+        onClose={options.onClose}
+        onUpdateProject={options.onUpdateProject}
+        onOpenAudio={options.onOpenAudio}
+        {...(options.loadUploadRefs
+          ? { loadUploadRefs: options.loadUploadRefs }
+          : options.uploadRefs === undefined
+            ? {}
+            : { loadUploadRefs: async () => options.uploadRefs as ProjectUploadRefs | null })}
+      />
+      {options.withToastHost && <ToastHost />}
+    </>,
   );
   return onPublish;
 }
@@ -731,5 +737,103 @@ describe('票 52 · 描述自动生成', () => {
     } finally {
       Reflect.deleteProperty(document, 'execCommand');
     }
+  });
+});
+
+describe('票 67 · 发布弹窗封面与音频同锁', () => {
+  const AUDIO_REF = { path: '/data/projects/p1/audio.bin', size: 1024, hash: 'a'.repeat(40) };
+  const COVER_REF = { path: '/data/projects/p1/cover.bin', size: 512, hash: 'b'.repeat(40) };
+  const PENDING_RECORD: PendingChartPublish = {
+    attemptId: 'att-1',
+    at: AT,
+    username: 'envy09',
+    song: { type: 'bandori', id: 413 },
+    chartDigest: 'digest',
+    tags: [],
+  };
+
+  const LOCK_TOAST = '工程内存在已上传或待确认的谱面，封面不可更换。';
+  const CATALOG_TOAST = '官方曲的封面由曲库提供。要更换封面，请到「编辑工程信息」中设置（会转为自定义曲目）。';
+
+  function expectCoverReadOnly({ locked = false } = {}) {
+    expect(screen.getByText('使用曲库封面')).toBeInTheDocument();
+    expect(screen.queryByText('添加封面')).toBeNull();
+    expect(screen.queryByRole('button', { name: '更换' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '清除' })).toBeNull();
+    // 只读卡都带点击层：锁定说锁定原因，bandori 未锁指路到编辑工程信息
+    if (locked) {
+      expect(screen.getByRole('button', { name: LOCK_TOAST })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: CATALOG_TOAST })).toBeNull();
+    } else {
+      expect(screen.getByRole('button', { name: CATALOG_TOAST })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: LOCK_TOAST })).toBeNull();
+    }
+  }
+
+  it('bandori：封面只读，点封面 toast 指路到编辑工程信息', () => {
+    renderDialog({ withToastHost: true });
+    expectCoverReadOnly();
+
+    fireEvent.click(screen.getByRole('button', { name: CATALOG_TOAST }));
+    expect(screen.getByRole('alert')).toHaveTextContent(CATALOG_TOAST);
+  });
+
+  it('bandori 已锁：封面只读，点击层说锁定原因', () => {
+    const uploaded = makeChart({ upload: { postId: 1, at: AT } });
+    renderDialog({
+      project: makeProject({ source: { type: 'bandori', id: 413 }, charts: [uploaded] }),
+      chart: uploaded,
+    });
+    expectCoverReadOnly({ locked: true });
+  });
+
+  it('custom 有同工程已上传谱面（目标谱面未发）：封面只读，点击层带锁因', async () => {
+    const chart = makeChart();
+    const sibling = makeChart({ id: 'c2', upload: { postId: 9, at: AT } });
+    const onUpdateProject = vi.fn();
+    renderDialog({
+      project: makeProject({ source: { type: 'custom' }, charts: [chart, sibling] }),
+      chart,
+      onUpdateProject,
+      uploadRefs: { audio: AUDIO_REF, cover: COVER_REF },
+    });
+    // 等上传引用到位（时长从「—」变成真值），避免异步回填落在断言之后
+    expect((await screen.findAllByText('1:40')).length).toBeGreaterThan(0);
+    expectCoverReadOnly({ locked: true });
+    expect(onUpdateProject).not.toHaveBeenCalled();
+  });
+
+  it('custom 目标谱面待确认：封面只读，点击层带锁因', () => {
+    const chart = makeChart({ pendingPublish: PENDING_RECORD });
+    renderDialog({
+      project: makeProject({ source: { type: 'custom' }, charts: [chart] }),
+      chart,
+      uploadRefs: { audio: AUDIO_REF, cover: COVER_REF },
+    });
+    expectCoverReadOnly({ locked: true });
+  });
+
+  it('custom 目标谱面已上传（project.charts 未同步的入参形态）：封面仍只读', () => {
+    renderDialog({
+      project: makeProject({ source: { type: 'custom' } }),
+      chart: makeChart({ upload: { postId: 1, at: AT } }),
+    });
+    expectCoverReadOnly({ locked: true });
+  });
+
+  it('custom 本次发布结果待确认（awaitingOutcome）：封面转为只读', async () => {
+    const onPublish = vi.fn(async () => ({ ok: false as const, failure: 'pending-confirmation' as const }));
+    renderDialog({
+      project: makeProject({ source: { type: 'custom' } }),
+      onPublish,
+      onRecover: vi.fn(async () => false),
+      uploadRefs: { audio: AUDIO_REF, cover: COVER_REF },
+    });
+    expect(screen.getByText('添加封面')).toBeInTheDocument();
+
+    fillDescription();
+    await confirmAndPublish(onPublish);
+    expect(await screen.findByText('发布结果待确认')).toBeVisible();
+    expectCoverReadOnly({ locked: true });
   });
 });

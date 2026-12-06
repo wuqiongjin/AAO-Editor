@@ -74,6 +74,7 @@ export {
   probeVideoExportSupport,
   resolveExportGeometry,
   runVideoExport,
+  snapshotLiveBg,
   tierOf,
   videoExportBasename,
   type ContainerSpec,

@@ -33,25 +33,8 @@ main:
       stages:
         - name: gate
           script: bash scripts/ci/ci-gate.sh --stub-assets
-  # 国内下载副本：轮询 GitHub latest release，转载到 CNB release（幂等，缺谁补谁）。
-  # 每天 22:00 一轮（Asia/Shanghai，CNB cron 平台固定，非配置项）。发版是手动低频事件，
-  # 轮询只为「免看管」；要即时补镜像走下方 web_trigger 手动触发，不靠加密频率。
-  # 单轮失败不影响后续轮次，下一轮自然重试。
-  # 表达式 = 标准 POSIX cron 五字段（分 时 日 月 周），无秒字段：CNB 官方文档明确
-  # 「标准 POSIX cron 表达式」（docs.cnb.cool/zh/build/crontab.md）。写成六字段平台
-  # 不注册该定时任务且静默——只丢 cron 触发，push / tag 等其他事件流水线照跑，
-  # 表现为「到点没构建」而非报错（2026-10-20 实测，release-pipeline/14）。
-  "crontab: 0 22 * * *":
-    - name: 国内副本镜像（每日）
-      imports:
-        - https://cnb.cool/AsterPicker/AAO-Editor-Keystore/-/blob/main/env.yml
-      docker:
-        image: node:22
-      stages:
-        - name: mirror-installers
-          script: node scripts/ci/ci-mirror-installers.mjs
-  # 手动触发：页面「构建 → 手动触发构建」选 web_trigger 事件，或分支详情页
-  # 「镜像国内副本」按钮（.cnb/web_trigger.yml）。与 cron 同一脚本，发版后即时补镜像。
+  # 国内下载副本：轮询 GitHub latest release 转载到 CNB release（幂等，缺谁补谁）。
+  # 只手动触发（不设定时任务：不发版就没有副本可补），入口见 .cnb/web_trigger.yml。
   web_trigger:
     - name: 国内副本镜像（手动）
       imports:

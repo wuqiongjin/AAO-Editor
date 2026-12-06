@@ -6,10 +6,11 @@
 import { useRef, useState, type DragEvent } from 'react';
 import { ImagePlus, Music2, X } from 'lucide-react';
 import { t } from '../i18n';
+import { showToast } from './Toast';
 import './ui.css';
 
 export default function CoverCard({
-  editable, hasCover, coverUrl, busy, required = false, onPick, onClear,
+  editable, hasCover, coverUrl, busy, required = false, lockedToast, onPick, onClear,
 }: {
   editable: boolean;
   hasCover: boolean;
@@ -17,6 +18,11 @@ export default function CoverCard({
   busy: boolean;
   /** 必填缺失态（发布弹窗的 custom 曲目）；工程信息里不传 = 可选 */
   required?: boolean;
+  /**
+   * 只读原因（票 67）：传了就在只读卡上盖一层透明按钮，点击弹 toast。
+   * 编辑弹窗与发布弹窗共用同一个交互，避免多一行常驻说明把封面压扁。
+   */
+  lockedToast?: string;
   onPick: (file: File) => void;
   onClear: () => void;
 }) {
@@ -100,6 +106,14 @@ export default function CoverCard({
             <Music2 size={28} aria-hidden="true" />
             <span className="cover-card__empty-hint">{t('projects.publish.coverFromCatalog')}</span>
           </div>
+        )}
+        {!editable && lockedToast && (
+          <button
+            type="button"
+            className="cover-card__locked"
+            aria-label={lockedToast}
+            onClick={() => showToast(lockedToast, 'warn')}
+          />
         )}
       </div>
       <input

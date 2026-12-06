@@ -132,9 +132,10 @@ describe('chart-projects 45 · 切工程保活工作台与瞬态重置', () => {
     const canvasAfter = view.container.querySelector('.ws-chart-area canvas');
     expect(canvasAfter).toBe(canvasBefore);
 
-    // 谱面代码弹窗与 ChartSwitcher 菜单已关闭
+    // 谱面代码弹窗与 ChartSwitcher 菜单已关闭（ChartSwitcher 菜单走 hidden 保活，对读屏与查询不可见）
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(document.querySelector('.chart-switcher__panel')).not.toBeInTheDocument();
+    expect(document.querySelector('.chart-switcher__panel')).toHaveAttribute('hidden');
+    expect(screen.queryByRole('button', { name: /管理音频/ })).not.toBeInTheDocument();
 
     // 打开 ChartInfoDialog（新增谱面）后再切回工程一：弹窗必须随工程切换关闭
     fireEvent.click(view.container.querySelector('.chart-switcher__current') as HTMLElement);

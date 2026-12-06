@@ -4,11 +4,14 @@
 // 同样是换 target，弹窗据此重建草稿。
 // 弹窗只在 target 非空时挂载 → 关闭即卸载 textarea（issue 37 的成本归零不变量不变）。
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { NoteCodeTarget } from '../../editing/NoteCodeOps';
+import type { NoteCodeTarget, BpmGroupTarget } from '../../editing/NoteCodeOps';
 import ChartCodeEditorModal from './ChartCodeEditorModal';
 
-/** 弹窗视图目标：完整谱面代码 / 单个音符（可带滑条结点下标） */
-export type CodeEditorTarget = { kind: 'chart' } | ({ kind: 'note' } & NoteCodeTarget);
+/** 弹窗视图目标：完整谱面代码 / 单个音符（可带滑条结点下标）/ 同位BPM组 */
+export type CodeEditorTarget =
+  | { kind: 'chart' }
+  | ({ kind: 'note' } & NoteCodeTarget)
+  | ({ kind: 'bpmGroup' } & BpmGroupTarget);
 
 export interface ChartCodeEditorContextValue {
   target: CodeEditorTarget | null;
@@ -20,11 +23,13 @@ export interface ChartCodeEditorContextValue {
    * 用户从 node 一路点回 chart 后，画面上就没有任何能回到 note/node 的入口
    * —— 正是用户复报的"回不去了"。
    */
-  trail: NoteCodeTarget | null;
+  trail: NoteCodeTarget | BpmGroupTarget | null;
   /** 打开完整谱面代码（外部入口：工具栏按钮；视为新会话 → 清空 trail） */
   openChartCode: () => void;
   /** 打开某个音符 / 滑条结点的代码（外部入口：画布点击 / 音符代码工具 / Ctrl+B）；记录 trail */
   openNoteCode: (target: NoteCodeTarget) => void;
+  /** 打开同位BPM 视图（issue 264；记录组 trail，叶子跳转用 navigate 不改 trail） */
+  openBpmGroupCode: (target: BpmGroupTarget) => void;
   /**
    * **面包屑内部导航**：只切当前视图，**不动 trail**。
    * 必须用这个方法而不是 openNoteCode —— 否则从结点点"所属滑条"会把 trail 的
@@ -50,7 +55,7 @@ export function ChartCodeEditorProvider({
 }) {
   const [target, setTarget] = useState<CodeEditorTarget | null>(null);
   // issue 69：最近一次从画布进入的深层对象（面包屑"回得去"的依据）
-  const [trail, setTrail] = useState<NoteCodeTarget | null>(null);
+  const [trail, setTrail] = useState<NoteCodeTarget | BpmGroupTarget | null>(null);
   // 切工程时重置弹窗状态（issue 169：替代外层 key={projectId} 破坏性整页 remount）
   useEffect(() => {
     setTarget(null);
@@ -59,12 +64,13 @@ export function ChartCodeEditorProvider({
   // 外部入口 = 新会话起点：工具栏「谱面代码」按钮清空 trail，画布点音符则记录 trail
   const openChartCode = useCallback(() => { setTrail(null); setTarget({ kind: 'chart' }); }, []);
   const openNoteCode = useCallback((t: NoteCodeTarget) => { setTrail(t); setTarget({ kind: 'note', ...t }); }, []);
+  const openBpmGroupCode = useCallback((t: BpmGroupTarget) => { setTrail(t); setTarget({ kind: 'bpmGroup', ...t }); }, []);
   // 面包屑内部导航：只切视图，trail 原样保留（保住"能点回最深层"）
   const navigate = useCallback((t: CodeEditorTarget) => setTarget(t), []);
   const close = useCallback(() => { setTarget(null); setTrail(null); }, []);
   const value = useMemo(
-    () => ({ target, trail, openChartCode, openNoteCode, navigate, close }),
-    [target, trail, openChartCode, openNoteCode, navigate, close],
+    () => ({ target, trail, openChartCode, openNoteCode, openBpmGroupCode, navigate, close }),
+    [target, trail, openChartCode, openNoteCode, openBpmGroupCode, navigate, close],
   );
 
   return (

@@ -14,7 +14,7 @@ import { getActiveUiLanguage, type UiLanguage } from '../../i18n';
 import { trail } from '../../diagnostics/trail';
 import { assetRawUrl, assetThumbUrl } from '../assetUrls';
 import { dedupInflight, forwardAbortSignal } from '../inflight';
-import { normalizeLevelWindow } from '../levelWindow';
+import { isLevelWindowActive, levelInWindow, normalizeLevelWindow } from '../levelWindow';
 import { withRetry, type RetryNotice } from '../rateLimit';
 import { abortedRequest, invalidResponse, isJsonFromCache, markJsonFromCache, type CommunityTransport, type StagedBinary } from '../transport';
 import { officialAssetName } from './assetNames';
@@ -112,6 +112,7 @@ async function fetchStaged(
   suggestedName: string,
   mediaKind: 'audio' | 'image',
   timeoutMs: number = BESTDORI_BINARY_TIMEOUT_MS,
+  bypassNegativeCache = false,
 ): Promise<StagedBinary> {
   return withRetry(
     () => transport.requestBinary({
@@ -121,6 +122,7 @@ async function fetchStaged(
       timeoutMs,
       suggestedName,
       mediaKind,
+      bypassNegativeCache,
     }),
     { policy: BESTDORI_RETRY_POLICY },
   );
@@ -306,15 +308,23 @@ export async function fetchOfficialAudio(
 /**
  * 官方封面 → 素材缓存；平台没有这张图时回 **null**（= 这次导入不带封面）。
  * 不抛错：封面缺失不该挡住「工程 + 音频」这条主线（合作曲在非首发服就是这种情况）。
- * `timeoutMs` 只有「列表背景取图」那条路会改小（票 17），导入走默认的 120s。
+ * `options.timeoutMs` 只有「列表背景取图」那条路会改小（票 17），导入用默认的 120s。
+ * `options.bypassNegativeCache` 只有**用户主动导入**会带（票 66）：背景取图命中的坏图负缓存不该挡住导入。
  */
 export async function fetchOfficialCover(
   transport: CommunityTransport,
   song: SongCandidate,
-  timeoutMs: number = BESTDORI_BINARY_TIMEOUT_MS,
+  options: { timeoutMs?: number; bypassNegativeCache?: boolean } = {},
 ): Promise<StagedBinary | null> {
   if (song.jacketImage === '') return null;
-  const staged = await fetchStaged(transport, jacketPreviewUrl(song), coverFileName(song), 'image', timeoutMs);
+  const staged = await fetchStaged(
+    transport,
+    jacketPreviewUrl(song),
+    coverFileName(song),
+    'image',
+    options.timeoutMs ?? BESTDORI_BINARY_TIMEOUT_MS,
+    options.bypassNegativeCache === true,
+  );
   if (isPlatformFallbackPage(staged.contentType)) return null;
   if (!looksLikeMedia(staged.contentType, 'image')) {
     throw invalidResponse(`官方封面不是预期图片类型：song ${song.id} · ${staged.contentType}`);
@@ -375,7 +385,7 @@ export function ensureOfficialCoverCached(
 ): Promise<StagedBinary | null> {
   if (song.jacketImage === '') return Promise.resolve(null);
   return dedupInflight(coverInflight, jacketPreviewUrl(song), () =>
-    fetchOfficialCover(transport, song, BESTDORI_COVER_TIMEOUT_MS));
+    fetchOfficialCover(transport, song, { timeoutMs: BESTDORI_COVER_TIMEOUT_MS }));
 }
 
 /** 试听直链（`<audio src>` 的降级落点；Chromium 会按 Range 边下边播，不必先导入） */
@@ -399,19 +409,16 @@ export function searchSongCandidates(
   return filterSongCandidates(candidates, { query });
 }
 
-/** 选曲台筛选（票 13 #9）：本地、与搜索叠加。等级左右填反按数值 min/max，不硬夹。 */
+/** 选曲台筛选（票 13 #9 / 票 69）：本地、与搜索叠加。等级为可空单边区间（见 levelWindow.ts）。 */
 export interface SongCatalogFilter {
   query?: string;
   /** 按乐队身份；null / 省略 = 全部 */
   bandId?: number | null;
   /** 必须已实装该难度；省略 = 不限 */
   difficulty?: OfficialDifficulty | null;
-  levelMin?: number;
-  levelMax?: number;
+  levelMin?: number | null;
+  levelMax?: number | null;
 }
-
-/** 筛选条默认等级窗；填了别的才算「等级筛选生效」（摘要 / 清除点） */
-export const SONG_LEVEL_FILTER_DEFAULT = { min: 1, max: 35 } as const;
 
 /**
  * 纯数字查询串（trim 后全是数字）—— 票 33 的「按曲库 id 搜」开关。
@@ -428,7 +435,7 @@ export function filterSongCandidates(
 ): SongCandidate[] {
   const needle = (filter.query ?? '').trim().toLowerCase();
   const idNeedle = digitQuery(filter.query ?? '');
-  const { lo, hi } = normalizeLevelWindow(filter);
+  const levelWindow = normalizeLevelWindow(filter);
   const needDiff = filter.difficulty ?? null;
   const bandId = filter.bandId ?? null;
   return candidates.filter((song) => {
@@ -442,7 +449,7 @@ export function filterSongCandidates(
     if (bandId != null && song.bandId !== bandId) return false;
     const pool = needDiff ? song.difficulties.filter((entry) => entry.diff === needDiff) : song.difficulties;
     if (needDiff && pool.length === 0) return false;
-    if (lo != null && hi != null && !pool.some((entry) => entry.level >= lo && entry.level <= hi)) return false;
+    if (isLevelWindowActive(levelWindow) && !pool.some((entry) => levelInWindow(entry.level, levelWindow))) return false;
     return true;
   });
 }
@@ -557,14 +564,22 @@ export function sortSongCandidates<T extends SongCandidate>(
   return out;
 }
 
-/** 筛选下拉里的乐队：按 bandId 去重，显示名取候选上已映射的 artist */
-export function catalogBandOptions(songs: readonly SongCandidate[]): { id: number; name: string }[] {
-  const seen = new Map<number, string>();
+/** 筛选浮层里的乐队：按 bandId 去重，显示名取候选上已映射的 artist，`count` 是该乐队的曲数
+ * （浮层行尾要显示；纯内存统计，不额外请求） */
+export function catalogBandOptions(
+  songs: readonly SongCandidate[],
+): { id: number; name: string; count: number }[] {
+  const seen = new Map<number, { name: string; count: number }>();
   for (const song of songs) {
-    if (song.bandId == null || seen.has(song.bandId)) continue;
-    seen.set(song.bandId, song.artist);
+    if (song.bandId == null) continue;
+    const hit = seen.get(song.bandId);
+    if (hit) {
+      hit.count += 1;
+    } else {
+      seen.set(song.bandId, { name: song.artist, count: 1 });
+    }
   }
   return [...seen.entries()]
-    .map(([id, name]) => ({ id, name }))
+    .map(([id, { name, count }]) => ({ id, name, count }))
     .sort((a, b) => a.name.localeCompare(b.name, 'en'));
 }

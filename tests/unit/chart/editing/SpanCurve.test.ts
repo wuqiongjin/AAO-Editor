@@ -2,8 +2,9 @@
 import { describe, it, expect } from 'vitest';
 import type { ConnectionNote, SlideNote, SpanEasingParam } from '@/src/chart/types';
 import {
-  bakeEasingPoints, bakeSpanPoints, bendSpan, buildChainedSlide, buildPenSlide, effectiveSpanParams,
-  regenerateSpan, remapFreeSpanHidden, reprojectSpanParams, connTrueBeat, pinchWeight, smoothBendSpan,
+  applyParamToAllSpans,
+  bakeEasingPoints, bakeSpanPoints, bendSpan, buildChainedSlide, buildPenSlide, effectiveSpanParams, followSpanCurves,
+  regenerateSpan, remapFreeSpanHidden, remapVisibleIndex, reprojectSpanParams, connTrueBeat, pinchWeight, smoothBendSpan,
   mirrorSpanParam, pruneSpanParam,
 } from '@/src/chart/editing/SpanCurve';
 import { convertNotesToChartCode, convertChartCodeToNotes, validateChartCode } from '@/src/chart/editing/ChartConverter';
@@ -50,9 +51,11 @@ describe('issue 09 · bakeEasingPoints（Bestdori 生成语义）', () => {
     expect(bakeEasingPoints({ lane: 1 }, { lane: 2 }, 1, 1 + 1 / 64, param({ precision: 16 }))).toHaveLength(0);
   });
 
-  it('connTrueBeat：beat 十进制 + subBeat/beatDisplay 细分', () => {
+  it('connTrueBeat：beat 十进制 + subBeat/beatDisplay 细分（负 subBeat 归 0，beatDisplay<=0 兜底 1）', () => {
     expect(connTrueBeat({ beat: 1.25 }, 4)).toBe(1.25);
     expect(connTrueBeat({ beat: 1, subBeat: 2 }, 4)).toBe(1.5);
+    expect(connTrueBeat({ beat: 1, subBeat: -2 }, 4)).toBe(1);
+    expect(connTrueBeat({ beat: 1, subBeat: 2 }, 0)).toBe(3);
   });
 });
 
@@ -132,6 +135,64 @@ describe('issue 09 · regenerateSpan（就地重应用/换缓动唯一写路径�
   it('非法段序数 → 原样返回', () => {
     const base: SlideNote = { type: 'Slide', connections: [{ beat: 1, lane: 0 }, { beat: 2, lane: 4 }] };
     expect(regenerateSpan(base, 5, param(), 4)).toBe(base);
+  });
+});
+
+describe('issue 276 · applyParamToAllSpans（单趟重建，语义 = 逐段 regenerateSpan）', () => {
+  it('多段同时应用：可见序列不变、每段记录参数、段内旧 hidden 替换、首尾段外 hidden 原样', () => {
+    const leading: ConnectionNote = { beat: 0.5, lane: 0, hidden: true };
+    const trailing: ConnectionNote = { beat: 3.5, lane: 6, hidden: true };
+    const base: SlideNote = {
+      type: 'Slide',
+      connections: [
+        leading,
+        { beat: 1, lane: 0 },
+        { beat: 1.5, lane: 2, hidden: true }, // 段内旧采样点 → 应被替换
+        { beat: 2, lane: 4 },
+        { beat: 2.5, lane: 5, hidden: true }, // 段内旧采样点 → 应被替换
+        { beat: 3, lane: 6 },
+        trailing,
+      ],
+    };
+    const out = applyParamToAllSpans(base, param(), 4) as SlideNote;
+    expect(out.connections[0]).toBe(leading); // 首部段外 hidden 原样引用
+    expect(out.connections[out.connections.length - 1]).toBe(trailing); // 尾部同理
+    const visible = (s: SlideNote) => s.connections.filter((c) => !c.hidden).map((c) => [c.beat, c.lane]);
+    expect(visible(out)).toEqual(visible(base)); // 可见序列不变
+    expect(out.connections.filter((c) => c.hidden)).toHaveLength(32); // 每段 15 + 段外 2（旧 hidden 不叠加）
+    expect(effectiveSpanParams(out)[0]).toEqual(param());
+    expect(effectiveSpanParams(out)[1]).toEqual(param());
+    expect(out.spanParams?.visibleCount).toBe(3);
+  });
+
+  it('脏 spanParams（visibleCount 失配）→ 护栏口径：旧 bySpan 丢弃，只留本次逐段参数', () => {
+    const base: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 1, lane: 0 }, { beat: 2, lane: 2 }, { beat: 3, lane: 4 }],
+      spanParams: { visibleCount: 99, bySpan: { 0: param({ family: 'sine' }), 5: param() } },
+    };
+    const out = applyParamToAllSpans(base, param(), 4) as SlideNote;
+    expect(effectiveSpanParams(out)).toEqual({ 0: param(), 1: param() });
+    expect(out.spanParams?.visibleCount).toBe(3);
+  });
+
+  it('退化滑条（可见 < 2）→ 原引用返回（不制造无变化快照）', () => {
+    const base: SlideNote = {
+      type: 'Slide',
+      connections: [{ beat: 1, lane: 0 }, { beat: 2, lane: 2, hidden: true }],
+    };
+    expect(applyParamToAllSpans(base, param(), 4)).toBe(base);
+  });
+
+  it('与逐段 regenerateSpan 结果逐字一致（含已有部分段参数）', () => {
+    const base = buildChainedSlide(
+      [{ beat: 1, lane: 0 }, { beat: 2, lane: 2 }, { beat: 4, lane: 6 }],
+      { 0: param({ family: 'sine', type: 'out' }) },
+      4,
+    );
+    let loop: SlideNote = base;
+    for (let i = 0; i < 2; i++) loop = regenerateSpan(loop, i, param({ precision: 8 }), 4) as SlideNote;
+    expect(applyParamToAllSpans(base, param({ precision: 8 }), 4)).toEqual(loop);
   });
 });
 
@@ -763,5 +824,47 @@ describe('issue 225 · mirrorSpanParam & pruneSpanParam 工具函数', () => {
       },
     };
     expect(pruneSpanParam(sSingle, 0)).toBeUndefined();
+  });
+
+  it('issue 285 #1：remapVisibleIndex 前段删去 hidden 后不短路错指后续可见结点', () => {
+    const origConns: ConnectionNote[] = [
+      { beat: 1, lane: 1 },
+      { beat: 1.5, lane: 3, hidden: true },
+      { beat: 2, lane: 5 }, // B（ci=2，可见序数 1）
+      { beat: 3, lane: 2 }, // C（ci=3，可见序数 2）
+    ];
+    const newConns: ConnectionNote[] = [
+      { beat: 1, lane: 5 },
+      { beat: 2, lane: 5 }, // B（新 ci=1）
+      { beat: 3, lane: 2 }, // C（新 ci=2，恰好占住原 ci=2）
+    ];
+    expect(remapVisibleIndex(newConns, origConns, 2)).toBe(1);
+    expect(remapVisibleIndex(origConns, origConns, 2)).toBe(2);
+  });
+
+  it('issue 285 #2：followSpanCurves 仅重烘焙单端移动段，未动段与两端同动段原样保真', () => {
+    const untouchedHidden: ConnectionNote = { beat: 1.5, lane: -1.5, hidden: true };
+    const orig: SlideNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 0 },
+        untouchedHidden,
+        { beat: 2, lane: 0 },
+        { beat: 2.5, lane: 2, hidden: true },
+        { beat: 3, lane: 4 },
+      ],
+      spanParams: {
+        visibleCount: 3,
+        bySpan: {
+          0: { kind: 'template', templateId: 'arc', precision: 16, mirrored: true },
+          1: param(),
+        },
+      },
+    };
+    const nextConns = orig.connections.map((c, idx) => (idx === 4 ? { ...c, beat: 4 } : { ...c }));
+    const out = followSpanCurves(orig, nextConns, new Set([4]), { beatDisplay: 4 });
+    expect(out.connections[1]).toBe(nextConns[1]); // 未动段 hidden 原对象引用搬运，未被重烘焙 clamp
+    expect(out.connections.filter((c) => c.hidden && c.beat > 2).length).toBe(31); // 段 1 按新跨度重烘焙（2 拍 × 1/16 → 31 点）
+    expect(out.spanParams?.bySpan[0]).toEqual(orig.spanParams!.bySpan[0]);
   });
 });

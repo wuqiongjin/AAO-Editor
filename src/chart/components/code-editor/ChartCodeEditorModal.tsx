@@ -19,7 +19,11 @@ import {
     formatValidationError, convertChartCodeToNotes, defaultChartCode, ensureChartCodeBpm,
     type ValidationError, type ChartCodeNote,
 } from '../../editing/ChartConverter';
-import { buildNoteCode, applyNoteCode, noteViewCodeToJSON, coerceNoteViewCode, validateNoteViewCodeText } from '../../editing/NoteCodeOps';
+import {
+    buildNoteCode, applyNoteCode, noteViewCodeToJSON, coerceNoteViewCode, validateNoteViewCodeText,
+    buildBpmGroupCode, applyBpmGroupCode, bpmGroupCodeToJSON, bpmGroupSnapshotText,
+    coerceBpmGroupCode, validateBpmGroupCodeText,
+} from '../../editing/NoteCodeOps';
 import { useEditing, usePlaybackState, useUI, useAudioSession } from '../../../app/ProviderTree';
 import { t, tPlural } from '../../../i18n';
 import { maxNoteEndSeconds, getBpmEvents } from '../../../audio/AudioTiming';
@@ -62,7 +66,9 @@ interface Props {
 
 export default function ChartCodeEditorModal({ target, readOnly, onReadonlyReject }: Props) {
     const { notes, handleNotesChange, selectedItems, chartCodeFidelity, applyChartCodeToCanvas } = useEditing();
-    const { canPlay } = usePlaybackState();
+    const { canPlay, isPlaying } = usePlaybackState();
+    const isPlayingRef = useRef(isPlaying);
+    isPlayingRef.current = isPlaying;
     // issue 145 #2：谱面时长的单一真相源是 AudioSession，播放条的 duration 只是它的同步下游。
     // 读/写都走 session，否则音频页的数字与这里的判断基准会各说一套。
     const [audioSnap, session] = useAudioSession();
@@ -82,22 +88,27 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     const [lastAppliedCode, setLastAppliedCode] = useState("");
     // 打开/应用时的画布音符数，用于 dirty + canvas 变动的过期检测（单向同步下画布可能已变）
     const [appliedNotesCount, setAppliedNotesCount] = useState(notes.length);
+    // issue 264：组视图回写条数不变，单靠 notes.length 检不出外部改动 → 用组成员代码指纹判过期
+    const [appliedGroupSnapshot, setAppliedGroupSnapshot] = useState<string | null>(null);
     // issue 102：文本尚未填充的空壳期（序列化 + stringify 还没跑完）。
     // true 期间右上角 / 应用按钮 / dirty 一律按"还没内容"处理，不把 loading 当成"草稿为空"。
     const [generating, setGenerating] = useState(true);
     // 两处确认改成「先问后做」：弹窗等用户点键，待办先存在这里，确认了才往下走
     const [askClose, setAskClose] = useState(false);
-    const [askOverwrite, setAskOverwrite] = useState<{ delta: number; code: ChartCodeNote[]; text: string } | null>(null);
+    const [askOverwrite, setAskOverwrite] = useState<{ delta: number; apply: () => void } | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     // issue 102：输入校验的防抖体（打字停手后才跑）。组件不禁 SSR，构造走惰性 useState（不每次渲染重建）。
-    const [validationTask] = useState(() => createDebouncedTask(VALIDATE_DEBOUNCE_MS));
+    const validationTask = useState(() => createDebouncedTask(VALIDATE_DEBOUNCE_MS))[0];
     const idleCancelRef = useRef<(() => void) | null>(null);
+    const rafCancelRef = useRef<number | null>(null);
     // issue 102：target effect 的依赖只有 target（notes 变化不重同步），它的闭包因此是那一轮的 notes。
     // 空闲回调要按**填充那一刻**的画布生成文本 / 记 appliedNotesCount，故留一份最新引用。
     const notesRef = useRef(notes);
     notesRef.current = notes;
 
     const isChartView = target.kind === 'chart';
+    // issue 264：同位BPM 视图 = 多条同 y 的 BPM 代码，组视图即终点
+    const isBpmGroupView = target.kind === 'bpmGroup';
     // §4：结点视图 = 滑条某个 connection 的独立形态投影
     const isNodeView = target.kind === 'note' && target.connIndex !== undefined;
     // issue 93：子段视图 = span 且**无** connIndex（span + connIndex 并存是结点入口的 trail 形态，显示结点视图）
@@ -107,17 +118,20 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     // 空壳期不入 dirty：那时还没生成过文本，不能拿空串当"草稿被清空"去弹关闭确认。
     const isDirty = !generating && chartCode !== lastAppliedCode;
     // 过期：有未应用草稿，且画布自上次同步后已变化（应用时需覆盖确认）
-    const isStale = isDirty && notes.length !== appliedNotesCount;
+    const isStale = isDirty && (isBpmGroupView
+        ? bpmGroupSnapshotText(notes, target) !== appliedGroupSnapshot
+        : notes.length !== appliedNotesCount);
 
     /**
      * 重置草稿五件套（打开 / 换档 / 刷新 / 应用后都走同一落点，避免五处各写一遍）。
      * `snapshotCount` 显式传入而不是读 `notes.length`：填充发生在空闲回调里，
      * 那时 effect 闭包里的 `notes` 已经可能是上一轮的（详见 notesRef）。
      */
-    const resetDraft = (jsonString: string, snapshotCount: number) => {
+    const resetDraft = (jsonString: string, snapshotCount: number, groupSnapshot: string | null = null) => {
         setTextHistory(createHistory(jsonString));
         setLastAppliedCode(jsonString);
         setAppliedNotesCount(snapshotCount);
+        setAppliedGroupSnapshot(groupSnapshot);
         setIsValid(true);
         setValidationErrors([]);
         setValidationWarnings([]);
@@ -131,6 +145,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         // 完整视图：**投影文本**（05 收口后的唯一实现，弹窗不再自己拼序列化；每条音符一行，
         // 行数才是大文本框排版成本的主导项）；对象视图只有一条音符，继续用可读缩进。
         if (isChartView) return chartCodeProjectionText(snapshot);
+        if (target.kind === 'bpmGroup') return bpmGroupCodeToJSON(buildBpmGroupCode(snapshot, target) ?? []);
         const code = buildNoteCode(snapshot, target) ?? [];
         return noteViewCodeToJSON(code);
     };
@@ -144,19 +159,13 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
      *   ② 空闲后再算文本，放进 `startTransition` 里落进撤销栈（可被后续交互打断）。
      * 填充本身仍是一次性开销，只是不再挡住"弹窗出现"。
      */
-    const regenerateDraft = () => {
-        idleCancelRef.current?.();
-        // 换档时上一视图可能还挂着待跑的校验：撤掉它，否则它会带着**旧代码**在新视图上落地
-        validationTask.cancel();
-        setGenerating(true);
-        setTextHistory(createHistory(""));
-        // `scheduleIdle`：优先 requestIdleCallback（不抢首帧 / 不抢画布动画），退化 setTimeout(0)；
-        // IDLE_TIMEOUT_MS = 主线程持续繁忙时的兜底等待上限。返回的取消函数由 effect cleanup 收掉。
+    const scheduleDraftFill = () => {
         idleCancelRef.current = scheduleIdle(() => {
             const snapshot = notesRef.current;
             const text = currentViewText(snapshot);
+            const groupSnapshot = isBpmGroupView ? bpmGroupSnapshotText(snapshot, target) : null;
             startTransition(() => {
-                resetDraft(text, snapshot.length);
+                resetDraft(text, snapshot.length, groupSnapshot);
                 setGenerating(false);
             });
             // 打开即校验一次（issue 49 验收追问）：警告常驻，但**不占谱面文本上屏的关键路径**
@@ -167,14 +176,45 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         }, IDLE_TIMEOUT_MS);
     };
 
+    const regenerateDraft = () => {
+        idleCancelRef.current?.();
+        if (rafCancelRef.current !== null) {
+            cancelAnimationFrame(rafCancelRef.current);
+            rafCancelRef.current = null;
+        }
+        // 换档时上一视图可能还挂着待跑的校验：撤掉它，否则它会带着**旧代码**在新视图上落地
+        validationTask.cancel();
+        setGenerating(true);
+        setTextHistory(createHistory(""));
+        // issue 265：播放态下至少将大文本填充与首轮校验同开窗首帧错开一帧，避免开窗帧与文本排版叠峰
+        if (isPlayingRef.current) {
+            rafCancelRef.current = requestAnimationFrame(() => {
+                rafCancelRef.current = null;
+                scheduleDraftFill();
+            });
+            return;
+        }
+        // `scheduleIdle`：优先 requestIdleCallback（不抢首帧 / 不抢画布动画），退化 setTimeout(0)；
+        // IDLE_TIMEOUT_MS = 主线程持续繁忙时的兜底等待上限。返回的取消函数由 effect cleanup 收掉。
+        scheduleDraftFill();
+    };
+
     // 打开 / 面包屑换档时重建草稿（单向「画布→代码」）。只依赖 target：
     // notes 变化不触发重同步（那是 isStale 的职责，由用户显式「从画布刷新」）。
     useEffect(() => {
         // 对象视图的目标已消失（谱面被改动 / System 无可展示代码）→ 直接关；
         // 完整代码视图允许空谱（`[]` 是合法起点，随后由保底 BPM 逻辑接管）。
         if (target.kind === 'note' && buildNoteCode(notes, target) === null) { close(); return; }
+        if (target.kind === 'bpmGroup' && buildBpmGroupCode(notes, target) === null) { close(); return; }
         regenerateDraft();
-        return () => { idleCancelRef.current?.(); idleCancelRef.current = null; };
+        return () => {
+            if (rafCancelRef.current !== null) {
+                cancelAnimationFrame(rafCancelRef.current);
+                rafCancelRef.current = null;
+            }
+            idleCancelRef.current?.();
+            idleCancelRef.current = null;
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [target]);
 
@@ -212,7 +252,9 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         }
         const result: { code: ChartCodeNote[] | null; errors: ValidationError[]; warnings: ValidationError[] } = isChartView
             ? parseCodeText(code)
-            : { code: null, ...validateNoteViewCodeText(code) };
+            : isBpmGroupView
+                ? { code: null, ...validateBpmGroupCodeText(code, isBpmGroupView && target.kind === 'bpmGroup' ? target.memberIndexes.length : undefined) }
+                : { code: null, ...validateNoteViewCodeText(code) };
         setIsValid(result.errors.length === 0);
         setValidationErrors(result.errors);
         setValidationWarnings(result.warnings);
@@ -295,6 +337,16 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         }
     };
 
+    // issue 264：组视图回写走对象视图同款 handleNotesChange（保真一次性失效、undo 一步回退）
+    const commitBpmGroupApply = (newNotes: ChartNote[], text: string) => {
+        handleNotesChange(newNotes);
+        setLastAppliedCode(text);
+        setAppliedGroupSnapshot(target.kind === 'bpmGroup' ? bpmGroupSnapshotText(newNotes, target) : null);
+        setTextHistory(createHistory(text));
+        showToast(t('chartCode.applyOk'), 'success');
+        close();
+    };
+
     // 应用谱面代码：经 useEditing.handleNotesChange 走历史记录（单向「代码→画布」）
     const handleApply = () => {
         if (readOnly) {
@@ -313,6 +365,20 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         }
 
         try {
+            // issue 264：同位BPM 视图 —— 恰好 N 条原位替换，其余音符不动
+            if (target.kind === 'bpmGroup') {
+                const coerced = coerceBpmGroupCode(chartCode);
+                if (!coerced.ok) { rejectNoteApply(coerced.errors); return; }
+                const r = applyBpmGroupCode(notes, target, coerced.code);
+                if (!r.ok) { rejectNoteApply(r.errors); return; }
+                // 组内成员在草稿之后被外部改过 → 与完整视图同口径，先问再覆盖
+                if (isStale) {
+                    setAskOverwrite({ delta: 1, apply: () => commitBpmGroupApply(r.notes, chartCode) });
+                    return;
+                }
+                commitBpmGroupApply(r.notes, chartCode);
+                return;
+            }
             // 对象视图（§5）：整条 = 恰好 1 条 + 合法 + 字段集匹配 → 替换原 noteIndex；
             //              结点 = 只接受 Single → 写回该 connection。
             // issue 94：裸对象 / 单元素数组都接受（coerce 统一成数组后走既有回写校验）
@@ -339,8 +405,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
             if (isStale) {
                 setAskOverwrite({
                     delta: Math.abs(notes.length - appliedNotesCount),
-                    code: ensured.code,
-                    text: appliedText,
+                    apply: () => commitApply(ensured.code, appliedText),
                 });
                 return;
             }
@@ -477,8 +542,12 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         }
     };
 
-    // issue 69：面包屑第 2 档文案 —— trail 是滑条结点或子段 → 其父级为"所属滑条"；trail 是整条音符 → "音符代码"
-    const crumb2Label = trail?.connIndex !== undefined || trail?.span !== undefined ? t('chartCode.slideParent') : t('chartCode.note');
+    // issue 69：第 2 档文案 —— trail 是滑条结点/子段 → "所属滑条"；整条音符 → "音符代码"
+    // issue 264：trail 是同位BPM组 → "同位BPM"（组视图即终点，无第三档）
+    const trailNote = trail && 'noteIndex' in trail ? trail : null;
+    const trailGroup = trail && 'memberIndexes' in trail ? trail : null;
+    const crumb2Label = trailGroup ? t('chartCode.bpmGroup')
+        : trailNote?.connIndex !== undefined || trailNote?.span !== undefined ? t('chartCode.slideParent') : t('chartCode.note');
     // §2：完整代码视图在选区 ≥2 时给一行非阻断提示（「谱面代码」按钮永远展示完整谱面）
     const showSelectionHint = isChartView && selectedItems.length >= 2;
 
@@ -493,12 +562,12 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
             issue 69：档位由 **trail**（记住的深层）决定，而不是由当前视图决定 ——
             于是从 node 一路点回 chart 后，面包屑仍保留「所属滑条 / 音符代码」两档，
             用户能再点回去（解决"回不去了"）。
-            · 当前层 = 加粗、不可点（用于"显示出当前在哪个层级"）
+            · 当前层 = 高亮文字色 + 透明边框、不可点（aria-current="page"，用于"显示出当前在哪个层级"；issue 263 起各档同字重避免切换位移）
             · 其余档 = 可点，各层间随意切换
             · **不加"‹ 返回"按钮**（用户口径）：切换能力由面包屑项本身承担。 */}
             {/* 第 1 档：完整谱面代码 */}
             {isChartView ? (
-                <span className="chart-code-modal__crumb-current">{t('chartCode.full')}</span>
+                <span className="chart-code-modal__crumb-current" aria-current="page">{t('chartCode.full')}</span>
             ) : (
                 <button className="chart-code-modal__crumb-btn" onClick={() => navigate({ kind: 'chart' })} title={t('chartCode.full')}>{t('chartCode.full')}</button>
             )}
@@ -506,12 +575,15 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
             {trail && (
                 <>
                     <span className="chart-code-modal__crumb-sep">›</span>
-                    {!isChartView && !isNodeView && !isSegmentView ? (
-                        <span className="chart-code-modal__crumb-current">{crumb2Label}</span>
+                    {!isChartView && !isNodeView && !isSegmentView && !(trailGroup && !isBpmGroupView) ? (
+                        <span className="chart-code-modal__crumb-current" aria-current="page">{crumb2Label}</span>
                     ) : (
                         <button
                             className="chart-code-modal__crumb-btn"
-                            onClick={() => navigate({ kind: 'note', noteIndex: trail.noteIndex })}
+                            onClick={() => {
+                                if (trailGroup) navigate({ kind: 'bpmGroup', memberIndexes: trailGroup.memberIndexes });
+                                else if (trailNote) navigate({ kind: 'note', noteIndex: trailNote.noteIndex });
+                            }}
                             title={crumb2Label}
                         >{crumb2Label}</button>
                     )}
@@ -519,30 +591,30 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
             )}
             {/* 第 3 档（issue 93）：trail 记过子段（span）才有 —— 该逻辑段序列化为独立 Slide 代码。
                 单段滑条不产生 span（与整条层内容相同，冗余）→ 此档自然不出现。 */}
-            {trail?.span !== undefined && (
+            {trailNote?.span !== undefined && (
                 <>
                     <span className="chart-code-modal__crumb-sep">›</span>
                     {isSegmentView ? (
-                        <span className="chart-code-modal__crumb-current">{t('chartCode.segment')}</span>
+                        <span className="chart-code-modal__crumb-current" aria-current="page">{t('chartCode.segment')}</span>
                     ) : (
                         <button
                             className="chart-code-modal__crumb-btn"
-                            onClick={() => navigate({ kind: 'note', noteIndex: trail.noteIndex, span: trail.span })}
+                            onClick={() => navigate({ kind: 'note', noteIndex: trailNote.noteIndex, span: trailNote.span })}
                             title={t('chartCode.segment')}
                         >{t('chartCode.segment')}</button>
                     )}
                 </>
             )}
             {/* 第 4 档：trail 是滑条结点时才有（issue 95：档名统一为「音符代码」） */}
-            {trail?.connIndex !== undefined && (
+            {trailNote?.connIndex !== undefined && (
                 <>
                     <span className="chart-code-modal__crumb-sep">›</span>
                     {isNodeView ? (
-                        <span className="chart-code-modal__crumb-current">{t('chartCode.note')}</span>
+                        <span className="chart-code-modal__crumb-current" aria-current="page">{t('chartCode.note')}</span>
                     ) : (
                         <button
                             className="chart-code-modal__crumb-btn"
-                            onClick={() => navigate({ kind: 'note', noteIndex: trail.noteIndex, connIndex: trail.connIndex })}
+                            onClick={() => navigate({ kind: 'note', noteIndex: trailNote.noteIndex, connIndex: trailNote.connIndex })}
                             title={t('chartCode.note')}
                         >{t('chartCode.note')}</button>
                     )}
@@ -587,7 +659,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                 {/* 过期提示：草稿未应用 + 画布已变动 */}
                 {isStale && (
                     <div className="chart-code-modal__banner chart-code-modal__banner--warn">
-                        <span>{t('chartCode.stale', { count: Math.abs(notes.length - appliedNotesCount) })}</span>
+                        <span>{t('chartCode.stale', { count: isBpmGroupView ? 1 : Math.abs(notes.length - appliedNotesCount) })}</span>
                         <ActionBtn onClick={handleRefreshFromCanvas}><RefreshCw size={14} />{t('chartCode.refreshCanvas')}</ActionBtn>
                     </div>
                 )}
@@ -659,7 +731,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                     onConfirm={() => {
                         const pending = askOverwrite;
                         setAskOverwrite(null);
-                        commitApply(pending.code, pending.text);
+                        pending.apply();
                     }}
                     onCancel={() => setAskOverwrite(null)}
                 />

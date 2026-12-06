@@ -158,6 +158,37 @@ describe('票 08 · 默认产出（不勾「带官方谱面」）', () => {
     expect(t.disk.get('pNew1')).toBeDefined();
     expect(t.stages).toEqual(['audio', 'cover', 'save']);
   });
+
+  it('票 66 · 坏图后第二次导入仍真发一次封面请求（导入显式绕过网关坏图负缓存）', async () => {
+    const t = deps();
+    const failedCovers = new Set<string>();
+    const attempts: string[] = [];
+    t.transport.requestBinary = async (req) => {
+      attempts.push(req.url);
+      if (req.url === AUDIO_URL) return STAGED_AUDIO;
+      // 模拟网关（CommunityNetGateway.test.ts 锁）：背景请求 TTL 内命中坏图负缓存，导入 bypass 照常真打
+      if (failedCovers.has(req.url) && req.bypassNegativeCache !== true) {
+        throw new CommunityError('图片响应不是合法图片', {
+          kind: 'invalid-response',
+          message: '图片响应不是合法图片',
+          fromNegativeCache: true,
+        });
+      }
+      failedCovers.add(req.url);
+      throw new CommunityError('图片响应不是合法图片', {
+        kind: 'invalid-response',
+        message: '图片响应不是合法图片',
+      });
+    };
+
+    const first = await t.run(false);
+    expect(first).toEqual(expect.objectContaining({ ok: true, coverStatus: 'failed' }));
+    const second = await t.run(false);
+    expect(second).toEqual(expect.objectContaining({ ok: true, coverStatus: 'failed' }));
+    // 两次导入各真打一次封面（负缓存没有把第二次挡回）；音频与负缓存无关
+    expect(attempts.filter((url) => url === JACKET_URL)).toHaveLength(2);
+    expect(attempts.filter((url) => url === AUDIO_URL)).toHaveLength(2);
+  });
 });
 
 describe('票 08 · 勾了「带官方谱面内容」', () => {
@@ -432,11 +463,11 @@ describe('票 26 · 素材失败时的降级语义', () => {
   });
 
   it('降级 / 缺封面 / 音频失效的警告文案接进了 Toast 与错误映射（票 56）', () => {
-    const page = readStripped('src/pages/projects/ProjectsPage.tsx');
-    expect(page).toContain("if (result.chartDegraded) warnings.push(t('projects.official.warn.chartFallback'))");
-    expect(page).toContain("if (result.audioDegraded) warnings.push(t('projects.official.warn.audioFallback'))");
-    expect(page).toContain("if (result.coverStatus === 'missing') warnings.push(t('projects.official.warn.coverMissing'))");
-    expect(page).toContain("else if (result.coverStatus === 'failed') warnings.push(t('projects.official.warn.coverFailed'))");
+    const entry = readStripped('src/pages/projects/useProjectImports.ts');
+    expect(entry).toContain("if (result.chartDegraded) warnings.push(t('projects.official.warn.chartFallback'))");
+    expect(entry).toContain("if (result.audioDegraded) warnings.push(t('projects.official.warn.audioFallback'))");
+    expect(entry).toContain("if (result.coverStatus === 'missing') warnings.push(t('projects.official.warn.coverMissing'))");
+    expect(entry).toContain("else if (result.coverStatus === 'failed') warnings.push(t('projects.official.warn.coverFailed'))");
     expect(zhCN['projects.official.warn.chartFallback']).toBe('官方谱面获取失败，已按空白谱面创建，可稍后在谱面代码导入中补。');
     expect(zhCN['projects.official.warn.coverMissing']).toBe('该曲目未提供官方封面，工程未包含封面。');
     expect(zhCN['projects.official.warn.audioFallback']).toBeTruthy();

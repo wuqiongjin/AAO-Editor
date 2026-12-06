@@ -291,6 +291,15 @@ function ellipsize(ctx: CanvasRenderingContext2D, text: string, maxW: number): s
   return `${out}…`;
 }
 
+/**
+ * `textBaseline='middle'` 落在字身框中线，各字体大写字心并不在那儿。
+ * 量一次墨迹框，返回把**墨迹中心**对到目标 y 所要在 `middle` 基线上叠的偏移。
+ * 缺度量（假 ctx / 老浏览器）按 0 兜底。
+ */
+function inkCenterDY(m: TextMetrics): number {
+  return (Number(m.actualBoundingBoxAscent) - Number(m.actualBoundingBoxDescent)) / 2 || 0;
+}
+
 /** 计数一律四位（`0667` / `0000`）：**只有前导 0** 转灰、末位恒深色是游戏口径 */
 function formatCount(value: number): string {
   return String(Math.max(0, Math.trunc(value))).padStart(4, '0');
@@ -1672,39 +1681,52 @@ function drawBar(ctx: CanvasRenderingContext2D, u: EndingUnits, input: EndingFra
   }
 
   // 难度徽章（**正体**，不斜）
+  // 左沿跟着「星徽**可见**右沿 + 共用间隙」走：素材四周有约 6% 的透明发光外圈，
+  // 按外框定位会让这一侧凭空多出一条 2~3px 的缝（间隙拉到 0 时最明显）。
+  // `starSize` 三态共用同一比例尺 ⇒ 徽章不随形态漂。
   const df = u.hp('diffFont');
   const dh = u.hp('diffH');
+  const gap = u.hp('barGap');
   ctx.font = `700 ${df}px ${HEADER_SANS}`;
   const dw = ctx.measureText(input.difficultyName).width + u.hp('diffPadX') * 2;
-  const dx = x + u.hp('diffX');
+  const dx = x + u.hp('starDX') + u.hp('starSize') * (0.5 - u.spec.starInk) + gap;
   ctx.fillStyle = input.difficultyColor;
   roundRect(ctx, dx, cy - dh / 2, dw, dh, dh * 0.16);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(input.difficultyName, dx + dw / 2, cy + 1);
+  // 白字按**墨迹框**垂直居中（`inkCenterDY`，票 92 口径），不另开旋钮。
+  ctx.fillText(input.difficultyName, dx + dw / 2, cy + inkCenterDY(ctx.measureText(input.difficultyName)));
   ctx.textAlign = 'left';
 
   // 曲名（给 Lv 块留位）
-  const titleX = x + u.hp('titleX');
+  // 间隙按**墨迹左沿**对齐：字形自带左边距（CJK 约 6px @1080p），按 origin 摆会让这一侧
+  // 比星↔徽章那侧看起来更松。`actualBoundingBoxLeft` 就是墨迹相对原点的偏移，缺省按 0 兜底。
+  // `titleGapAdd` 是曲名一侧的附加空隙（细笔画贴着实心块会显挤），0 = 与星侧等宽。
+  const titleInkX = dx + dw + gap + u.hp('titleGapAdd');
   const lvRight = x + w - u.hp('lvRight');
   const lvBlockW = u.hp('lvNumFont') * 3 + u.hp('lvLabelFont') * 3;
-  const titleMax = lvRight - lvBlockW - titleX;
+  const titleMax = lvRight - lvBlockW - titleInkX;
   fitText(ctx, input.title, u.spec.titleWeight, u.hp('titleFont'), titleMax);
+  const title = ellipsize(ctx, input.title, titleMax);
   ctx.fillStyle = '#4c4c4c';
   ctx.textBaseline = 'middle';
-  ctx.fillText(ellipsize(ctx, input.title, titleMax), titleX, cy + 1);
+  const titleM = ctx.measureText(title);
+  const bearing = Number(titleM.actualBoundingBoxLeft) || 0;
+  ctx.fillText(title, titleInkX + bearing, cy + inkCenterDY(titleM) + u.hp('titleDY'));
 
-  // Lv.（数字与字标同色同重）
+  // Lv.（数字与字标同色同重；各自按墨迹心居中，不另开旋钮）
   const lvText = input.level == null ? '–' : String(input.level);
   ctx.textAlign = 'right';
   ctx.font = `600 ${u.hp('lvNumFont')}px ${HEADER_SANS}`;
   ctx.fillStyle = '#4c4c4c';
-  ctx.fillText(lvText, lvRight, cy + 2);
-  const numW = ctx.measureText(lvText).width;
+  const numM = ctx.measureText(lvText);
+  ctx.fillText(lvText, lvRight, cy + inkCenterDY(numM));
+  const numW = numM.width;
   ctx.font = `600 ${u.hp('lvLabelFont')}px ${HEADER_SANS}`;
-  ctx.fillText('Lv.', lvRight - numW - u.hp('lvLabelFont') * 0.5, cy + 2);
+  const labelM = ctx.measureText('Lv.');
+  ctx.fillText('Lv.', lvRight - numW - u.hp('lvLabelFont') * 0.5, cy + inkCenterDY(labelM));
   ctx.textAlign = 'left';
 }
 

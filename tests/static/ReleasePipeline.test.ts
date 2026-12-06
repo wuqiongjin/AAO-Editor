@@ -105,12 +105,12 @@ describe('release-pipeline 07 · 发布链路静态锁（ADR-0022）', () => {
     expect(cnb.match(/scripts\/ci\/ci-gate\.sh/g)?.length).toBe(3);
     // PR 段走桩驱动（release-pipeline 10：PR 事件不注入密钥仓库，无快照环境）：
     // 正锁 pull_request 段、负锁 main / v* 段——标志误加到常态触发段必须红
-    expect(cnbSection('pull_request:', 'crontab:')).toContain('ci-gate.sh --stub-assets');
+    expect(cnbSection('pull_request:', 'web_trigger:')).toContain('ci-gate.sh --stub-assets');
     expect(cnbSection('main:', 'pull_request:')).not.toContain('--stub-assets');
     expect(cnbSection('v*:')).not.toContain('--stub-assets');
     expect(bashCode(gate)).toContain('ci-stub-gen.mjs');
-    // 国内副本脚本被 crontab 与 web_trigger 两条触发共用（同一脚本两个入口）
-    expect(cnb.match(/scripts\/ci\/ci-mirror-installers\.mjs/g)?.length).toBe(2);
+    // 国内副本只有 web_trigger 一个入口（定时任务已退役，见下条）
+    expect(cnb.match(/scripts\/ci\/ci-mirror-installers\.mjs/g)?.length).toBe(1);
   });
 
   it('PR 门禁 workflow 只监听 pull_request → main（不监听 push / tag / 定时 / 手动；不用 pull_request_target）', () => {
@@ -159,17 +159,13 @@ describe('release-pipeline 07 · 发布链路静态锁（ADR-0022）', () => {
     expect(gitignore.split('\n').map((l) => l.trim())).toContain('/release/');
   });
 
-  it('.cnb.yml 五种触发俱全：push / pull_request / tag_push / crontab / web_trigger', () => {
+  it('.cnb.yml 四种触发俱全：push / pull_request / tag_push / web_trigger（定时任务已退役）', () => {
     expect(cnb).toMatch(/^ {2}push:/m);
     expect(cnb).toMatch(/^ {2}pull_request:/m);
     expect(cnb).toMatch(/tag_push:/);
-    expect(cnb).toMatch(/crontab:/);
     expect(cnb).toMatch(/^ {2}web_trigger:/m);
-    // 轮询频率锁每日 22:00（2026-10-19 拍板：*/30 空转 48 次/天，唯一代价是红叉噪音）
-    // 五字段 POSIX cron（分 时 日 月 周，无秒字段）。收尾引号锁死字段数；负锁防回退成
-    // 六字段——平台对非法表达式不注册且静默，只丢 cron 触发（2026-10-20 实测，release-pipeline/14）
-    expect(cnb).toContain('crontab: 0 22 * * *"');
-    expect(cnb).not.toContain('crontab: 0 22 * * * *');
+    // 定时任务 2026-12-04 退役（不发版就没有副本可补）；负锁防它悄悄回来
+    expect(cnb).not.toMatch(/crontab:/);
     // 票 08 退役件防回归：凭据改走平台个人环境变量注入后，漫游文件挂载 hook
     // （~/.cnb/.env.local → ~/.zshenv）已清理，不许悄悄回来
     expect(cnb).not.toMatch(/env\.local|vscode/);
@@ -187,11 +183,11 @@ describe('release-pipeline 07 · 发布链路静态锁（ADR-0022）', () => {
     expect(cnb).not.toMatch(/https?:\/\/[^/\s]*:[^/\s]*@/);
   });
 
-  it('CNB secret 走平台 secret 仓库 imports（平台无 GitHub 式仓库 secret），四个流水线各自引用', () => {
+  it('CNB secret 走平台 secret 仓库 imports（平台无 GitHub 式仓库 secret），三个流水线各自引用', () => {
     // pipeline 显式命名后 imports 不再是列表首键：缩进从 4 空格（- imports:）变 6 空格（imports:）
     expect(cnb).toMatch(/^ {6}imports:\s*\n {8}- https:\/\/cnb\.cool\/.+\/-\/blob\/main\/env\.yml/m);
-    // main push / tag_push / crontab / web_trigger 四条要 GITHUB_TOKEN 的流水线（只数 YAML 键，注释里的不算）
-    expect(cnb.match(/^ {6}imports:/gm)?.length).toBe(4);
+    // main push / tag_push / web_trigger 三条要 GITHUB_TOKEN 的流水线（只数 YAML 键，注释里的不算）
+    expect(cnb.match(/^ {6}imports:/gm)?.length).toBe(3);
   });
 
   it('assets-sync 凭据自举：环境 CNB_TOKEN 进候选链，日志剥令牌（CI 侧 ASSETS_SOURCE 走 secret 注入）', () => {

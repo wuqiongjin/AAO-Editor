@@ -2,12 +2,15 @@
 // issue 170：工作台顶栏「画布显示」浮层面板行为锁
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { AppNavProvider } from '@/src/layouts/AppNav';
-import { ConfigProvider } from '@/src/app/providers/ConfigProvider';
+import { ConfigProvider, useConfig } from '@/src/app/providers/ConfigProvider';
 import WorkspaceDisplayPanel from '@/src/pages/workspace/WorkspaceDisplayPanel';
+import { WorkspacePrewarmContext } from '@/src/pages/workspace/WorkspacePrewarmContext';
 import { defaultSettings } from '@/src/settings/AppSettings';
-import { setActiveUiLanguage } from '@/src/i18n';
+import { buildGridOptions, buildQualityOptions } from '@/src/pages/displayPanelOptions';
+import { setActiveUiLanguage, t } from '@/src/i18n';
+import { optionLabels, pickOption } from '@/tests/support/select';
 import { SETTINGS_KEY, seedZhSettings } from '@/tests/support/storage';
 
 interface StoredSettings {
@@ -51,6 +54,10 @@ const stretchCurveHelpBtn = () => within(panel()).getByRole('button', { name: /�
 const judgeLineOffsetSlider = () => within(panel()).getByRole('slider', { name: '判定线偏移' });
 const resetBtn = () => within(panel()).getByRole('button', { name: '恢复默认' });
 
+/** 值 → 当前语言下的选项文案（票 288：触发钮显示的是文案，不再是原生 select 的 value） */
+const qualityLabel = (value: string) => buildQualityOptions().find((o) => o.value === value)!.label;
+const gridLabel = (value: string) => buildGridOptions().find((o) => o.value === value)!.label;
+
 describe('issue 170 · 工作台画布显示浮层面板', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -86,15 +93,15 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     expect(dualSwitch()).toHaveAttribute('aria-checked', String(defaults.simultaneousClickLines));
     expect(colorAssistSwitch()).toHaveAttribute('aria-checked', String(defaults.colorAssist));
     expect(verticalRatioSlider()).toHaveValue(String(Math.round(defaults.verticalRatio * 100)));
-    expect(qualitySelect()).toHaveValue(defaults.imageQuality);
-    expect(gridStyleSelect()).toHaveValue(defaults.gridStyle);
+    expect(qualitySelect()).toHaveTextContent(qualityLabel(defaults.imageQuality));
+    expect(gridStyleSelect()).toHaveTextContent(gridLabel(defaults.gridStyle));
     expect(lineShapeTiersSwitch()).toHaveAttribute('aria-checked', String(defaults.lineShapeTiers));
     expect(gridOpacitySlider()).toHaveValue(String(Math.round(defaults.gridOpacity * 100)));
     expect(labelScaleSlider()).toHaveValue(String(Math.round(defaults.labelScale * 100)));
-    expect(timePrecisionSelect()).toHaveValue(defaults.timePrecision);
+    expect(timePrecisionSelect()).toHaveTextContent(t('settings.timePrecision.standard'));
     expect(seVolumeSlider()).toHaveValue(String(Math.round(defaultSettings().audio.seVolume * 100)));
     expect(invertWheelSwitch()).toHaveAttribute('aria-checked', String(defaults.invertWheel));
-    expect(pinchModeSelect()).toHaveValue(defaults.pinchMode);
+    expect(pinchModeSelect()).toHaveTextContent(t('settings.pinchMode.smooth'));
     expect(pinchModeHelpBtn()).toBeInTheDocument();
     expect(stretchCurveSwitch()).toHaveAttribute('aria-checked', String(defaults.stretchCurveOnNodeDrag));
     expect(stretchCurveHelpBtn()).toBeInTheDocument();
@@ -133,16 +140,16 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     expect(stored().display.labelScale).toBe(1.8);
 
     // 调整画质与轨道样式下拉框
-    fireEvent.change(qualitySelect(), { target: { value: 'smooth' } });
+    pickOption(qualitySelect(), qualityLabel('smooth'));
     expect(stored().display.imageQuality).toBe('smooth');
 
-    fireEvent.change(gridStyleSelect(), { target: { value: 'amber' } });
+    pickOption(gridStyleSelect(), gridLabel('amber'));
     expect(stored().display.gridStyle).toBe('amber');
 
     // 调整时间显示精度（3档测试）
-    fireEvent.change(timePrecisionSelect(), { target: { value: 'centisecond' } });
+    pickOption(timePrecisionSelect(), t('settings.timePrecision.centisecond'));
     expect(stored().display.timePrecision).toBe('centisecond');
-    fireEvent.change(timePrecisionSelect(), { target: { value: 'millisecond' } });
+    pickOption(timePrecisionSelect(), t('settings.timePrecision.millisecond'));
     expect(stored().display.timePrecision).toBe('millisecond');
 
     // 调整 SE 音量
@@ -154,7 +161,7 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     expect(stored().display.invertWheel).toBe(true);
 
     // 调整滑条拖拽变形风格
-    fireEvent.change(pinchModeSelect(), { target: { value: 'triangle' } });
+    pickOption(pinchModeSelect(), t('settings.pinchMode.triangle'));
     expect(stored().display.pinchMode).toBe('triangle');
   });
 
@@ -163,10 +170,10 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
 
     // 先改动画布项、音频 SE 音量与播放条按钮
     fireEvent.change(noteSizeSlider(), { target: { value: '160' } });
-    fireEvent.change(gridStyleSelect(), { target: { value: 'cyan' } });
-    fireEvent.change(timePrecisionSelect(), { target: { value: 'millisecond' } });
+    pickOption(gridStyleSelect(), gridLabel('cyan'));
+    pickOption(timePrecisionSelect(), t('settings.timePrecision.millisecond'));
     fireEvent.click(invertWheelSwitch());
-    fireEvent.change(pinchModeSelect(), { target: { value: 'triangle' } });
+    pickOption(pinchModeSelect(), t('settings.pinchMode.triangle'));
     fireEvent.change(seVolumeSlider(), { target: { value: '70' } });
 
     expect(stored().display.noteSize).toBe(1.6);
@@ -209,14 +216,10 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     setup();
     const select = pinchModeSelect();
     expect(select).toBeInTheDocument();
-    expect(select).toHaveValue('smooth');
+    expect(select).toHaveTextContent('圆滑曲线');
 
-    const options = within(select).getAllByRole('option');
-    expect(options).toHaveLength(2);
-    expect(options[0]).toHaveValue('smooth');
-    expect(options[0]).toHaveTextContent('圆滑曲线');
-    expect(options[1]).toHaveValue('triangle');
-    expect(options[1]).toHaveTextContent('三角拉弓');
+    // 选项只在打开时 portal 到 body 的 listbox 里（票 288）
+    expect(optionLabels(select)).toEqual(['圆滑曲线', '三角拉弓']);
 
     // 帮助气泡交互
     const helpBtn = pinchModeHelpBtn();
@@ -338,19 +341,13 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     const tpSelect = timePrecisionSelect();
     const pmSelect = pinchModeSelect();
 
-    expect(within(qSelect).getByRole('option', { name: '标准' })).toBeInTheDocument();
-    expect(within(qSelect).getByRole('option', { name: '流畅' })).toBeInTheDocument();
-    expect(within(qSelect).getByRole('option', { name: '高清' })).toBeInTheDocument();
+    expect(optionLabels(qSelect)).toEqual(expect.arrayContaining(['标准', '流畅', '高清']));
 
-    expect(within(gSelect).getByRole('option', { name: '灰阶' })).toBeInTheDocument();
-    expect(within(gSelect).getByRole('option', { name: '多彩' })).toBeInTheDocument();
+    expect(optionLabels(gSelect)).toEqual(expect.arrayContaining(['灰阶', '多彩']));
 
-    expect(within(tpSelect).getByRole('option', { name: '0.1 秒' })).toBeInTheDocument();
-    expect(within(tpSelect).getByRole('option', { name: '0.01 秒' })).toBeInTheDocument();
-    expect(within(tpSelect).getByRole('option', { name: '0.001 秒' })).toBeInTheDocument();
+    expect(optionLabels(tpSelect)).toEqual(expect.arrayContaining(['0.1 秒', '0.01 秒', '0.001 秒']));
 
-    expect(within(pmSelect).getByRole('option', { name: '圆滑曲线' })).toBeInTheDocument();
-    expect(within(pmSelect).getByRole('option', { name: '三角拉弓' })).toBeInTheDocument();
+    expect(optionLabels(pmSelect)).toEqual(expect.arrayContaining(['圆滑曲线', '三角拉弓']));
 
     // 2. 切换语言为 en 并触发重渲（模拟运行时切语言）
     setActiveUiLanguage('en');
@@ -363,19 +360,13 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     const tpSelectEn = within(panelEn).getByRole('combobox', { name: 'Time display precision' });
     const pmSelectEn = within(panelEn).getByRole('combobox', { name: 'Slide Pinch Mode' });
 
-    expect(within(qSelectEn).getByRole('option', { name: 'Standard' })).toBeInTheDocument();
-    expect(within(qSelectEn).getByRole('option', { name: 'Smooth' })).toBeInTheDocument();
-    expect(within(qSelectEn).getByRole('option', { name: 'HD' })).toBeInTheDocument();
+    expect(optionLabels(qSelectEn)).toEqual(expect.arrayContaining(['Standard', 'Smooth', 'HD']));
 
-    expect(within(gSelectEn).getByRole('option', { name: 'Mono' })).toBeInTheDocument();
-    expect(within(gSelectEn).getByRole('option', { name: 'Vivid' })).toBeInTheDocument();
+    expect(optionLabels(gSelectEn)).toEqual(expect.arrayContaining(['Mono', 'Vivid']));
 
-    expect(within(tpSelectEn).getByRole('option', { name: '0.1s' })).toBeInTheDocument();
-    expect(within(tpSelectEn).getByRole('option', { name: '0.01s' })).toBeInTheDocument();
-    expect(within(tpSelectEn).getByRole('option', { name: '0.001s' })).toBeInTheDocument();
+    expect(optionLabels(tpSelectEn)).toEqual(expect.arrayContaining(['0.1s', '0.01s', '0.001s']));
 
-    expect(within(pmSelectEn).getByRole('option', { name: 'Smooth Curve' })).toBeInTheDocument();
-    expect(within(pmSelectEn).getByRole('option', { name: 'Triangle Pull' })).toBeInTheDocument();
+    expect(optionLabels(pmSelectEn)).toEqual(expect.arrayContaining(['Smooth Curve', 'Triangle Pull']));
 
     setActiveUiLanguage('zh-CN');
   });
@@ -413,5 +404,111 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     fireEvent.click(resetBtn());
     fireEvent.click(within(panel()).getByRole('button', { name: '确认恢复' }));
     expect(stored().display.stretchCurveOnNodeDrag).toBe(false);
+  });
+
+  it('issue 260 · 空闲预热后保活挂载并用 hidden 隐藏，关闭态零可见角色、零遮罩与全局监听', () => {
+    vi.useFakeTimers();
+    try {
+      seedZhSettings();
+      const { rerender } = render(
+        <WorkspacePrewarmContext.Provider value={false}>
+          <ConfigProvider>
+            <WorkspaceDisplayPanel />
+          </ConfigProvider>
+        </WorkspacePrewarmContext.Provider>,
+      );
+
+      // 未允许预热时不抢跑挂载
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(document.querySelector('.wdp__panel')).toBeNull();
+
+      // 进入工作台空闲窗口后一次性预热挂载，并保持 hidden 收起
+      rerender(
+        <WorkspacePrewarmContext.Provider value={true}>
+          <ConfigProvider>
+            <WorkspaceDisplayPanel />
+          </ConfigProvider>
+        </WorkspacePrewarmContext.Provider>,
+      );
+      act(() => { vi.advanceTimersByTime(50); });
+
+      const prewarmedPanel = document.querySelector('.wdp__panel') as HTMLElement | null;
+      expect(prewarmedPanel).not.toBeNull();
+      expect(prewarmedPanel).toHaveAttribute('hidden');
+      expect(document.querySelector('.wdp-scrim')).toBeNull();
+      expect(screen.queryByRole('dialog', { name: '画布显示设置' })).toBeNull();
+      expect(screen.queryByRole('switch')).toBeNull();
+      expect(screen.queryByRole('slider')).toBeNull();
+
+      // 点开复用同一保活节点，不重新创建 DOM
+      fireEvent.click(trigger());
+      expect(panel()).toBe(prewarmedPanel);
+      expect(prewarmedPanel).not.toHaveAttribute('hidden');
+
+      // 打开帮助气泡后按 Esc 收起面板，气泡一并收起且 Esc 不残留全局拦截
+      fireEvent.click(pinchModeHelpBtn());
+      expect(screen.getByRole('tooltip')).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: '画布显示设置' })).toBeNull();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(prewarmedPanel).toHaveAttribute('hidden');
+      expect(document.querySelector('.wdp-scrim')).toBeNull();
+
+      // 关闭态下再按 Esc 不拦截事件冒泡
+      const seen: KeyboardEvent[] = [];
+      const onKey = (e: KeyboardEvent) => seen.push(e);
+      window.addEventListener('keydown', onKey);
+      const notPrevented = fireEvent.keyDown(window, { key: 'Escape' });
+      window.removeEventListener('keydown', onKey);
+      expect(notPrevented).toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.cancelBubble).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('issue 265 · 收起保活态下修改无关设置段（curve / beatSnap / layout），隐藏面板节点与内容不陪跑重渲', () => {
+    vi.useFakeTimers();
+    try {
+      seedZhSettings();
+      function Driver() {
+        const { setCurveConfig, setBeatSnap, setCurveCapsuleOpen, settings } = useConfig();
+        return (
+          <>
+            <button type="button" onClick={() => setCurveConfig({ ...settings.curve, precision: 32 })}>mut-curve</button>
+            <button type="button" onClick={() => setBeatSnap(16)}>mut-snap</button>
+            <button type="button" onClick={() => setCurveCapsuleOpen(true)}>mut-layout</button>
+            <WorkspaceDisplayPanel />
+          </>
+        );
+      }
+      render(
+        <WorkspacePrewarmContext.Provider value={true}>
+          <ConfigProvider>
+            <Driver />
+          </ConfigProvider>
+        </WorkspacePrewarmContext.Provider>,
+      );
+      act(() => { vi.advanceTimersByTime(50); });
+
+      const panelEl = document.querySelector('.wdp__panel') as HTMLElement;
+      expect(panelEl).toHaveAttribute('hidden');
+      const firstSlider = panelEl.querySelector('input[type="range"]') as HTMLInputElement;
+      // 在隐藏面板子节点上记录一次引用标记：若 WorkspaceDisplayPanelBody 被重新协调或替换，结构检查可感知
+      let rendersAfterMutation = 0;
+      const observer = new MutationObserver(() => { rendersAfterMutation += 1; });
+      observer.observe(panelEl, { childList: true, subtree: true, attributes: true, characterData: true });
+
+      fireEvent.click(screen.getByRole('button', { name: 'mut-curve' }));
+      fireEvent.click(screen.getByRole('button', { name: 'mut-snap' }));
+      fireEvent.click(screen.getByRole('button', { name: 'mut-layout' }));
+      observer.disconnect();
+
+      expect(panelEl.querySelector('input[type="range"]')).toBe(firstSlider);
+      expect(rendersAfterMutation).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

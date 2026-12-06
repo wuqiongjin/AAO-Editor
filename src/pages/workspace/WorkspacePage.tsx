@@ -6,8 +6,9 @@ import WorkspaceToolRail from './WorkspaceToolRail';
 import PatternLibraryDrawer from './PatternLibraryDrawer';
 import CurveOptionsCapsule from './CurveOptionsCapsule';
 import PatternPastePill from './PatternPastePill';
+import MirrorOptionsCapsule from './MirrorOptionsCapsule';
 import './WorkspacePage.css';
-import { ChartCodeEditorProvider } from '../../chart/components/code-editor/ChartCodeEditorProvider';
+import { ChartCodeEditorProvider, useChartCodeEditor } from '../../chart/components/code-editor/ChartCodeEditorProvider';
 import FinalVirtualCanvas, { type FinalVirtualCanvasHandle } from '../../chart/components/canvas/FinalVirtualCanvas';
 import { formatKey, type FunctionId } from '../../settings/ShortcutConfig';
 import WorkspacePlayBar from './WorkspacePlayBar';
@@ -27,6 +28,7 @@ import { useChartViewSession } from '../../playback/useChartViewSession';
 import { useChartProjectPersistence } from '../../project/useChartProjectPersistence';
 import { useShortcutDispatch } from '../../settings/useShortcutDispatch';
 import { resolveEscapeTarget } from '../../chart/editing/CanvasGesture';
+import { hasNonZeroSubBeat } from '../../chart/editing/ChartEndBounds';
 import { stepBeatSnap, cycleBeatSnap } from '../../chart/editing/BeatSnap';
 import { isChartReadonly, isChartEditFunction } from '../../project/chartReadonlyGate';
 import { isProjectAudioLocked } from '../../project/workspaceProject';
@@ -42,7 +44,35 @@ import { usePatternLibrary } from '../../patterns/usePatternLibrary';
 import { useSaveSelectionPattern } from './useSaveSelectionPattern';
 import { t } from '../../i18n';
 import { CrashBoundaryHost } from '../../diagnostics/CrashBoundary';
-import { WorkspacePrewarmContext } from './WorkspacePrewarmContext';
+import { WorkspacePaintPrewarmContext, WorkspacePrewarmContext, useOncePrewarmLayout } from './WorkspacePrewarmContext';
+import { WorkspaceChartHeightContext } from './useCapsuleMaxHeight';
+import Dialog from '../../ui/Dialog';
+import ActionBtn from '../../ui/ActionBtn';
+
+const NOOP = () => {};
+
+/** 工作台激活就绪态下预热一次通用弹窗壳（Dialog）样式与 GPU 光栅缓存，完成后立即卸载 */
+function WorkspaceDialogPrewarm({ active }: { active: boolean }) {
+  const { target } = useChartCodeEditor();
+  const [warmed, setWarmed] = useState(false);
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const ready = active && !warmed && target === null;
+  const onDone = useCallback(() => setWarmed(true), []);
+  useOncePrewarmLayout(ready, scrimRef, false, undefined, ready, onDone);
+  if (!ready) return null;
+  return (
+    <Dialog
+      size="lg"
+      hidden
+      scrimRef={scrimRef}
+      onClose={NOOP}
+      title={t('chartCode.full')}
+      footer={<ActionBtn onClick={NOOP}>{t('chartCode.close')}</ActionBtn>}
+    >
+      <div className="chart-code-modal__editor" />
+    </Dialog>
+  );
+}
 
 interface EditorProps {
   /** issue 28 页面壳表面契约（Q16）：false 时暂停播放并抑制全局输入 */
@@ -75,9 +105,9 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
 
   // issue 73：paste 已从本处移除 —— 粘贴的唯一入口是画布（工具单击 / execPaste），
   // 避免再有一条绕过矩阵、没有末端校验的粘贴通路。
-  const { notes, selectedItems, setSelectedItems, clipboard, copy, cut, deleteSelected, mirror, undo, redo, resetNotes, chartCodeFidelity } = editing;
+  const { notes, selectedItems, setSelectedItems, clipboard, undo, redo, resetNotes, chartCodeFidelity } = editing;
   const { armedTool, setArmedTool, scale, beatDisplay, setBeatDisplay } = ui;
-  const { settings, setPatternDrawer, setAudioVolume } = config;
+  const { settings, setPatternDrawer, setAudioVolume, setMirrorMode } = config;
   const drawerOpen = settings.layout.patternDrawer.open;
   const shortcutConfig = settings.shortcuts;
   const {
@@ -103,9 +133,11 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
   const drawerResizingRef = useRef(false);
   const onDrawerResizingChange = useCallback((resizing: boolean) => { drawerResizingRef.current = resizing; }, []);
   const drawerAnimUntilRef = useRef(0);
-  useEffect(() => {
+  const prevDrawerOpenRef = useRef(drawerOpen);
+  if (prevDrawerOpenRef.current !== drawerOpen) {
+    prevDrawerOpenRef.current = drawerOpen;
     drawerAnimUntilRef.current = performance.now() + DRAWER_TOGGLE_GUARD_MS;
-  }, [drawerOpen]);
+  }
   const surfaceLive = useCallback(
     () => drawerResizingRef.current || performance.now() < drawerAnimUntilRef.current,
     [],
@@ -452,6 +484,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
   keysPlayingRef.current = isPlaying;
   const pendingKeysTimerRef = useRef<number | null>(null);
   const pendingChartParamsRef = useRef<{ notes: typeof notes; beatDisplay: number } | null>(null);
+  const lastChartSyncInputsRef = useRef<{ notes: typeof notes; beatDisplay: number; engine: typeof engine } | null>(null);
   const flushPendingKeysSync = useCallback(() => {
     if (pendingKeysTimerRef.current !== null) {
       window.clearTimeout(pendingKeysTimerRef.current);
@@ -463,6 +496,14 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
     }
   }, [engine]);
   useEffect(() => {
+    const prev = lastChartSyncInputsRef.current;
+    const onlyBeatDisplayChanged = prev !== null && prev.notes === notes && prev.engine === engine && prev.beatDisplay !== beatDisplay;
+    lastChartSyncInputsRef.current = { notes, beatDisplay, engine };
+    // issue 259：无非零 subBeat 时切节拍吸附不改变任何键音时间（CONTEXT.md「改档不重排已有音符」），
+    // 跳过全谱键音重建；仅在无在途未决同步时跳过，避免把 300ms 防抖期内的改谱同步吞掉。
+    if (onlyBeatDisplayChanged && pendingChartParamsRef.current === null && !hasNonZeroSubBeat(notes)) {
+      return;
+    }
     pendingChartParamsRef.current = { notes, beatDisplay };
     const delay = keysPlayingRef.current ? 0 : 300;
     const t = window.setTimeout(flushPendingKeysSync, delay);
@@ -489,14 +530,16 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
     if (!active) stopPlayback();
   }, [active, stopPlayback]);
 
-  // 删除选中的音符；播放起点通过双击旗标删除，不属于音符选区。
-  const deleteSelectedNotes = useCallback(() => {
-    if (isReadOnly) {
-      triggerReadonlyPrompt();
-      return;
+  // issue 265：工作台播放态下通过根属性关闭压在画布上的胶囊/弹层/弹窗入场渐变动画
+  useEffect(() => {
+    const root = document.documentElement;
+    if (active && isPlaying) {
+      root.dataset.wsPlaying = 'true';
+      return () => { delete root.dataset.wsPlaying; };
     }
-    deleteSelected();
-  }, [isReadOnly, triggerReadonlyPrompt, deleteSelected]);
+    delete root.dataset.wsPlaying;
+    return undefined;
+  }, [active, isPlaying]);
 
   // 在当前光标位置立即粘贴（ADR-0002 §2.1）。
   // 键型执行键（Ctrl+F/G/A/S/D）改走画布 ref 的 execPlace：与单击放置共用 clickOps，
@@ -548,8 +591,8 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
       case 'execBpm': virtualCanvasRef.current?.execBpm?.(); break;
       case 'switchSlide': setArmedTool('slide'); break;
       case 'execSlide': virtualCanvasRef.current?.execSlide?.(); break;
-      // issue 09 验收反馈 #9（Shift+W）：执行键按光标分发——选区≥2 = 组合+全部段应用；
-      // hover 在段上 = 重应用当前配置；空白 = 挂锚点/续段（与曲线工具单击共用草稿）
+      // issue 09 验收反馈 #9（Shift+W / issue 279）：执行键按选区优先——有选区 = 按选区精确粒度应用
+      // （≥2 来源先组合）；无选区按光标分发：段=重应用当前配置 / 空白=挂锚点/续段（与曲线工具单击共用草稿）
       case 'switchCurve': setArmedTool('curve'); break;
       case 'execCurve': virtualCanvasRef.current?.execCurve?.(); break;
       case 'switchMouse': setArmedTool(null); break;
@@ -557,17 +600,23 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
       // 不写谱面，只读（已上传）谱面也允许；上面的闸门判断因此不会拦它。
       case 'execSavePattern': void saveSelection(); break;
       case 'switchCopy': setArmedTool('copy'); break;
-      case 'execCopy': copy(); break;
+      // issue 281：动作族执行键统一经画布句柄 —— 有选区作用于选区，无选区回落光标悬停对象。
+      // `execCopy` 故意不进 `CHART_EDIT_FUNCTIONS`（复制是读操作，只读谱面也允许）。
+      case 'execCopy': virtualCanvasRef.current?.execCopy?.(); break;
       // §2.1（六轮）：空剪贴板 → 粘贴态是纯空转（无预览、单击无事发生），
       // 与工具栏按钮同步：不进态。键鼠一致（避免"界面无、键盘有"的错位）。
       case 'switchPaste': if (clipboard.length > 0) setArmedTool('paste'); break;
       case 'execPaste': pasteAtCursor(); break;
       case 'switchCut': setArmedTool('cut'); break;
-      case 'execCut': cut(); break;
+      case 'execCut': virtualCanvasRef.current?.execCut?.(); break;
       case 'switchDelete': setArmedTool('delete'); break;
-      case 'execDelete': deleteSelectedNotes(); break;
-      case 'switchMirror': setArmedTool('mirror'); break;
-      case 'execMirror': mirror(); break;
+      case 'execDelete': virtualCanvasRef.current?.execDelete?.(); break;
+      // issue 270 / ADR-0026：Q = 左右翻转模式 + 进/驻留镜像持态；K = 上下翻转模式 + 进/驻留态；
+      // Ctrl+Q / Ctrl+K = 只执行、不改模式与持工具态。
+      case 'switchMirror': setMirrorMode('horizontal'); setArmedTool('mirror'); break;
+      case 'execMirror': virtualCanvasRef.current?.execMirror?.(); break;
+      case 'switchMirrorVertical': setMirrorMode('vertical'); setArmedTool('mirror'); break;
+      case 'execMirrorVertical': virtualCanvasRef.current?.execMirrorVertical?.(); break;
       // issue 59 §2：B = 切「音符代码」工具态；Ctrl+B = 打开**光标处**音符的代码（不切工具）
       case 'switchNoteCode': setArmedTool('noteCode'); break;
       case 'execNoteCode': virtualCanvasRef.current?.execNoteCode?.(); break;
@@ -605,8 +654,8 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
         seek(stepSeekSeconds(engine.getSeconds(), 1, settings.seekStepForwardSeconds, ctxDuration));
         break;
     }
-  }, [isReadOnly, triggerReadonlyPrompt, setArmedTool, clipboard.length, pasteAtCursor, copy, cut, deleteSelectedNotes, mirror, saveSelection, undo, redo, handleTogglePlay, jumpToMarker,
-      setPatternDrawer, drawerOpen, setBeatDisplay, beatDisplay, settings.beatSnapCycleList, settings.seekStepBackSeconds, settings.seekStepForwardSeconds, setRate, handleVolumeChange, engine, seek, ctxDuration]);
+  }, [isReadOnly, triggerReadonlyPrompt, setArmedTool, clipboard.length, pasteAtCursor, saveSelection, undo, redo, handleTogglePlay, jumpToMarker,
+      setPatternDrawer, drawerOpen, setBeatDisplay, beatDisplay, settings.beatSnapCycleList, settings.seekStepBackSeconds, settings.seekStepForwardSeconds, setRate, handleVolumeChange, engine, seek, ctxDuration, setMirrorMode]);
 
   // === 会话流 7：键盘快捷键分发（issue 28 Q16 / ADR-0002） ===
   useShortcutDispatch({
@@ -640,13 +689,17 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
 
   // Editor 不消费 dismissError（音频页已直接调 session）；chartEndKey 归谱面视口会话内部消费（候选 4）
 
+  const paintPrewarmEnabled = active && !preparing;
+
   return (
     // issue 59 §2：弹窗打开态提到 Editor ——「谱面代码」按钮（顶栏）与「音符代码」工具（画布）
     // 共用同一个弹窗组件，故 target 必须挂在两者共同的祖先上。
     // issue 45：拆除 key={projectId} 破坏性整页重挂载，由 ChartCodeEditorProvider.projectId、
     // ChartSwitcher 与 FinalVirtualCanvas 各自随 projectId 显式重置瞬态状态，保留 Canvas 与缓存壳。
     <WorkspacePrewarmContext.Provider value={restoreEnabled}>
+    <WorkspacePaintPrewarmContext.Provider value={paintPrewarmEnabled}>
     <ChartCodeEditorProvider projectId={projectId} readOnly={isReadOnly} onReadonlyReject={triggerReadonlyPrompt}>
+    <WorkspaceDialogPrewarm active={paintPrewarmEnabled} />
     <div className="ws-loading-host" aria-busy={preparing}>
     <div className="ws-shell" inert={preparing || undefined} aria-hidden={preparing || undefined}>
       <WorkspaceToolRail />
@@ -704,8 +757,11 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
                 judgeLineOffsetY={surface && judgeLineOffsetRatio > 0 ? Math.round(judgeLineOffsetRatio * surface.h) : undefined}
               />
             </CrashBoundaryHost>
-            <CurveOptionsCapsule />
-            <PatternPastePill />
+            <WorkspaceChartHeightContext.Provider value={surface?.h ?? null}>
+              <CurveOptionsCapsule />
+              <PatternPastePill />
+              <MirrorOptionsCapsule />
+            </WorkspaceChartHeightContext.Provider>
           </div>
         </div>
         <WorkspacePlayBar
@@ -717,7 +773,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
           seekNoCursor={!canPlay && ctxIsPlaying}
           shortcutKey={formatKey(shortcutConfig.play)}
           timePrecision={settings.display.timePrecision}
-          rateSlot={<PlaybackRate value={rate} onChange={setRate} />}
+          rateSlot={<PlaybackRate value={rate} onChange={setRate} prewarm />}
           timeSlot={settings.playbar.markerButton && (
             <PlaybackMarkerButton
               seconds={markerSeconds}
@@ -733,19 +789,18 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
         />
       </div>
 
-      {drawerOpen && (
-        <PatternLibraryDrawer
-          library={patternLibrary}
-          canSaveSelection={canSaveSelection}
-          readOnly={isReadOnly}
-          onSaveSelection={handleSaveSelection}
-          // 186 二轮：同一张卡再点 = 退出粘贴态（回指针）；高亮由 `activePatternId` 决定
-          onPastePattern={ui.togglePatternPaste}
-          onExitPaste={handleExitPaste}
-          activePatternId={ui.patternPaste?.id ?? null}
-          onResizingChange={onDrawerResizingChange}
-        />
-      )}
+      <PatternLibraryDrawer
+        open={restoreEnabled && drawerOpen}
+        library={patternLibrary}
+        canSaveSelection={canSaveSelection}
+        readOnly={isReadOnly}
+        onSaveSelection={handleSaveSelection}
+        // 186 二轮：同一张卡再点 = 退出粘贴态（回指针）；高亮由 `activePatternId` 决定
+        onPastePattern={ui.togglePatternPaste}
+        onExitPaste={handleExitPaste}
+        activePatternId={ui.patternPaste?.id ?? null}
+        onResizingChange={onDrawerResizingChange}
+      />
     </div>
     {preparing && (
       <div className="ws-preparing" role="status">
@@ -778,6 +833,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
       document.body,
     )}
     </ChartCodeEditorProvider>
+    </WorkspacePaintPrewarmContext.Provider>
     </WorkspacePrewarmContext.Provider>
   );
 };

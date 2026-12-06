@@ -7,6 +7,7 @@ import type CanvasSpriteIcon from '../ui/CanvasSpriteIcon';
 import type { ActiveNoteIcons } from './skin/noteSkin';
 import type { GridStylePreset } from './gridStyle';
 import type { CurveConfig, CurveDraft } from '../chart/editing/CurveTool';
+import type { MirrorMode } from '../chart/editing/TimeMirror';
 import type { BandRaster, BandRasterInput } from './slideBandGeometry';
 
 /** 视口状态（虚拟尺寸 + 滚动 + 缩放） */
@@ -63,6 +64,8 @@ export interface RenderCtx {
   previewSlideBands?: boolean;
   /** 本帧由用户交互式滚动或拖拽进度条触发。 */
   manualScroll?: boolean;
+  /** issue 292：交互滚动的输入方式；`'wheel'` 走即时不打断的异步分片与双向预取，`'drag'`（默认）走 issue 249 停稳门控。 */
+  manualScrollMode?: 'drag' | 'wheel';
   beatDisplay: number;
   chartEndBeat: number;
   notes: ChartNote[];
@@ -72,7 +75,8 @@ export interface RenderCtx {
   hoverPos: HoverPos | null;
   /**
    * 悬停命中项（issue 56 c）：由组件在 hoverPos 变化时经 findItemAt 计算注入，
-   * 渲染器不每帧跑命中测试（C6）。null/undefined = 未悬停或命中没有反馈的对象。
+   * 渲染器不每帧跑命中测试（C6）。`null` = 已算过且无命中；`undefined` = 调用方未提供
+   * （旧单测），镜像预览等需要时由渲染层兜底现算。
    */
   hoverItem?: SelectionItem | null;
   clipboard: ChartNote[];
@@ -91,6 +95,8 @@ export interface RenderCtx {
   markerHovered?: boolean;
   /** 持工具态（ADR-0008 §1）：null = 指针态。渲染器按此分派幽灵预览（放置/粘贴/镜像） */
   armedTool: string | null;
+  /** issue 270：镜像模式（缺省 horizontal）；vertical 时镜像幽灵按时间轴反射计算 */
+  mirrorMode?: MirrorMode;
   /**
    * issue 74：右键**按住未松手**（右键 = 删除光标下的对象）。
    * 渲染器据此把 hover 描边从浅黄切到删除红（与删除持工具态同款，作"松手即删"的预览）。
@@ -98,6 +104,10 @@ export interface RenderCtx {
   rightButtonHeld?: boolean;
   /** 拖拽移动实时幽灵（ADR-0008 §6）：拖拽中的落点音符（覆盖原位置渲染的临时结果），null = 无拖拽 */
   dragGhost?: ChartNote[] | null;
+  /**
+   * 拖拽手势进行中（issue 278）。与 `dragGhost` 解耦：碰撞/归位时幽灵为 null，但手势仍在进行。
+   */
+  dragging?: boolean;
   /** issue 09 S2：曲线工具草稿与当前配置（renderToolPreview 的缓动段预览用） */
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;
@@ -109,6 +119,27 @@ export interface RenderCtx {
    * 曲线链草稿已挂点）时启用；纯 hover 无锚点 → 预览照旧隐藏（"这里不能放"的诚实信号）。
    */
   frozenCursor?: { lane: number; preciseBeat: number } | null;
+  /**
+   * issue 282：曲线草稿第二击**按住期间**锁定的按下点（lane + 吸附拍位）。非 null 时
+   * `renderToolPreview` 用它画草稿终点幽灵与缓动连线，而不是实时 `hoverPos`——
+   * 第二击松手必定落在按下点，预览不得跟光标跑。
+   */
+  lockedCurvePos?: { lane: number; preciseBeat: number } | null;
+  /**
+   * issue 282：曲线草稿第二击按住中（不论按下点是否合法）。为 true 且 `lockedCurvePos` 为 null
+   * （按在轨道外）时不画草稿终点预览——松手只会清草稿，画任何候选都会指东打西。
+   */
+  curveClickHeld?: boolean;
+  /**
+   * issue 282 v3：曲线工具按下但**尚未真正起笔**（200ms 时长门控内 / arm 后未再移动 8px）。
+   * 为 true 时端点幽灵锁在 `penPendingPos`（= 未起笔松手单击的真实落点），
+   * 并让位 hover 驱动的批量/段重烘焙预览；arm 不改变视觉，起笔后本字段转 false。
+   */
+  penPending?: boolean;
+  /** issue 282 v3：pending 期间锁定的按下点（lane + 吸附拍位） */
+  penPendingPos?: { lane: number; preciseBeat: number } | null;
+  /** issue 284 #3：按在既有滑条段上进入 pending 时锁定的段（不漂移到邻段、不灭） */
+  penPendingRegion?: SelectionItem | null;
   /** issue 09 验收反馈 #6：画笔手势进行中（按下~松手）——端点幽灵让位给画笔光标，起手首采样前也不显示 */
   penActive?: boolean;
   spriteIcon: CanvasSpriteIcon;
@@ -189,13 +220,18 @@ export interface RenderDisplayOptions {
   /** 起止线（START/END 线与 END 文字）开关：`false` = 不画（预览精简档）；缺省 = 画 */
   boundLines?: boolean;
   /**
+   * issue 272 / 273：拖动滑条结点直接拉伸曲线（`settings.display.stretchCurveOnNodeDrag`）。
+   * 只被镜像工具幽灵预览消费 —— 单端翻转 SP 段的跟随口径必须与拖拽 / 落子一致。
+   */
+  stretchCurveOnNodeDrag?: boolean;
+  /**
    * 沟槽时间刻度间隔（秒）：`0` / 缺省 = 不画（chart-preview 08「Time 标记」）。
    * 刻度画在轨道左侧沟槽、与 BPM 数值同带（右对齐锚定、越出画布左缘时横向钳制）。
    */
   timeMarks?: number;
   /**
    * Combo 标记（chart-preview 08，照 Bestdori `chartCombo`）：每 50 combo 在**轨道右侧沟槽**
-   * 写一个数字（50 / 100 / …，落点 = 第 N 个可击打结点）。计数口径与 `countNotesUpToBeat` 同源
+   * 写一个数字（50 / 100 / …，落点 = 第 N 个可击打结点）。枚举与 `countNotesUpToPos` 同源
    * （滑条逐结点、BPM/System 不计）。缺省 = 不画。
    */
   comboMarks?: boolean;

@@ -1,6 +1,7 @@
 // 视频导出的**编排**（chart-preview 07）：把 05 的出帧、离线音轨、编码封装与 03 的落盘串起来。
 //
-//   素材就绪 → 解算规格 → 探编码器（含兜底）→ 渲染离线音轨 → 逐帧出帧 + 编码 → 封装 → 另存
+//   素材就绪 → 解算规格 → 探编码器（含兜底）→ 选保存位置（开流式会话）→ 渲染离线音轨
+//   → 逐帧出帧 + 编码 → 封装 → 提交保存
 //
 // 页面只调这一个入口（`runVideoExport`）；进度 / 取消 / 失败态都从回调与返回值里出，
 // 页面不做第二份编排（`tests/static/VideoExportWiring.test.ts` 锁"画面只经 drawSimFrameAt"）。
@@ -47,8 +48,17 @@ import {
   createVideoSink,
   probeContainer,
   type ContainerSupport,
+  type VideoSink,
 } from './muxer';
-import { AUDIO_TRACK_CANCELLED, decodeBgmBytes, raceCancellation, renderAudioTrack, type AudioTrack } from './renderAudioTrack';
+import {
+  AUDIO_TRACK_CANCELLED,
+  audioChunkFrames,
+  decodeBgmBytes,
+  raceCancellation,
+  renderAudioTrack,
+  type AudioTrack,
+} from './renderAudioTrack';
+import { VideoWriteError, openVideoFileWriter, type VideoFileWriter } from './videoFileWriter';
 import { logger } from '../../../diagnostics/logger';
 import {
   AAC_AUDIO_CODECS,
@@ -71,10 +81,15 @@ import {
  * 导出阶段（进度卡的文案按它分档）。
  *
  * `audio` = **渲染**离线音轨（`OfflineAudioContext`）；`audioEncode` = 把渲染好的音轨**编码**进容器。
- * 两者都在出帧之后/之前各占一段，分开报才看得懂卡在哪（chart-preview 33 就是"音轨编码不上报进度"
- * 害得卡片停在最后一条 frames 进度上，看着像画面导出卡在 100%）。
+ * 票 98 起 `audioEncode` 在 `frames` **之前**（编码块先暂存，出帧时与视频交错写入封装）；
+ * 两段分开报才看得懂卡在哪（chart-preview 33 就是"音轨编码不上报进度"害得卡片停在
+ * 最后一条 frames 进度上，看着像画面导出卡在 100%）。
+ *
+ * `saving`（票 94 阶段 2）= 文件字节已生成、正在提交保存：流式后端是把 `.part` 原子改名，
+ * 内存兜底才叫系统保存框 / 写盘；它接在 `muxing` 之后，不改前五段的顺序
+ * （`tests/static/VideoExportWiring.test.ts` 锁）。保存框本身已在开跑时弹过（票 96）。
  */
-export type VideoExportPhase = 'assets' | 'audio' | 'audioEncode' | 'frames' | 'muxing';
+export type VideoExportPhase = 'assets' | 'audio' | 'audioEncode' | 'frames' | 'muxing' | 'saving';
 
 export interface VideoExportProgress {
   phase: VideoExportPhase;
@@ -82,6 +97,14 @@ export interface VideoExportProgress {
   frame: number;
   /** 总帧数 */
   totalFrames: number;
+  /**
+   * 当前阶段自己的进度（票 94）：`phase === 'audio'` 时 = 已渲染秒 / 总秒；
+   * `phase === 'audioEncode'` 时 = 已交给编码器的采样 / 总采样（按块累计，约 1% 一次）。
+   * 与 `frame` / `totalFrames`（帧语义）分开，**不互相挪用**；没有阶段内进度的上报
+   * （首条 audio、窗口化不可用的回落路径、其它阶段）不填。
+   */
+  done?: number;
+  total?: number;
 }
 
 export interface VideoExportRequest {
@@ -120,6 +143,14 @@ export interface VideoExportRequest {
   ending?: EndingInput | null;
   onProgress?: (progress: VideoExportProgress) => void;
   isCancelled?: () => boolean;
+  /**
+   * 自定义表演背景快照的释放回调（票 97）：页面在点击开始时把 `scene.customLiveBg` 克隆成
+   * 导出自有的位图，并把释放交到这里；帧循环一结束（成功 / 取消）立即调用 ——
+   * 别让快照陪跑 muxing / saving 的内存峰值段。票 98 起音轨编码在出帧之前，快照会多活
+   * 这一段（快照 ≤16 MB，可接受）；编码期间取消时也会提前释放。页面 `start.finally` 另有幂等兜底。
+   * 没有自定义背景 / 快照失败时缺省。
+   */
+  releaseLiveBg?: () => void;
 }
 
 /**
@@ -129,6 +160,11 @@ export interface VideoExportRequest {
 export interface EndingInput {
   /** 中央章形态（AP / FC / 普通 Clear 无章） */
   stamp: EndingStamp;
+  /**
+   * **结尾音效开关**（票 93）：`false` = 该段只演画面，不播人声 + 伴奏两层；
+   * 缺省 / 非 `false` 视为开（与设置归一化「缺字段回落开」同口径）。
+   */
+  sfx: boolean;
   title: string;
   /** 难度名（全大写英文，如 `EXPERT`） */
   difficultyName: string;
@@ -164,6 +200,11 @@ export interface OpeningInput {
   coverHue: number;
   /** `settings.export.opening.items`（全量写进来，域内按"开着的项"过滤） */
   items: Record<OpeningItemId, boolean>;
+  /**
+   * **入场人潮音效开关**（票 93）：`false` = 该段只演画面，不播人潮；
+   * 缺省 / 非 `false` 视为开（与设置归一化「缺字段回落开」同口径）。
+   */
+  sfx: boolean;
   /** 可选的附加字段（作词/作曲/编曲/谱师） */
   credits?: OpeningCredits | null;
 }
@@ -353,22 +394,58 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
   }
   if (cancelled()) return done({ ok: true, cancelled: true });
 
+  // ---------------- 保存位置（票 96） ----------------
+  // 先弹保存框、再干重活：长谱导出要跑几十秒到几分钟，不该等「合成声音」结束才问存哪里；
+  // 在最开始取消也还没算过任何东西。桌面端 open 即弹框并在目标目录旁建 `.part`，编码期间往里写；
+  // 拿不到流式后端（旧 preload / 非安全上下文 / 单测）则 writer 为 null，末尾仍走内存兜底。
+  const spec = CONTAINER_SPECS[target.container];
+  const suggestedName = videoExportBasename(req.suggestedBaseName, spec.extension);
+  let writer: VideoFileWriter | null = null;
+  try {
+    const opened = await openVideoFileWriter({ suggestedName, mime: spec.mime });
+    if (opened.status === 'cancelled') {
+      return done({ ok: true, cancelled: true, container: target.container });
+    }
+    writer = opened.status === 'writer' ? opened.writer : null;
+  } catch (err) {
+    // 目标目录不可写 / 磁盘不足（EACCES / ENOSPC）= 落盘档，别悄悄换回内存（长谱就是那条白屏）
+    logger.error('[preview]', '视频流式落盘不可用', err);
+    return done({ ok: false, failure: 'save', container: target.container });
+  }
+  /** 放弃临时资源（幂等）：取消 / 失败都删 `.part`，别在目标目录留上 GB 孤儿文件 */
+  const discardWriter = async (): Promise<void> => {
+    try {
+      await writer?.abort();
+    } catch (err) {
+      logger.error('[preview]', '清理视频 .part 失败', err);
+    }
+  };
+
   // ---------------- 离线音轨 ----------------
   req.onProgress?.({ phase: 'audio', frame: 0, totalFrames: timeline.frameCount });
   // 票 67：报完 audio 先让出一拍，键音事件表是同步活，点取消别等它排完才生效。
   // （谱面派生表已在规格段提前建好，为票 75 的 tail 提供末击绝对秒；那里同样让出一拍。）
   await yieldToMainThread();
-  if (cancelled()) return done({ ok: true, cancelled: true });
+  if (cancelled()) {
+    await discardWriter();
+    return done({ ok: true, cancelled: true });
+  }
   // 票 69：BPM 事件只从谱面提取一次，画面派生与键音事件表共用
   const keyEvents = buildKeyEvents(req.scene.notes, req.scene.beatDisplay, bpmEvents);
-  if (cancelled()) return done({ ok: true, cancelled: true });
+  if (cancelled()) {
+    await discardWriter();
+    return done({ ok: true, cancelled: true });
+  }
   let bgm: AudioBuffer | null = null;
   if (req.audio && !req.muted) {
     try {
       const bytes = await req.audio.blob.arrayBuffer();
       // 解码在浏览器内部线程，没有 abort：取消命中就别再等它（票 67 验收①带 BGM 中长谱）
       const decoded = await raceCancellation(decodeBgmBytes(bytes), cancelled);
-      if (decoded === AUDIO_TRACK_CANCELLED) return done({ ok: true, cancelled: true });
+      if (decoded === AUDIO_TRACK_CANCELLED) {
+        await discardWriter();
+        return done({ ok: true, cancelled: true });
+      }
       bgm = decoded;
     } catch {
       // 解码失败 = 按无 BGM 导（键音还在），不整票失败（与实时回放"解码失败按无音频"同口径）
@@ -376,13 +453,17 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
     }
   }
   // 两端的游戏音效（52）：开场人潮从整条轨的 0s 起、收在**开场段末尾**（票 74 起之后是静音前导），
-  // 结尾章两层同起在**结尾段 t=0**（= `timeline.endingAt`，章入场那一拍）
+  // 结尾章两层同起在**结尾段 t=0**（= `timeline.endingAt`，章入场那一拍）。
+  // 票 93：每端另有 `sfx` 开关（缺省 / 非 false 视为开）—— 关掉只掐声音，画面段与时长都不动。
   const sfx: SfxCue[] = [
-    ...(req.opening ? openingSfxCues(openingSeconds) : []),
-    ...(req.ending ? endingSfxCues(timeline.endingAt, req.ending.stamp) : []),
+    ...(req.opening && req.opening.sfx !== false ? openingSfxCues(openingSeconds) : []),
+    ...(req.ending && req.ending.sfx !== false ? endingSfxCues(timeline.endingAt, req.ending.stamp) : []),
   ];
   // 票 67：进音轨合成前先认一次取消，合成结果也按取消哨兵判定
-  if (cancelled()) return done({ ok: true, cancelled: true });
+  if (cancelled()) {
+    await discardWriter();
+    return done({ ok: true, cancelled: true });
+  }
   // 音轨渲染也走域层的失败口径（票 53）：这里抛错不该越过 `runVideoExport` 冒到页面 hook，
   // 否则进度卡 / 提示只剩页面那条通用 catch，容器与取消态也一并丢掉。
   let track: AudioTrack | null;
@@ -401,30 +482,68 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
       seVolume: req.seVolume,
       muted: req.muted,
       isCancelled: req.isCancelled,
+      // 票 94：窗口化渲染的进度 = 已渲染秒 / 总秒；卡片在 audio 段按它画进度条
+      onProgress: (doneSeconds, totalSeconds) => {
+        req.onProgress?.({
+          phase: 'audio',
+          frame: 0,
+          totalFrames: timeline.frameCount,
+          done: doneSeconds,
+          total: totalSeconds,
+        });
+      },
     });
-    if (rendered === AUDIO_TRACK_CANCELLED || cancelled()) return done({ ok: true, cancelled: true });
+    if (rendered === AUDIO_TRACK_CANCELLED || cancelled()) {
+      await discardWriter();
+      return done({ ok: true, cancelled: true });
+    }
     track = rendered;
   } catch (err) {
-    if (cancelled()) return done({ ok: true, cancelled: true });
+    if (cancelled()) {
+      await discardWriter();
+      return done({ ok: true, cancelled: true });
+    }
     logger.error('[preview]', '导出音轨失败', err);
+    await discardWriter();
     return done({ ok: false, failure: 'unknown', container: target.container });
   }
 
   // ---------------- 编码 + 逐帧出帧 ----------------
-  const sink = await createVideoSink({
-    spec: CONTAINER_SPECS[target.container],
-    videoCodec: target.support.videoCodec!,
-    audioCodec: track ? target.support.audioCodec ?? null : null,
-    width: geometry.width,
-    height: geometry.height,
-    fps: timeline.fps,
-    bitrate: tier.bitrate,
-    audio: track ? { sampleRate: track.sampleRate, numberOfChannels: track.numberOfChannels } : null,
-    // 取消要能穿透背压与切音轨（chart-preview 33：那两处都可能停住）
-    isCancelled: req.isCancelled,
-  });
+  const hasAudio = track !== null;
+  let sink: VideoSink;
+  try {
+    sink = await createVideoSink({
+      spec,
+      videoCodec: target.support.videoCodec!,
+      audioCodec: hasAudio ? target.support.audioCodec ?? null : null,
+      width: geometry.width,
+      height: geometry.height,
+      fps: timeline.fps,
+      bitrate: tier.bitrate,
+      audio: hasAudio && track ? { sampleRate: track.sampleRate, numberOfChannels: track.numberOfChannels } : null,
+      // 取消要能穿透背压与切音轨（chart-preview 33：那两处都可能停住）
+      isCancelled: req.isCancelled,
+      streaming: writer
+        ? {
+          // onData 是同步回调：分片先排队，帧边界 / 收尾由 drain 等它真的写出（票 96）
+          onData: (data, position) => writer.write(data, position),
+          drain: () => writer.drain(),
+          expectedVideoChunks: timeline.frameCount,
+          // chunk 数上界 = 输入块数（AAC 1024 / Opus 960 采样一帧，输出不会多于按 960 切的输入块）
+          expectedAudioChunks: track
+            ? Math.ceil(track.frames / audioChunkFrames(track.sampleRate)) + 1
+            : undefined,
+        }
+        : undefined,
+    });
+  } catch (err) {
+    await discardWriter();
+    logger.error('[preview]', '创建视频封装失败', err);
+    return done({ ok: false, failure: 'unknown', container: target.container });
+  }
   if (cancelled()) {
     sink.abort();
+    await discardWriter();
     return done({ ok: true, cancelled: true, container: target.container });
   }
 
@@ -467,6 +586,33 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
           assets: endingAssets,
         }
       : null;
+    // 音轨**编码**（票 98：移到出帧之前）。编码结果先留在 sink 的待交错队列里，
+    // 出帧时由视频 output 按时间戳逐步写进封装；否则 WebM 会把出帧期的全片视频块
+    // 压进 `_videoChunkQueue`（10 分钟 1080p ≈ 1 GB）。
+    if (track) {
+      // 先报阶段名，再按「已编码采样 / 总采样」走百分比（渲染在更早那一步）
+      req.onProgress?.({ phase: 'audioEncode', frame: 0, totalFrames: timeline.frameCount });
+      await sink.addAudio(track.buffer, (doneSamples, totalSamples) => {
+        req.onProgress?.({
+          phase: 'audioEncode',
+          frame: 0,
+          totalFrames: timeline.frameCount,
+          done: doneSamples,
+          total: totalSamples,
+        });
+      });
+      // 票 96：10 分钟音轨 ≈ 237 MB（Float32 × 2ch）—— 编码完立刻松手，
+      // 别让它陪跑出帧 / finish / 保存阶段的峰值段（改成 null 后只留 hasAudio 给结果用）
+      track = null;
+    }
+    // 音轨编码期间也可能被取消（sink 内部查；回到这里补一次判定，快照 / .part 一并收掉）
+    if (cancelled()) {
+      req.releaseLiveBg?.();
+      sink.abort();
+      await discardWriter();
+      return done({ ok: true, cancelled: true, container: target.container });
+    }
+
     const driven = await driveExportFrames({
       frame,
       geometry,
@@ -478,30 +624,42 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
       onProgress: (p) => req.onProgress?.({ phase: 'frames', frame: p.frame, totalFrames: p.total }),
       onFrame: (vf) => sink.addFrame(vf),
     });
+    // 票 97：出帧结束（成功 / 取消）就释放页面交来的自定义背景快照；
+    // 票 98 起音轨编码在出帧之前，这里只需保证不把它带进 muxing / saving 的峰值段。
+    req.releaseLiveBg?.();
     if (driven.cancelled) {
       sink.abort();
+      await discardWriter();
       return done({ ok: true, cancelled: true, container: target.container });
     }
-    // 音轨**编码**（渲染在更早那一步）：不上报的话卡片就停在上一条 frames 进度上
-    if (track) req.onProgress?.({ phase: 'audioEncode', frame: 0, totalFrames: timeline.frameCount });
-    if (track) await sink.addAudio(track.buffer);
-    // 切音轨那段也可能被取消（sink 内部查，回到这里补一次判定，别把取消报成失败）
+    // 封装前再补一次取消判定（sink 在等背压时点取消也会抛错，外层 catch 兜底）
     if (cancelled()) {
       sink.abort();
+      await discardWriter();
       return done({ ok: true, cancelled: true, container: target.container });
     }
 
     req.onProgress?.({ phase: 'muxing', frame: timeline.frameCount, totalFrames: timeline.frameCount });
     const bytes = await sink.finish();
-    const spec = CONTAINER_SPECS[target.container];
     // 落盘单独成段：文件名在统一入口已清洗（票 62），写盘失败自己一档，
     // 不再混进编码段的 unknown —— UI 据此给得出「换位置 / 查权限 / 查空间」的可照做文案。
+    // 票 94 阶段 2：`muxing` 之后字节已就绪，系统写盘这段不再借用「正在生成视频文件…」。
+    // 票 96（2026-12-05）：流式后端的保存框已在 open 时弹过，这里只剩把 `.part` 原子改名。
+    req.onProgress?.({ phase: 'saving', frame: timeline.frameCount, totalFrames: timeline.frameCount });
     try {
-      const saved = await saveBinaryAs({
-        bytes,
-        suggestedName: videoExportBasename(req.suggestedBaseName, spec.extension),
-        mime: spec.mime,
-      });
+      if (writer) {
+        // 流式后端：commit = 关闭句柄 + renameOver(.part → 目标)，不再弹框
+        const saved = await writer.save({ suggestedName, mime: spec.mime });
+        return done({
+          ok: true,
+          cancelled: saved.cancelled,
+          bytes: saved.cancelled ? 0 : saved.bytes,
+          container: target.container,
+          videoCodec: target.support.videoCodec,
+          audioCodec: hasAudio ? target.audioCodec : null,
+        });
+      }
+      const saved = await saveBinaryAs({ bytes, suggestedName, mime: spec.mime });
       // 系统保存对话框里取消 = 用户取消（不是失败）
       return done({
         ok: true,
@@ -509,18 +667,24 @@ export async function runVideoExport(req: VideoExportRequest): Promise<VideoExpo
         bytes: saved.cancelled ? 0 : bytes.byteLength,
         container: target.container,
         videoCodec: target.support.videoCodec,
-        audioCodec: track ? target.audioCodec : null,
+        audioCodec: hasAudio ? target.audioCodec : null,
       });
     } catch (err) {
       // finish() 已产出字节并收尾 sink（内部已 abort），这里不必再 abort
       logger.error('[preview]', '保存视频文件失败', err);
+      await discardWriter();
       return done({ ok: false, failure: 'save', container: target.container });
     }
   } catch (err) {
+    // 票 97：异常退出（含取消）也要把快照关掉；幂等回调，重复调用无害
+    req.releaseLiveBg?.();
     sink.abort();
+    await discardWriter();
     // 取消也会从这里出来（sink 在等背压时点取消 → 抛错），那是取消不是失败
     if (cancelled()) return done({ ok: true, cancelled: true, container: target.container });
     logger.error('[preview]', '导出视频失败', err);
+    // 票 96：临时盘写失败（ENOSPC / EACCES / OPFS 配额）是**落盘**档，不笼统吞成 unknown
+    if (err instanceof VideoWriteError) return done({ ok: false, failure: 'save', container: target.container });
     return done({ ok: false, failure: 'unknown', container: target.container });
   }
 }

@@ -2,11 +2,14 @@ import { useState, Fragment, type KeyboardEvent } from 'react';
 import { ArrowRight, Info, RotateCw, X } from 'lucide-react';
 import Dialog from '../../ui/Dialog';
 import ActionBtn from '../../ui/ActionBtn';
+import Stepper from '../../ui/Stepper';
 import {
   BEAT_SNAP_PRESETS,
+  BEAT_SNAP_RANGE,
   DEFAULT_BEAT_SNAP_CYCLE_LIST,
   normalizeBeatSnapCycleList,
   parseCustomBeatSnap,
+  stepCustomBeatSnapText,
 } from '../../chart/editing/BeatSnap';
 import { useConfig } from '../../app/ProviderTree';
 import { t } from '../../i18n';
@@ -43,6 +46,9 @@ export default function BeatSnapCycleConfigModal({ onClose }: BeatSnapCycleConfi
       handleAddCustom();
     }
   };
+
+  /** 两侧步进：把草稿交给 BeatSnap 那份「解析 + 钳制」口径，弹窗里不再自己算区间 */
+  const stepDraft = (dir: 1 | -1) => setDraft(stepCustomBeatSnapText(draft, dir));
 
   const handleRemove = (val: number) => {
     setBeatSnapCycleList(cycleList.filter((v) => v !== val));
@@ -131,16 +137,23 @@ export default function BeatSnapCycleConfigModal({ onClose }: BeatSnapCycleConfi
       <div className="cycle-modal-section">
         <h4>{t('shortcuts.cycleModal.customTitle')}</h4>
         <div className="cycle-custom-input-row">
-          <input
-            type="number"
-            min={1}
-            max={192}
-            value={draft}
-            placeholder={t('shortcuts.cycleModal.customPlaceholder')}
-            aria-label={t('shortcuts.cycleModal.customTitle')}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={handleKeyDown}
-          />
+          <Stepper
+            decreaseLabel={t('ui.stepper.decrease', { name: t('shortcuts.cycleModal.customTitle') })}
+            increaseLabel={t('ui.stepper.increase', { name: t('shortcuts.cycleModal.customTitle') })}
+            onStep={stepDraft}
+          >
+            <input
+              type="number"
+              className="ui-stepper__value"
+              min={BEAT_SNAP_RANGE.min}
+              max={BEAT_SNAP_RANGE.max}
+              value={draft}
+              placeholder={t('shortcuts.cycleModal.customPlaceholder')}
+              aria-label={t('shortcuts.cycleModal.customTitle')}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={handleKeyDown}
+            />
+          </Stepper>
           <ActionBtn onClick={handleAddCustom}>
             {t('shortcuts.cycleModal.customAdd')}
           </ActionBtn>

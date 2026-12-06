@@ -633,6 +633,33 @@ describe('resolveClickPlan 单击去向', () => {
     expect(r.hit).toEqual({ kind: 'note', noteIndex: 1 }); // beat 20 的 BPM
   });
 
+  it('issue 264：noteCode 命中同位 BPM 带出全部成员；其它工具仍只有单条 hit', () => {
+    const bpmEvents = [
+      { beat: 0, bpm: 120 }, { beat: 3, bpm: -178 },
+      { beat: 4, bpm: 178 }, { beat: 5, bpm: 178 },
+    ];
+    const ns: ChartNote[] = [
+      bpmNote(0, 120), bpmNote(3, -178), bpmNote(4, 178), bpmNote(5, 178),
+    ];
+    const { deps, geometry, viewport } = makeDeps(ns, 100, bpmEvents);
+    const y = geometry.virtualToCanvas(0, geometry.beatToVirtualY(3, 1), viewport).y;
+    const x = geometry.trackGeometry(1).trackBgX + 40;
+    const plan = (armedTool: 'noteCode' | 'delete') => resolveClickPlan({
+      cx: x, cy: y, armedTool,
+      shiftKey: false, ctrlKey: false, metaKey: false,
+      deps, notes: ns, snap: snapChartPos(deps, 100, x, y),
+      bpmLabelBeat: null, onMarker: false,
+    });
+    const r = plan('noteCode');
+    expect(r.kind).toBe('runMatrix');
+    if (r.kind !== 'runMatrix') return;
+    expect(r.hit).toEqual({ kind: 'note', noteIndex: 1 });
+    expect(r.bpmGroupIndexes).toEqual([1, 3]);
+    const d = plan('delete');
+    expect(d.kind).toBe('runMatrix');
+    if (d.kind === 'runMatrix') expect(d.bpmGroupIndexes).toBeUndefined();
+  });
+
   it('音符优先于 BPM 线（findItemAt 先判，未命中才问 BPM）', () => {
     // beat 50 处既有单键也有（无）BPM；此处验证同一 x 下音符命中不被 BPM 抢走
     const withBoth: ChartNote[] = [bpmNote(0, 120), bpmNote(50, 150), single(2, 50)];
@@ -662,7 +689,7 @@ describe('测试前提：轨道几何常量', () => {
 
 // ─────────────────────────── 框选：阈值 / 渲染面 / 矩形几何（§2 原则 1） ───────────────────────────
 describe('框选阈值与渲染面钳制', () => {
-  const T = 4; // DRAG_THRESHOLD_PX（拖拽 / 画笔）
+  const T = 4; // DRAG_THRESHOLD_PX（仅拖拽；画笔起笔 issue 282 v3 起改为 200ms arm + 距离确认，见 GestureSession.test.ts）
   const start = { x: 100, y: 100 };
 
   it('§2 原则 1：位移 < 阈值 → 仍是单击', () => {

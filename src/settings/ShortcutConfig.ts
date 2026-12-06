@@ -15,8 +15,8 @@ export type FunctionId =
   | 'switchRDirectional' | 'execRDirectional'
   | 'switchBpm' | 'execBpm'
   | 'switchSlide' | 'execSlide'
-  // issue 09 S2（ADR-0009 §3）：曲线工具。验收反馈 #9 起补执行键（Shift+W）：选区=组合+全部段应用 /
-  // 光标在段=重应用 / 空白=挂锚点续段（按光标分发，对齐 execSlide 双语义先例）。
+  // issue 09 S2（ADR-0009 §3）：曲线工具。验收反馈 #9 起补执行键（Shift+W）：有选区 = 按选区精确粒度应用
+  // （issue 279：≥2 来源先组合并保参）；无选区按光标分发：段=重应用 / 空白=挂锚点续段（对齐 execSlide 双语义先例）。
   // 默认键不用 Ctrl+W——浏览器保留键（关标签、preventDefault 拦不住）。
   | 'switchCurve' | 'execCurve'
   // issue 256 / ADR-0008 §2.1：复制/剪切进持工具态。切换键 C / X 只 arm；
@@ -26,6 +26,8 @@ export type FunctionId =
   | 'switchCut' | 'execCut'
   | 'switchDelete' | 'execDelete'
   | 'switchMirror' | 'execMirror'
+  // issue 270 / ADR-0026：上下翻转（时间轴镜像）。K = 切模式 + 进/驻留镜像态；Ctrl+K = 对当前选区执行
+  | 'switchMirrorVertical' | 'execMirrorVertical'
   // issue 59 §2：音符代码 = 持工具态（点谁看谁）；Ctrl+B = 打开光标处音符的代码（不切工具的快捷版）
   | 'switchNoteCode' | 'execNoteCode'
   | 'switchMouse'
@@ -95,6 +97,8 @@ export const FUNCTIONS: FunctionDef[] = [
   { id: 'execDelete',         label: 'shortcut.fn.execDelete',         category: 'delete', binding: 'ctrl+t' },
   { id: 'switchMirror',       label: 'shortcut.fn.switchMirror',       category: 'mirror', binding: 'q' },
   { id: 'execMirror',         label: 'shortcut.fn.execMirror',         category: 'mirror', binding: 'ctrl+q' },
+  { id: 'switchMirrorVertical', label: 'shortcut.fn.switchMirrorVertical', category: 'mirror', binding: 'k' },
+  { id: 'execMirrorVertical', label: 'shortcut.fn.execMirrorVertical', category: 'mirror', binding: 'ctrl+k' },
   { id: 'switchNoteCode',     label: 'shortcut.fn.switchNoteCode',     category: 'noteCode', binding: 'b' },
   { id: 'execNoteCode',       label: 'shortcut.fn.execNoteCode',       category: 'noteCode', binding: 'ctrl+b' },
   { id: 'switchMouse',        label: 'shortcut.fn.switchMouse',        category: 'mouse', binding: 'r' },
@@ -248,7 +252,10 @@ export function normalizeKeyEvent(e: KeyboardEvent): string {
 export function isEditableTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   const tag = el?.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el?.isContentEditable;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el?.isContentEditable) return true;
+  // 票 288：自绘下拉的触发钮是 `<button role="combobox">`，不再是 SELECT ——
+  // 焦点落在它上面时按键归下拉（方向键 / 首字母），不能拿去切工具或播放。
+  return typeof el?.closest === 'function' && el.closest('[role="combobox"]') != null;
 }
 
 export function getDefaultConfig(): ShortcutConfig {

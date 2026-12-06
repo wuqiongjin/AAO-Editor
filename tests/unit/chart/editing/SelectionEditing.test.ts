@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { ChartNote, SelectionItem } from '@/src/chart/types';
 import { deleteSelection, copySelection, cutSelection, mirrorSelection, remapSelection, selectionNoteIndices } from '@/src/chart/editing/SelectionEditing';
+import { horizontalMirrorSelection } from '@/src/chart/editing/HorizontalMirror';
 
 // 构造一条 4 结点滑条：E(端点,skill) — A — B — F(端点,flick)
 const slide = (): ChartNote => ({
@@ -304,7 +305,7 @@ describe('mirrorSelection', () => {
     expect(res.spanParams.bySpan[0].mirrored).toBe(true);
   });
 
-  it('部分结点镜像（结构被破坏）时清除受损段的 spanParams（issue 225）', () => {
+  it('单端镜像按原参数重烘焙保参（issue 273 修订 issue 225：对齐单结点拖拽 ADR-0009 §4）', () => {
     const s: ChartNote = {
       type: 'Slide',
       connections: [
@@ -323,8 +324,229 @@ describe('mirrorSelection', () => {
     ]);
     const res = out[0] as any;
     expect(res.connections[0].lane).toBe(5);
-    expect(res.connections[1].lane).toBe(2);
+    expect(res.connections[res.connections.length - 1].lane).toBe(1);
+    // 段参数保留（不再清空），段内 hidden 按 arc 原参数在新弦上重烘焙（不是原 lane 2 的断崖）
+    expect(res.spanParams.visibleCount).toBe(2);
+    expect(res.spanParams.bySpan[0]).toEqual({ kind: 'template', templateId: 'arc', precision: 16 });
+    expect(res.connections.length).toBeGreaterThan(3);
+    expect(res.connections[1].lane).not.toBe(2);
+  });
+});
+
+// ---- issue 273 · 左右翻转：大弧 SP 整段闭包 / 单端曲线跟随 / 有限越界自反 ----
+describe('mirrorSelection · issue 273 边界', () => {
+  const node = (connIndex: number): SelectionItem => ({ kind: 'slideNode', noteIndex: 0, connIndex });
+  const whole = (): SelectionItem => ({ kind: 'note', noteIndex: 0 });
+  const lanes = (n: ChartNote): number[] => (n as { connections: { lane: number }[] }).connections.map(c => c.lane);
+
+  it('单端翻转自由 SP 段：端点翻到对称轨，段内 hidden 弦仿射平滑跟随（无 1/16 拍直角断崖）', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1 },
+        { beat: 1.0625, lane: 1.02, hidden: true },
+        { beat: 1.25, lane: 1.15, hidden: true },
+        { beat: 1.5, lane: 1.5, hidden: true },
+        { beat: 2, lane: 2, hidden: true },
+        { beat: 2.5, lane: 2.5, hidden: true },
+        { beat: 2.75, lane: 2.85, hidden: true },
+        { beat: 3, lane: 3 },
+      ],
+    };
+    const out = mirrorSelection([s], [node(0)]);
+    const conns = (out[0] as any).connections as { beat: number; lane: number }[];
+    expect(conns[0]!.lane).toBe(5);
+    expect(conns[conns.length - 1]!.lane).toBe(3); // 未选中的另一端锚定
+    // 1.0625 落在新弦 5 → 3 上（≈4.895），而不是留在原轨 1.02 扯出断崖
+    expect(conns[1]!.beat).toBeCloseTo(1.0625, 9);
+    expect(conns[1]!.lane).toBeCloseTo(4.895, 6);
+  });
+
+  it.each([
+    ['缓动', { kind: 'easing', family: 'quad', type: 'in', precision: 16 }],
+    ['s-curve 模板', { kind: 'template', templateId: 's-curve', precision: 16 }],
+  ] as const)('单端翻转参数化 SP 段（%s）：stretch=false 时按原参数在新端点重烘焙并保留 spanParams', (_label, param) => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [{ beat: 0, lane: 1 }, { beat: 2, lane: 3 }],
+      spanParams: { visibleCount: 2, bySpan: { 0: param as any } },
+    };
+    const r = horizontalMirrorSelection([s], [node(0)], { beatDisplay: 4 });
+    expect(r.changed).toBe(true);
+    const res = r.notes[0] as any;
+    expect(res.connections[0].lane).toBe(5);
+    expect(res.connections[res.connections.length - 1].lane).toBe(3);
+    expect(res.connections.filter((c: any) => c.hidden).length).toBeGreaterThan(0);
+    expect(res.spanParams.visibleCount).toBe(2);
+    expect(res.spanParams.bySpan[0]).toEqual(param);
+  });
+
+  it('单端翻转参数化 SP 段：stretchCurveOnNodeDrag=true 时仿射拉伸既有采样点并清除该段参数', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 0, lane: 1 },
+        { beat: 0.5, lane: 1.5, hidden: true },
+        { beat: 1, lane: 2, hidden: true },
+        { beat: 2, lane: 3 },
+      ],
+      spanParams: { visibleCount: 2, bySpan: { 0: { kind: 'easing', family: 'quad', type: 'in', precision: 16 } } },
+    };
+    const r = horizontalMirrorSelection([s], [node(0)], { beatDisplay: 4, stretchCurveOnNodeDrag: true });
+    const res = r.notes[0] as any;
+    expect(res.connections).toHaveLength(4);
+    // 旧弦 1→3 上 beat 1 的采样点 lane 2 是零偏移 → 新弦 5→3 上仍为 4
+    expect(res.connections[2].lane).toBeCloseTo(4, 9);
     expect(res.spanParams).toBeUndefined();
+  });
+
+  it('step 模板段单端翻转至同轨：按 precision 铺设同轨 hidden 点且产物选区 connIndex 精确重映射', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1 }, // A
+        { beat: 1.25, lane: 1, hidden: true },
+        { beat: 1.5, lane: 3, hidden: true },
+        { beat: 1.75, lane: 5, hidden: true },
+        { beat: 2, lane: 5 }, // B
+        { beat: 3, lane: 2 }, // C
+      ],
+      spanParams: { visibleCount: 3, bySpan: { 0: { kind: 'template', templateId: 'step', precision: 16 } } },
+    };
+    const r = horizontalMirrorSelection([s], [node(0), node(5)], { beatDisplay: 4 });
+    const res = r.notes[0] as any;
+    // A'=5 与 B=5 同轨 → 按 precision=16 保留 15 个同轨 hidden 点（保持 SP 形态），connections 为 18；C 同时被镜像 2→4
+    expect(res.connections).toHaveLength(18);
+    expect(res.connections.slice(1, 16).every((c: any) => c.hidden && c.lane === 5)).toBe(true);
+    expect(res.connections[16].lane).toBe(5);
+    expect(res.connections[17].lane).toBe(4);
+    // C 旧下标 5 → 新下标 17（不能错指到 hidden / 旧下标）
+    expect(r.selection).toEqual([node(0), { kind: 'slideNode', noteIndex: 0, connIndex: 17 }]);
+  });
+
+  it('大弧段两端可见结点入框（无 slideRegion）：段内 hidden 与段参数整段翻转，连翻两次逐点还原', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 0, lane: 1 }, // A
+        { beat: 1, lane: 2.6, hidden: true },
+        { beat: 2, lane: 1 }, // B
+        { beat: 4, lane: 1 }, // C（不在选区）
+      ],
+      spanParams: { visibleCount: 3, bySpan: { 0: { kind: 'template', templateId: 'arc', precision: 16 } } },
+    };
+    const r1 = horizontalMirrorSelection([s], [node(0), node(2)], { beatDisplay: 4 });
+    const res1 = r1.notes[0] as any;
+    expect(res1.connections.map((c: any) => c.lane)).toEqual([5, 3.4, 5, 1]);
+    expect(res1.spanParams.bySpan[0].mirrored).toBe(true);
+    const r2 = horizontalMirrorSelection(r1.notes, [node(0), node(2)], { beatDisplay: 4 });
+    expect(lanes(r2.notes[0] as ChartNote)).toEqual([1, 2.6, 1, 1]);
+    expect((r2.notes[0] as any).spanParams.bySpan[0].mirrored).toBe(false);
+  });
+
+  it('ADR-0014 有限越界 lane 的整条镜像：6 - lane 不钳制，两次往返零损', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [{ beat: 0, lane: -1 }, { beat: 1, lane: 7 }, { beat: 2, lane: 3 }],
+    };
+    const once = mirrorSelection([s], [whole()]);
+    expect(lanes(once[0]!)).toEqual([7, -1, 3]);
+    const twice = mirrorSelection(once, [whole()]);
+    expect(lanes(twice[0]!)).toEqual([-1, 7, 3]);
+  });
+
+  it('第 3 轨自对称单键 / 直滑条：无实际变化时返回原谱面引用且 changed = false', () => {
+    const key: ChartNote = { type: 'Single', beat: 1, lane: 3 } as ChartNote;
+    const straight: ChartNote = {
+      type: 'Slide',
+      connections: [{ beat: 1, lane: 3 }, { beat: 2, lane: 3 }],
+    };
+    const rKey = horizontalMirrorSelection([key], [whole()], { beatDisplay: 4 });
+    expect(rKey.changed).toBe(false);
+    expect(rKey.notes).toHaveLength(1);
+    expect(rKey.notes[0]).toBe(key);
+    const rSlide = horizontalMirrorSelection([straight], [whole()], { beatDisplay: 4 });
+    expect(rSlide.changed).toBe(false);
+    expect(rSlide.notes[0]).toBe(straight);
+  });
+
+  it('issue 285 #1：5 结点滑条前段重烘焙缩减 hidden 后，选区 C 不短路错跳到 E', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1 }, // A (0)
+        { beat: 1.05, lane: 1, hidden: true },
+        { beat: 1.08, lane: 3, hidden: true },
+        { beat: 1.17, lane: 3, hidden: true },
+        { beat: 1.2, lane: 5, hidden: true },
+        { beat: 1.25, lane: 5 }, // B (5)
+        { beat: 2, lane: 2 },    // C (6)
+        { beat: 3, lane: 4 },    // D (7)
+        { beat: 4, lane: 3 },    // E (8)
+      ],
+      // span=0.25, densityScale=4 → 原 4 个 hidden；翻到同轨 precision=16 缩成 3 个 hidden，C(6) 移到 5，新数组下标 6 恰好是 D
+      spanParams: { visibleCount: 5, bySpan: { 0: { kind: 'template', templateId: 'step', precision: 16, densityScale: 4 } } },
+    };
+    const r = horizontalMirrorSelection([s], [node(0), node(6)], { beatDisplay: 4 });
+    expect((r.notes[0] as any).connections).toHaveLength(8);
+    expect(r.selection).toEqual([node(0), node(5)]);
+  });
+
+  it('issue 285 #1：前段减 hidden、后段等量增 hidden（总长不变）镜像后，中间结点 connIndex 精确跟随', () => {
+    const filler15 = (beatStart: number, lane: number) =>
+      Array.from({ length: 15 }, (_, k) => ({ beat: beatStart + (k + 1) / 16, lane, hidden: true }));
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 5 }, // A (0)
+        ...filler15(1, 5),    // 1..15 (15 个同轨 hidden)
+        { beat: 2, lane: 5 }, // B (16)
+        { beat: 2.2, lane: 5, hidden: true },
+        { beat: 2.4, lane: 3, hidden: true },
+        { beat: 2.6, lane: 3, hidden: true },
+        { beat: 2.8, lane: 1, hidden: true },
+        { beat: 3, lane: 1 }, // C (21)
+      ],
+      spanParams: {
+        visibleCount: 3,
+        bySpan: {
+          0: { kind: 'template', templateId: 'step', precision: 16, densityScale: 1 },
+          1: { kind: 'template', templateId: 'step', precision: 16, densityScale: 1 },
+        },
+      },
+    };
+    const r = horizontalMirrorSelection([s], [node(16)], { beatDisplay: 4 });
+    const conns = (r.notes[0] as any).connections;
+    expect(conns).toHaveLength(22); // 等长：段 0 从 15 减为 4 hidden，段 1 从 4 增为 15 hidden
+    expect(r.selection).toEqual([node(5)]); // B 从 16 移到 5，不能留在 hidden 下标 16
+    expect(conns[5].hidden).toBeUndefined();
+    expect(conns[5].lane).toBe(1);
+  });
+
+  it('issue 285 #2：多段滑条一段两端同动含越界 hidden + 另一段单端移动 → 仅单端段重烘焙，越界段不 clamp', () => {
+    const s: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 6 }, // A (0)
+        { beat: 2, lane: 8, hidden: true }, // 两端同动：镜像应到 -2，不得被 clamp 成 0
+        { beat: 3, lane: 6 }, // B (2)
+        { beat: 4, lane: 6, hidden: true },
+        { beat: 5, lane: 4 }, // C (4，不选)
+      ],
+      spanParams: {
+        visibleCount: 3,
+        bySpan: {
+          0: { kind: 'template', templateId: 'arc', precision: 16 },
+          1: { kind: 'easing', family: 'quad', type: 'in', precision: 16 },
+        },
+      },
+    };
+    const r = horizontalMirrorSelection([s], [node(0), node(2)], { beatDisplay: 4 });
+    const conns = (r.notes[0] as any).connections;
+    expect(conns[0].lane).toBe(0);
+    expect(conns[1]).toMatchObject({ beat: 2, lane: -2, hidden: true });
+    expect((r.notes[0] as any).spanParams.bySpan[0].mirrored).toBe(true);
+    expect((r.notes[0] as any).spanParams.bySpan[1]).toEqual({ kind: 'easing', family: 'quad', type: 'in', precision: 16 });
   });
 });
 

@@ -853,20 +853,21 @@
   margin-top: 22px;
 }
 
-.duration-field input {
+/* 时长行把步进组拉满格里剩余宽度；中间数值框跟着吃满（保留原有「一个横向长条」的观感） */
+.duration-field .ui-stepper {
   width: 100%;
-  min-height: 38px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-inset);
-  color: var(--text);
-  padding: 6px 8px;
-  text-align: right;
+}
+.duration-field .ui-stepper > .ui-stepper__value {
+  width: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 8px;
+  border-radius: 0;
   font-family: var(--font-mono);
   font-size: 14px;
 }
 
-.duration-field span,
+.duration-field > span:not(.ui-stepper),
 .field-help {
   color: var(--text-muted);
   font-size: 11px;
@@ -1541,16 +1542,6 @@ button.skin-preset-thumb:disabled {
   font-size: 12px;
   font-weight: 650;
   color: var(--text-muted);
-}
-
-.skin-item select {
-  min-height: 30px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font-size: 12px;
-  padding: 0 8px;
 }
 
 .skin-items .flow-note {
@@ -2451,7 +2442,7 @@ button.skin-pill {
   min-width: 0;
 }
 .settings-row .slider-control,
-.settings-row .select-control,
+.settings-row .ui-select,
 .settings-row .number-control,
 .settings-row .switch,
 .settings-row .inline-actions,
@@ -2512,21 +2503,12 @@ button.skin-pill {
   cursor: not-allowed;
 }
 
-/* 数字输入（缓存策略这类「一个数」的参数，票 18） */
-.number-control {
-  width: 108px;
-  min-height: 34px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-inset);
-  color: var(--text);
-  padding: 0 10px;
-  font-size: var(--text-2xs);
-}
-.number-control:focus {
-  outline: 0;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+/* 数字步进（缓存策略这类「一个数」的参数，票 18 / 289）：
+   外观由 `.ui-stepper` 统一负责；设置行保留旧 `number-control` 的宽度覆写，
+   但宽度换成三件套自身的 32 + 72 + 32 = 136px —— 旧的 108px 是单输入框的宽度，
+   压到 108 会把中间值框挤成 44px（65536 这类五位数在 150% 字号下会被裁）。 */
+.settings-row .number-control {
+  width: 136px;
 }
 
 /* 滑块（百分比参数） */
@@ -2549,23 +2531,6 @@ button.skin-pill {
   font-variant-numeric: tabular-nums;
   color: var(--text);
   font-size: var(--text-xs);
-}
-
-/* 下拉选择（图像品质三档，issue 39 追加问题：替换丑的分段按钮） */
-.select-control {
-  min-height: 34px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-inset);
-  color: var(--text);
-  padding: 0 10px;
-  font-size: var(--text-2xs);
-  cursor: pointer;
-}
-.select-control:focus {
-  outline: 0;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 /* 行内动作组（恢复默认「确认/取消」双按钮） */
@@ -2725,6 +2690,14 @@ button.skin-pill {
   gap: 6px;
   font-size: var(--text-xs);
   font-weight: 650;
+}
+
+/* issue 270：Web 预览下 Ctrl+K 可能被浏览器地址栏/搜索占用（桌面端可用） */
+.shortcut-inline-note {
+  color: var(--text-subtle);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .shortcut-gear-btn {

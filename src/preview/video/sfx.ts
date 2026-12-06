@@ -12,6 +12,9 @@
 // 素材在 `public/assets/game-ui/audio/`（**不入 git**，由 `npm run assets:sync` 从外部快照仓
 // 取件，与 `public/assets/sim` 同一条链路）：取不到就是**静音降级**（不抛错、不阻断导出），
 // 口径同图片缺件。
+//
+// **是否发声不在这里判**：票 93 起由 `exportVideo` 按 `settings.export.opening.sfx` /
+// `settings.export.ending.sfx` gate cue 表的组装（`!== false` 视为开）；本文件的 cue 函数只负责形状。
 import type { EndingStamp } from './ending';
 
 /** 游戏 SE 根（`<站点根>/assets/game-ui/audio`） */

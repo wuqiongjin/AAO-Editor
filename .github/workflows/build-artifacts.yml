@@ -5,6 +5,7 @@
 # 3. 不要求 tag，不校验 version，不修改/发布 GitHub Release，不更新 latest.yml（避免污染自动更新）。
 # 4. 运行 npm run electron:dist（自带 --publish=never）。
 # 5. 产物通过 actions/upload-artifact 上传，可在 Actions 运行页面直接下载安装包。
+# 所有 job 的 checkout 都关 persist-credentials：只读构建，token 不落 .git/config。
 name: Build Test Artifacts
 
 on:
@@ -31,6 +32,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -71,6 +74,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -105,6 +110,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22

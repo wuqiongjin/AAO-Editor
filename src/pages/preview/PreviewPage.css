@@ -229,6 +229,10 @@
 .preview-chart__panel {
   min-width: 280px;
   max-width: 360px;
+  /* chart-projects 48：同 ChartSwitcher —— 谱面多时定高 + 内部滚动，避免整段铺出视口底边且滚不动。
+     不写 overscroll-behavior：票 56 起本文件整体禁用它（嵌套滚动容器到边界"滚不动"的来源）。 */
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
 }
 
 .preview-chart__label {
@@ -285,7 +289,7 @@
 
 /* ---- 「显示」面板（标注 + 画布共享 + 音符皮肤；chart-preview 08） ----
    浮层壳复用菜单壳（`.pp-menu__panel.is-portaled`，与 ScopePicker / 谱面切换器同一套，见 PreviewDisplayPanel.tsx），
-   这里只补内容版式：控件本身仍是设置页那套 `.slider-control` / `.switch` / `.select-control`。 */
+   这里只补内容版式：控件本身仍是设置页那套 `.slider-control` / `.switch` / `.ui-select`。 */
 .pdp {
   display: inline-flex;
   min-width: 0;
@@ -424,11 +428,6 @@
   font-size: var(--text-2xs);
 }
 
-.pdp__panel .select-control {
-  min-height: 28px;
-  max-width: 132px;
-}
-
 /* ---- 音符速度档（票 24）：滑杆 + 步进 + 数字输入框 ----
    一行塞不下「标签 + 滑杆 + 4 枚步进钮 + 数字框」⇒ 标签独占上段，下段一条排完控件本身：
    `滑杆（粗调）→ « ‹ 数值 › »`。数值框夹在两对步进钮中间 = 一枚 spinbutton
@@ -439,40 +438,16 @@
   gap: 4px;
 }
 
-/* 数值框：最大内容就是 `12.0` 四字符 ⇒ 宽度按它给死，不加 padding 撑胖 */
+/* 数值框：外观走共享 `.ui-stepper__value`（票 289），这里只保留本面板的版式：
+   最大内容就是 `12.0` 四字符 ⇒ 宽度按它给死；高度压到 28px 与身旁两对 20px 步进钮同排。 */
 .pdp__number {
   width: 44px;
   flex: 0 0 44px;
+  height: 28px;
   margin: 0 3px;
-  padding: 2px 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--bg-inset);
-  color: var(--text);
-  text-align: center;
-  font-family: inherit;
+  padding: 0;
   font-size: var(--text-sm);
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-
-.pdp__number:hover {
-  background: var(--bg-hover);
-}
-
-.pdp__number:focus {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--focus-ring);
-}
-
-/* 浏览器自带的上下小箭头不要（档位有自己那两对步进钮） */
-.pdp__number::-webkit-outer-spin-button,
-.pdp__number::-webkit-inner-spin-button {
-  margin: 0;
-  -webkit-appearance: none;
-  appearance: none;
 }
 
 /* 下段：滑杆吃满剩余宽度，四枚步进钮贴右缘收成一簇 */
@@ -1332,7 +1307,7 @@
   white-space: nowrap;
 }
 
-/* 控件不新造样式：下拉 = `.select-control`、开关 = `.switch`（与「显示」面板同一套词汇）。
+/* 控件不新造样式：下拉 = `.ui-select`、开关 = `.switch`（与「显示」面板同一套词汇）。
    分段药丸钮那一套已撤（2026-10-10 三轮验收：与全站控件风格不符）。 */
 
 /* 文件格式行下的平实结论（随探测结论走）：没有结论时这一行不出现——

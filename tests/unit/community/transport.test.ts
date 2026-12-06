@@ -283,4 +283,30 @@ describe('票 05 · 社区失败落盘（出口抛错时）', () => {
 
     expect(spy).not.toHaveBeenCalled();
   });
+
+  it('票 66 · 坏图负缓存命中的同形失败不再重复记 ERROR（首次失败照记，保留可诊断性）', async () => {
+    const spy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const badge = { kind: 'invalid-response' as const, message: '图片响应不是合法图片', httpStatus: 200 };
+    const { bridge, calls } = fakeBridge(
+      { ok: false, error: badge },
+      { ok: false, error: { ...badge, fromNegativeCache: true } },
+    );
+    const transport = new ElectronCommunityTransport(bridge);
+    const req = {
+      url: 'https://bestdori.com/api/upload/file/bad-img',
+      responseType: 'binary' as const,
+      mediaKind: 'image' as const,
+    };
+
+    await expect(transport.requestBinary(req)).rejects.toMatchObject({
+      kind: 'invalid-response',
+      fromNegativeCache: false,
+    });
+    await expect(transport.requestBinary(req)).rejects.toMatchObject({
+      kind: 'invalid-response',
+      fromNegativeCache: true,
+    });
+    expect(calls).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
 });

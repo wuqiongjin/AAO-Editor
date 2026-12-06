@@ -131,6 +131,13 @@
   padding: 2px;
 }
 
+/* 票 262：只在启动期确认「经典滚动条 + 支持 scrollbar-gutter」时才补偿。
+   槽恒定后把网格右边缘推入 `.coc__body` 原有 padding，卡片几何等同无滚动条态；overlay / 旧 Safari 无此 class。 */
+html.has-classic-scrollbar .ccp__grid {
+  scrollbar-gutter: stable;
+  margin-right: calc(-1 * var(--ccp-scrollbar-gutter, 0px));
+}
+
 /* 形状模板卡与缓动族卡共用一套骨架：两张卡只差强调色、间距与激活底色，留成变量，
    调圆角 / 过渡 / hover 时不用改两遍（改一处漏一处就是两套观感）。
    砖底与墨色走主题变量：亮色浅砖 + 深墨，暗色沿用 242 的深砖 + 荧光墨。 */
@@ -204,6 +211,11 @@
   align-items: center;
   gap: 6px;
   min-height: 23px;
+}
+
+.ccp__free-ctrl[hidden],
+.ccp__pills[hidden] {
+  display: none;
 }
 
 .ccp__ctrl-label {
@@ -318,10 +330,16 @@
 
 /* 缓动函数页（issue 242）：与形状模板页同构——上排缓动型胶囊、中部族卡网格、底部精度。
    型 / 族各自做成一组直选按钮：选曲线看的是形状不是文字，改一次值只该点一次。 */
-.ccp__easing {
+.ccp__easing,
+.ccp__template {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.ccp__template[hidden],
+.ccp__easing[hidden] {
+  display: none;
 }
 
 /* 5 列 × 10 族 = 恰好两行、无尾行空位；不设 max-height / overflow —— 两行本就不用滚，

@@ -13,7 +13,7 @@
 // 让后续"整改画布操作"有回归网（issue 70）。改这里的任何一条 = 改 ADR-0008。
 import type { BpmNote, ChartNote, SelectionItem } from '../types';
 import type { HitTestDeps } from '../../rendering/hitTest/hitTest';
-import { findBpmLineAt, findItemAt } from '../../rendering/hitTest/hitTest';
+import { findBpmLineAt, resolveBpmGroupHit, findItemAt } from '../../rendering/hitTest/hitTest';
 import { draggableFromItems, itemTrueBeat } from './NoteDragging';
 import { isPastChartEnd } from './ChartEndBounds';
 import { hitCoveredByWholeNote, sameSelectionItem, selectionCoversHit, type MatrixTool } from './ToolActionMatrix';
@@ -37,10 +37,9 @@ type GeometryView = Pick<HitTestDeps, 'geometry' | 'viewport'>;
 /**
  * 放置/执行的合法落点：轨道内 ∧ beat ≥ startBeat（时间原点，issue 63）∧ 不超谱面末端（ADR-0005 §5）；非法 → null（§1「该位置非法则无事发生」）。
  *
- * @param allowOutsideLane 仅**拖拽**路径传 true（issue 66 §4a）：方向滑键组尾可合法溢出到轨道外，
- *   按在那截上也要能起拖 —— 否则 lane 越界 → null → 建不了拖拽锚点 → 手势退化成框选。
- *   越界 lane 只参与 `dLane = cur.lane − pressLane` 的相对位移，落点是否合法由
- *   `planDragMove` 按"根轨在界内即合法"（§4b）裁决；beat 范围校验始终保留。
+ * @param allowOutsideLane 轨道外 lane 是否照实放行（放置语义默认 false：不能往轨道外落子）。
+ *   issue 66 §4a 曾由拖拽起手传 true；issue 277 起拖拽起手已改走 `geometry.laneFromCanvas`
+ *   （不经放置闸门），本参数仅保留给仍需要"轨外也读数"的调用方。
  */
 export function snapChartPos(
     deps: Pick<HitTestDeps, 'geometry' | 'viewport' | 'beatDisplay'>,
@@ -59,15 +58,15 @@ export function snapChartPos(
 }
 
 /**
- * 越界冻结策略（issue 09 验收反馈九轮，**手势预览的唯一口径**）：
+ * 越界冻结策略（issue 09 验收反馈九轮，**放置预览的唯一口径**）：
  *
- * 光标移出轨道（轨外 lane / 越过谱面末端 / 移出画布）时，**进行中的手势**（有已确认锚点、
- * 拖拽中、画笔中）的预览应**冻结在最后合法落点**、保持可见，而不是整条消失——消失会让用户
- * 以为"画丢了"（八轮 #2 的画笔即此病）。反之，**纯 hover**（未起手、无锚点）越界 → null，
- * 幽灵隐藏，作为"这里不能放"的诚实信号（不能让用户以为空白处也能落子）。
+ * 光标移出轨道（轨外 lane / 越过谱面末端 / 移出画布）时，**进行中的手势**（有已确认锚点）
+ * 的预览应**冻结在最后合法落点**、保持可见，而不是整条消失——消失会让用户以为"画丢了"。
+ * 反之，**纯 hover**（未起手、无锚点）越界 → null，幽灵隐藏，作为"这里不能放"的诚实信号。
  *
- * 三侧共用此函数：① 画笔草稿（组件冻结采样、`renderToolPreview` 越界仍画）② 链式/两击放置的
- * live 预览 ③ 拖拽幽灵。未来若要改成"钳到边缘跟随"等其它口径，**只改这一处**。
+ * 两个消费点（均在 `render.ts` 的工具幽灵层）：① 画笔草稿（组件冻结采样、越界仍画）
+ * ② 链式/两击放置的 live 预览。issue 277 起**拖拽幽灵不再走本函数**——它改由
+ * `planDragMove` 四向刚体夹取直接给出贴边落点（有幽灵 = 松手必落幽灵位，无幽灵 = 回弹原位）。
  */
 export function freezeGestureCursor<T>(
     live: T | null,
@@ -218,8 +217,16 @@ export interface DragAnchor {
 export type PressIntent =
     | { kind: 'drag'; anchor: DragAnchor }
     | { kind: 'marquee' }
-    // issue 09 S2（ADR-0009 §3）：曲线工具态空白按下（无 Shift）= 画笔起手
-    | { kind: 'pen'; start: ChartPos };
+    // issue 09 S2（ADR-0009 §3）：曲线工具态空白按下（无 Shift）= 画笔起手。
+    // issue 282 v3：`hit` 是本次按下的命中结果（命中语义只在 resolvePressIntent 算一次），
+    // GestureSession 用它区分「单击会重烘焙既有段」与「单击会挂新锚点」。
+    | { kind: 'pen'; start: ChartPos; hit: SelectionItem | null }
+    /**
+     * issue 282：已挂 `curveDraft` 时无 Shift 按下 = **第二击（只等松手放终点）**，
+     * 按住期间无论移动多远都不起画笔、不起框。`pos` = 按下点吸附落点（非法落点 = null，
+     * 渲染层用它把终点幽灵锁定在按下点，不跟光标跑）。
+     */
+    | { kind: 'curveClick'; pos: ChartPos | null };
 
 /**
  * §6 按下意图仲裁：这一次按下是「拖拽移动」还是「框选」。
@@ -227,6 +234,8 @@ export type PressIntent =
  * 例外（issue 09 S2；2026-09-13 三轮扩订）：曲线工具态无 Shift 按下 = **画笔起手（任意位置）**——
  * 起点可落在已有音符/段上（重叠绘制）；**命中 ∈ 当前选区除外**（issue 137：不启画笔，松手未拖走
  * clickOps 整片组合 + 刷缓动，与 Slide / 曲线 Shift+框选对齐）。单击点选区外仍挂锚点/点段重应用。
+ * **issue 282**：已挂 `curveDraft`（首击锚点）时，同一按下改判 `curveClick`——第二击语义是
+ * "放终点"，不是起笔；只有 `hasCurveDraft` 为真，跨工具 `slideBuffer` 不阻挡画笔起笔（issue 280 清）。
  * Shift 交还既有仲裁（Shift+音符 = 移动逃生口、Shift+拖 = 框选）。
  */
 export function resolvePressIntent(input: {
@@ -239,6 +248,8 @@ export function resolvePressIntent(input: {
     deps: HitTestDeps;
     selectedItems: readonly SelectionItem[];
     chartEndBeat: number;
+    /** issue 282：曲线链式草稿已挂首击锚点（只判 `curveDraft`，不判 `slideBuffer`） */
+    hasCurveDraft?: boolean;
 }): PressIntent {
     const marquee: PressIntent = { kind: 'marquee' };
     // ADR-0009 §3：曲线工具态无 Shift 按下 = 画笔起手（合法落点即起）；选区内命中让给单击整片
@@ -247,7 +258,9 @@ export function resolvePressIntent(input: {
         const hit = findItemAt(input.cx, input.cy, input.deps);
         if (hit && selectionCoversHit(hit, input.selectedItems)) return marquee;
         const start = snapChartPos(input.deps, input.chartEndBeat, input.cx, input.cy);
-        return start ? { kind: 'pen', start } : marquee;
+        // issue 282：草稿态第二击 = 放终点，不起画笔（落点非法也照样交给单击路径去清草稿）
+        if (input.hasCurveDraft) return { kind: 'curveClick', pos: start };
+        return start ? { kind: 'pen', start, hit } : marquee;
     }
     // §6（三轮修订）：指针态音符上拖拽 = 移动；**任意持工具态 Shift+按住音符 = 移动**；
     // 其余持工具态拖拽 = 框选（防误拖）。
@@ -269,9 +282,11 @@ export function resolvePressIntent(input: {
     const items = draggableFromItems(input.deps.notes, source);
     if (items.length === 0) return marquee; // BPM/System/区域等非可拖对象 → 退回框选
 
-    // issue 66 §4a：允许轨道外起手（方向滑键组尾溢出那截）
-    const p = snapChartPos(input.deps, input.chartEndBeat, input.cx, input.cy, true);
-    if (!p) return marquee;
+    // issue 66 §4a：允许轨道外起手（方向滑键组尾溢出那截）。
+    // issue 277：起手只取**离散轨号**（`laneFromCanvas` 在任意画布坐标连续有定义），不再经放置闸门
+    // `snapChartPos`——它会因 `pos < 0` / 越过 END 返回 null，让贴在 `beat 0` / END 线上的音符
+    // 按在图标边缘时误退化为框选。落点是否合法仍由 `planDragMove` 统一裁决。
+    const pressLane = input.deps.geometry.laneFromCanvas(input.cx, input.deps.viewport);
 
     // issue 61：量化基准取**被按住那件对象**的真实拍位（按到滑条区域等不可拖条目时回退集合首件）。
     // issue 229：整条选中态下 source 是 {kind:'note'}、hit 不在 items 里，但量化基准仍要取
@@ -288,7 +303,7 @@ export function resolvePressIntent(input: {
 
     return {
         kind: 'drag',
-        anchor: { items, pressLane: p.lane, anchorBeat, rawPressBeat, layerSegment, rawPressLane },
+        anchor: { items, pressLane, anchorBeat, rawPressBeat, layerSegment, rawPressLane },
     };
 }
 
@@ -343,8 +358,8 @@ export type ClickPlan =
     | { kind: 'ignoreMarker' }
     /** 指针态：选中该目标（Shift 加选 / Ctrl 整条滑条）/ 空白清空 */
     | { kind: 'selectItem'; additive: boolean; ctrl: boolean }
-    /** 交给语义矩阵：`hit` 已按"音符优先 → BPM 整线"的次序归一 */
-    | { kind: 'runMatrix'; hit: SelectionItem | null; pos: ChartPos | null };
+    /** 交给语义矩阵：`hit` 已按"音符优先 → BPM 整线"的次序归一；issue 264 带出同位 BPM 组成员 */
+    | { kind: 'runMatrix'; hit: SelectionItem | null; pos: ChartPos | null; bpmGroupIndexes?: number[] };
 
 export function resolveClickPlan(input: {
     cx: number;
@@ -392,7 +407,10 @@ export function resolveClickPlan(input: {
     const bpmLineHit = hit === null && needsBpmLine
         ? findBpmLineAt(input.cx, input.cy, input.deps)
         : null;
-    return { kind: 'runMatrix', hit: bpmLineHit ?? hit, pos: input.snap };
+    const finalHit = bpmLineHit ?? hit;
+    // issue 264：只给音符代码工具算同位 BPM 组成员；其它工具（删除/镜像/复制/剪切/BPM）语义与命中形状都不变
+    const bpmGroupIndexes = tool === 'noteCode' ? resolveBpmGroupHit(input.deps, finalHit).memberIndexes : [];
+    return { kind: 'runMatrix', hit: finalHit, pos: input.snap, ...(bpmGroupIndexes.length >= 2 ? { bpmGroupIndexes } : {}) };
 }
 
 // ─────────────────────────────── 画笔（issue 09 S2 / ADR-0009 §3） ───────────────────────────────
@@ -437,13 +455,13 @@ export function penAppendSamples(
     stepBeat: number,
     dir: 0 | 1 | -1,
     maxBeatsThisFrame = Number.POSITIVE_INFINITY,
-): { samples: PenPoint[]; dir: 1 | -1 } {
+): { samples: PenPoint[]; dir: 0 | 1 | -1 } {
     const delta = cursor.beat - last.beat;
     if (stepBeat <= 0 || Math.abs(delta) <= 1e-9) {
-        return { samples: [], dir: dir === 0 ? 1 : (dir as 1 | -1) };
+        return { samples: [], dir };
     }
     const locked: 1 | -1 = dir !== 0 ? dir : delta > 0 ? 1 : -1;
-    if (dir !== 0 && (delta > 0 ? 1 : -1) !== dir) return { samples: [], dir: dir as 1 | -1 };
+    if (dir !== 0 && (delta > 0 ? 1 : -1) !== dir) return { samples: [], dir };
     // 跨层跳变步：不补中间点（issue 106 修法 6）——补的话画布上会凭空多出一段手没画过的尖峰。
     // 判据要带上一个 step 的余量：`delta` 是"距上一个已落采样点"的位移（慢速绘制时它天然带
     // 最多一个 step 的滞后），而 `maxBeatsThisFrame` 只覆盖"本帧的 Δ 画布 y"——不加余量会把
@@ -459,7 +477,7 @@ export function penAppendSamples(
         out.push({ beat, lane: clampLane(last.lane + (cursor.lane - last.lane) * t) });
     }
     // 第一步采样落地才锁方向——此前的小幅抖动不主导整笔方向
-    if (out.length === 0) return { samples: [], dir: dir as 1 | -1 };
+    if (out.length === 0) return { samples: [], dir };
     return { samples: out, dir: locked };
 }
 

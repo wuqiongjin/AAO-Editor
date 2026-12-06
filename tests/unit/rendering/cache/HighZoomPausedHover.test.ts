@@ -21,7 +21,7 @@ import {
 import type { RenderCtx } from '@/src/rendering/types';
 import type { ChartNote } from '@/src/chart/types';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
-import { makeNoopCtx } from '@/tests/support/canvas';
+import { makeNoopCtx, makeRecordingCtx } from '@/tests/support/canvas';
 
 const SURFACE = { w: 1550, h: 906 };
 const ES = 2.4;
@@ -172,6 +172,29 @@ describe('issue 195 · 高倍暂停帧不淘汰视口覆盖瓦片', () => {
     // 旧实现：padding 缺块同步重建 → evict 掉视口块 → blitted=0，整层音符消失。
     expect(st.blitted).toBeGreaterThan(0);
     for (const id of viewIds) expect(map.has(id)).toBe(true);
+    cache.reset();
+  });
+
+  it('issue 284 #3：瓦片模式下无选区且 hoverItem=null 时，penPendingRegion 锁定段仍触发叠加层描边', () => {
+    const g = makeGeometry();
+    const notes: ChartNote[] = [
+      { beat: 0, type: 'BPM', bpm: 120 },
+      { type: 'Slide', connections: [{ beat: 10, lane: 2, subBeat: 0 }, { beat: 12, lane: 4, subBeat: 0 }] },
+    ];
+    const rc: RenderCtx = {
+      ...makeRc(g),
+      notes,
+      selectedItems: [],
+      selectionBox: null,
+      hoverItem: null,
+      armedTool: 'curve',
+      penPending: true,
+      penPendingPos: null,
+      penPendingRegion: { kind: 'slideRegion', noteIndex: 1, connIndex: 0 },
+    };
+    const { proxy, calls } = makeRecordingCtx();
+    cache.draw(proxy, rc);
+    expect(calls.some(([name]) => name === 'stroke')).toBe(true);
     cache.reset();
   });
 });

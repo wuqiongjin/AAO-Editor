@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   BEAT_SNAP_PRESETS, DEFAULT_BEAT_SNAP, normalizeBeatSnap, parseCustomBeatSnap, stepBeatSnap,
+  stepCustomBeatSnapText,
 } from '@/src/chart/editing/BeatSnap';
 
 describe('issue 178 · 节拍吸附档位', () => {
@@ -57,5 +58,26 @@ describe('issue 178 · parseCustomBeatSnap（自定义输入）', () => {
     for (const bad of ['', '  ', '0', '193', '1.5', 'abc', '-3']) {
       expect(parseCustomBeatSnap(bad), JSON.stringify(bad)).toBeNull();
     }
+  });
+});
+
+describe('票 289 · stepCustomBeatSnapText（自定义输入两侧步进）', () => {
+  it('整数草稿 ±1，越界停在 1 / 192', () => {
+    expect(stepCustomBeatSnapText('7', 1)).toBe('8');
+    expect(stepCustomBeatSnapText('7', -1)).toBe('6');
+    expect(stepCustomBeatSnapText('1', -1)).toBe('1');
+    expect(stepCustomBeatSnapText('192', 1)).toBe('192');
+  });
+
+  it('空串第一下 + 落 1，第一下 − 也落 1（区间下限）', () => {
+    expect(stepCustomBeatSnapText('', 1)).toBe('1');
+    expect(stepCustomBeatSnapText('', -1)).toBe('1');
+  });
+
+  it('小数草稿先向下归整再走一步（2.5 + → 3，2.5 − → 1），不会从 1 重新起跳', () => {
+    expect(stepCustomBeatSnapText('2.5', 1)).toBe('3');
+    expect(stepCustomBeatSnapText('2.5', -1)).toBe('1');
+    expect(stepCustomBeatSnapText('0.4', 1)).toBe('1');
+    expect(stepCustomBeatSnapText('193', -1)).toBe('192');
   });
 });

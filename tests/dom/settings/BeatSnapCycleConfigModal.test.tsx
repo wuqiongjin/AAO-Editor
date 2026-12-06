@@ -195,4 +195,36 @@ describe('issue 216 · 常用循环档位配置弹窗 DOM 交互锁测', () => {
     expect(screen.getByText('先按所需的组合键，再按 enter 键。')).toBeInTheDocument();
     expect(screen.getByText(/循环常用档.*Enter 确认 · Esc 取消/)).toBeInTheDocument();
   });
+
+  it('票 289 · 自定义细分两侧步进：空串 + 落 1，连点后回车加入循环序列', () => {
+    mountPage();
+    fireEvent.click(within(rowOf('循环常用档')).getByRole('button', { name: '配置循环常用档' }));
+    const dialog = screen.getByRole('dialog', { name: /节拍吸附循环常用档/ });
+    const input = within(dialog).getByRole('spinbutton', { name: '添加自定义细分' });
+    const inc = within(dialog).getByRole('button', { name: '添加自定义细分：增加' });
+
+    fireEvent.click(inc);
+    expect(input).toHaveValue(1);
+    for (let i = 0; i < 6; i += 1) fireEvent.click(inc);
+    expect(input).toHaveValue(7);
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(getStoredCycleList()).toEqual([4, 7, 8, 12, 16]);
+    expect(input).toHaveValue(null);
+  });
+
+  it('票 289 · 自定义细分的小数草稿先归整再步进，不从头起跳', () => {
+    mountPage();
+    fireEvent.click(within(rowOf('循环常用档')).getByRole('button', { name: '配置循环常用档' }));
+    const dialog = screen.getByRole('dialog', { name: /节拍吸附循环常用档/ });
+    const input = within(dialog).getByRole('spinbutton', { name: '添加自定义细分' });
+    const inc = within(dialog).getByRole('button', { name: '添加自定义细分：增加' });
+    const dec = within(dialog).getByRole('button', { name: '添加自定义细分：减少' });
+
+    fireEvent.change(input, { target: { value: '2.5' } });
+    fireEvent.click(inc);
+    expect(input).toHaveValue(3);
+    fireEvent.click(dec);
+    expect(input).toHaveValue(2);
+  });
 });

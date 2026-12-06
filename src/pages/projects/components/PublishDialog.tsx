@@ -41,6 +41,7 @@ import {
   updateChartTags,
   updateProjectInfo,
 } from '../../../project/projectCatalog';
+import { isProjectAudioLocked } from '../../../project/workspaceProject';
 import { readChartLevelInput } from '../../../project/ui/ChartInfoDialog';
 import DifficultyLevelField from '../../../project/ui/DifficultyLevelField';
 import { useCoverUrl, useEphemeralCoverUrl } from '../../../ui/coverUrl';
@@ -249,6 +250,13 @@ export function PublishDialog(props: {
 
   const [refs, setRefs] = useState<ProjectUploadRefs | null | undefined>(undefined);
   const custom = project.source.type === 'custom';
+  // 票 67：封面与音频同闸（工程级 upload || pendingPublish）；pending 另含本次发布进行中。
+  // 再带上 published：目标谱面已上传但 project.charts 入参尚未同步时，旧闸门同样只读。
+  const coverLocked = isProjectAudioLocked(project) || pending || published;
+  // 只读原因（点封面弹 toast）：锁定优先；bandori 未锁时指路到编辑工程信息，不在发布里转 custom。
+  const coverReadOnlyToast = coverLocked
+    ? t('projects.coverLockedToast')
+    : custom ? undefined : t('projects.publish.coverCatalogToast');
 
   useEffect(() => {
     if (!custom || pending || published) return;
@@ -419,7 +427,7 @@ export function PublishDialog(props: {
 
   /** 封面写入工程后要重取 upload refs：发帖载荷读的是 refs，不是 coverBlob */
   const persistCover = async (file: File) => {
-    if (!onUpdateProject || published || pending || coverSaving) return;
+    if (!onUpdateProject || coverLocked || coverSaving) return;
     setLocalCover(file);
     setCoverSaving(true);
     try {
@@ -441,7 +449,7 @@ export function PublishDialog(props: {
   };
 
   const clearCover = async () => {
-    if (!onUpdateProject || published || pending || coverSaving) return;
+    if (!onUpdateProject || coverLocked || coverSaving) return;
     setCoverSaving(true);
     try {
       await onUpdateProject((p) => updateProjectInfo(p, { ...p, clearCover: true }));
@@ -601,11 +609,12 @@ export function PublishDialog(props: {
             <div className="ppc-identity__top">
               <div className="ppc-identity__cover">
                 <CoverCard
-                  editable={custom && !published && !pending}
+                  editable={custom && !coverLocked}
                   hasCover={hasCover}
                   coverUrl={coverUrl}
                   busy={blocked || !onUpdateProject}
                   required={custom}
+                  lockedToast={coverReadOnlyToast}
                   onPick={(file) => void persistCover(file)}
                   onClear={() => void clearCover()}
                 />

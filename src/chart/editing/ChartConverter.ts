@@ -68,19 +68,48 @@ function sourceIfExtra(raw: object, known: readonly string[]): ChartSourceObject
     return keys.some(k => !known.includes(k)) ? asSource(raw) : undefined;
 }
 
-const KNOWN_BPM = ['beat', 'type', 'bpm'] as const;
-const KNOWN_SINGLE = ['beat', 'lane', 'type', 'flick', 'skill', 'charge'] as const;
-const KNOWN_DIR = ['beat', 'lane', 'type', 'direction', 'width', 'flick', 'skill', 'charge'] as const;
-const KNOWN_SLIDE = ['type', 'connections'] as const;
-const KNOWN_SYS = ['beat', 'type', 'data'] as const;
-const KNOWN_CONN = ['beat', 'lane', 'hidden', 'flick', 'skill', 'charge'] as const;
+/**
+ * 各 type 的**受管字段**（单一真相源，issue 266）：解析判未知字段、序列化剔除已清除标记、
+ * `NotesEqual` 忽略外层已比对项，三处共用同一份清单。
+ */
+export const KNOWN_BPM: readonly string[] = ['beat', 'type', 'bpm'];
+export const KNOWN_SINGLE: readonly string[] = ['beat', 'lane', 'type', 'flick', 'skill', 'charge'];
+export const KNOWN_DIR: readonly string[] = ['beat', 'lane', 'type', 'direction', 'width', 'flick', 'skill', 'charge'];
+export const KNOWN_SLIDE: readonly string[] = ['type', 'connections'];
+export const KNOWN_SYS: readonly string[] = ['beat', 'type', 'data'];
+export const KNOWN_CONN: readonly string[] = ['beat', 'lane', 'hidden', 'flick', 'skill', 'charge'];
 
 function asSource(obj: object): ChartSourceObject {
     return obj as ChartSourceObject;
 }
 
-function overlaySource(source: ChartSourceObject | undefined, mapped: Record<string, unknown>): Record<string, unknown> {
-    return source ? { ...source, ...mapped } : mapped;
+/**
+ * source 叠加到映射字段（issue 266）：**已知受管字段**里未出现在 `mapped` 的键一律剔除——
+ * 否则画布上已清除的 `flick` / `skill` / `hidden` / `charge` 会从旧 source 复活；
+ * 未知字段与跨类型字段照常保留。返回新对象（`Object.fromEntries` 防 `__proto__` 原型污染），
+ * 不就地改写历史快照里的 source 引用。
+ */
+export function overlaySource(
+    source: ChartSourceObject | undefined,
+    mapped: Record<string, unknown>,
+    known: readonly string[],
+): Record<string, unknown> {
+    if (!source) return mapped;
+    const kept = Object.entries(source).filter(
+        ([k]) => !known.includes(k) || Object.prototype.hasOwnProperty.call(mapped, k),
+    );
+    return { ...Object.fromEntries(kept), ...mapped };
+}
+
+/**
+ * 方向键镜像时的 source 清理（issue 266，ADR-0014 §4「直接编辑的源字段不保留」）：
+ * 剥掉 `direction` 后若只剩受管字段（无未知扩展字段）→ 整个 source 作废；
+ * 否则返回不含 direction 的新对象（`"Other"` 镜像一次后即退化为标准方向）。
+ */
+export function stripDirectionalSourceDirection(source: ChartSourceObject | undefined): ChartSourceObject | undefined {
+    if (!source) return undefined;
+    const rest = Object.fromEntries(Object.entries(source).filter(([k]) => k !== 'direction'));
+    return sourceIfExtra(rest, KNOWN_DIR);
 }
 
 function connToCode(conn: ConnectionNote): ChartCodeSlideConnection {
@@ -89,7 +118,7 @@ function connToCode(conn: ConnectionNote): ChartCodeSlideConnection {
     if (conn.flick) mapped.flick = true;
     if (conn.skill) mapped.skill = true;
     if (conn.charge) mapped.charge = true;
-    return overlaySource(conn.source, mapped) as ChartCodeSlideConnection;
+    return overlaySource(conn.source, mapped, KNOWN_CONN) as ChartCodeSlideConnection;
 }
 
 function connFromCode(conn: ChartCodeSlideConnection): ConnectionNote {
@@ -114,7 +143,7 @@ export function convertNotesToChartCode(notes: ChartNote[]): ChartCodeNote[] {
             case "BPM":
                 chartCode.push(overlaySource(note.source, {
                     beat: note.beat, type: "BPM", bpm: note.bpm,
-                }) as unknown as ChartCodeBPM);
+                }, KNOWN_BPM) as unknown as ChartCodeBPM);
                 break;
             case "Single": {
                 const mapped: Record<string, unknown> = {
@@ -123,7 +152,7 @@ export function convertNotesToChartCode(notes: ChartNote[]): ChartCodeNote[] {
                 if (note.flick) mapped.flick = true;
                 if (note.skill) mapped.skill = true;
                 if (note.charge) mapped.charge = true;
-                chartCode.push(overlaySource(note.source, mapped));
+                chartCode.push(overlaySource(note.source, mapped, KNOWN_SINGLE));
                 break;
             }
             case "LDirectional":
@@ -135,13 +164,17 @@ export function convertNotesToChartCode(notes: ChartNote[]): ChartCodeNote[] {
                     direction: note.type === "LDirectional" ? "Left" : "Right",
                     width: note.length,
                 };
-                if (note.source && typeof note.source.direction === 'string' && note.source.direction !== 'Left') {
+                // issue 266：只有 RDirectional 才允许回填源方向。LDirectional 恒为 "Left"，
+                // 存量脏 source.direction（历史镜像残留）因此自动自愈，无需手工迁移工程。
+                if (note.type === 'RDirectional'
+                    && note.source && typeof note.source.direction === 'string'
+                    && note.source.direction !== 'Left') {
                     mapped.direction = note.source.direction;
                 }
                 if (note.flick) mapped.flick = true;
                 if (note.skill) mapped.skill = true;
                 if (note.charge) mapped.charge = true;
-                chartCode.push(overlaySource(note.source, mapped));
+                chartCode.push(overlaySource(note.source, mapped, KNOWN_DIR));
                 break;
             }
             case "Slide":
@@ -150,13 +183,13 @@ export function convertNotesToChartCode(notes: ChartNote[]): ChartCodeNote[] {
                     type: note.type,
                     connections: note.connections.map(connToCode),
                 };
-                chartCode.push(overlaySource(note.source, mapped));
+                chartCode.push(overlaySource(note.source, mapped, KNOWN_SLIDE));
                 break;
             }
             case "System":
                 chartCode.push(overlaySource(note.source, {
                     beat: note.beat, type: "System", data: note.data,
-                }));
+                }, KNOWN_SYS));
                 break;
             case "Opaque":
                 chartCode.push({ ...note.source });
@@ -176,7 +209,7 @@ export function convertNotesToChartCode(notes: ChartNote[]): ChartCodeNote[] {
 /**
  * 获取音符的节拍位置
  */
-function getBeatFromNote(note: ChartCodeNote): number {
+export function getBeatFromNote(note: ChartCodeNote): number {
     if (note && typeof note === 'object' && 'connections' in note) {
         const conns = (note as ChartCodeSlide).connections;
         if (Array.isArray(conns) && typeof conns[0]?.beat === 'number') return conns[0].beat;
@@ -184,6 +217,26 @@ function getBeatFromNote(note: ChartCodeNote): number {
     }
     const b = (note as { beat?: unknown }).beat;
     return typeof b === 'number' && Number.isFinite(b) ? b : 0;
+}
+
+/**
+ * 画布音符的**代码排序键**（issue 267）：先还原该类型序列化后的形状，再走同一个 `getBeatFromNote`。
+ * 两边的键必须同口径，否则「整份代码原样应用」会把仅跨 beat 的顺序变化误判成内容改动。
+ * - 滑条 / 长条看首连接点；
+ * - Opaque 的代码形态就是 `source`（source 带 `connections` 的怪例同样命中首连接点）；
+ * - 其余类型代码形态 = `overlaySource(source, { beat })`：未知 / 跨类型字段会保留，
+ *   source 里的 `connections` 也照旧会命中 `getBeatFromNote` 的第一个分支。
+ */
+export function getNoteSortBeat(note: ChartNote): number {
+    switch (note.type) {
+        case 'Slide':
+        case 'Long':
+            return getBeatFromNote({ connections: note.connections } as ChartCodeNote);
+        case 'Opaque':
+            return getBeatFromNote(note.source as ChartCodeNote);
+        default:
+            return getBeatFromNote({ ...note.source, beat: note.beat } as ChartCodeNote);
+    }
 }
 
 
@@ -299,9 +352,12 @@ export function convertChartCodeToNotes(chartCode: ChartCodeNote[]): ChartNote[]
                 const directionalNote: LDirectionalNote | RDirectionalNote = isLeft
                     ? { beat: c.beat, lane: c.lane, type: "LDirectional", length: c.width }
                     : { beat: c.beat, lane: c.lane, type: "RDirectional", length: c.width };
+                // issue 266：标准 Left / Right 且无未知扩展字段时不挂冗余 source——
+                // 冗余的 source.direction 会在镜像后反向覆盖新的 note.type（谱面代码与上传方向脑裂）。
                 const extra = sourceIfExtra(raw, KNOWN_DIR);
-                if (extra) directionalNote.source = extra;
-                else if (!isLeft) directionalNote.source = asSource(raw);
+                if (extra || (c.direction !== 'Left' && c.direction !== 'Right')) {
+                    directionalNote.source = asSource(raw);
+                }
                 if (c.flick) directionalNote.flick = true;
                 if (c.skill) directionalNote.skill = true;
                 if (c.charge) directionalNote.charge = true;

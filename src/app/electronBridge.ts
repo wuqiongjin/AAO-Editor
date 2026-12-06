@@ -45,6 +45,31 @@ export interface ChartCodeExportBridge {
 
 export interface PreviewSaveBridge {
   saveBinary(payload: SaveBinaryRequest): Promise<{ cancelled: boolean }>;
+  /**
+   * 票 96：长视频**流式**落盘会话。open 时先弹系统保存框，成功后编码期间直接写目标
+   * 目录旁的 `name.ext.part`，commit 时原子改名；取消 / 失败 / 崩溃时删 `.part`。
+   * 四条一起给；老版本 preload 没有它们 ⇒ 渲染侧回落 OPFS / 内存，静态宽图仍走 saveBinary。
+   */
+  openVideoStream?(payload: PreviewVideoStreamStart): Promise<PreviewVideoStreamOpen>;
+  writeVideoStream?(payload: PreviewVideoStreamChunk): Promise<unknown>;
+  commitVideoStream?(payload: { sessionId: string }): Promise<{ cancelled: boolean; bytes?: number }>;
+  abortVideoStream?(sessionId: string): Promise<unknown>;
+}
+
+/** 开流式会话：名字与 mime 用来弹保存框（用户取消 → `{ cancelled: true }`） */
+export interface PreviewVideoStreamStart {
+  suggestedName: string;
+  mime: string;
+}
+
+/** 用户确认了落点 → 会话 id；取消 → cancelled（不建任何文件） */
+export type PreviewVideoStreamOpen = { sessionId: string } | { cancelled: true };
+
+/** 流式写一片：`position` 是 `.part` 文件内绝对偏移（封装库会回写文件头） */
+export interface PreviewVideoStreamChunk {
+  sessionId: string;
+  position: number;
+  bytes: Uint8Array;
 }
 
 /* 数据根（不进设置对象） */

@@ -2,7 +2,7 @@
  * 渲染崩溃兜底（ADR-0019 §5 / 票 03）：错误态 + 重试；原始错误只进 logger。
  */
 import { Component, Fragment, useCallback, useState, type ReactNode } from 'react';
-import { AlertTriangle, Download, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Check, Download, RotateCcw } from 'lucide-react';
 import { useConfig, useCurrentProject } from '../app/ProviderTree';
 import { t, type MessageKey } from '../i18n';
 import EmptyState from '../ui/EmptyState';
@@ -98,10 +98,14 @@ function CrashFallback({
         {onExportDiagnostics ? (
           <label className="crash-fallback__opt">
             <input
+              className="crash-fallback__native"
               type="checkbox"
               checked={includeChart}
               onChange={(e) => setIncludeChart(e.target.checked)}
             />
+            <span className="crash-fallback__check" aria-hidden="true">
+              <Check size={12} strokeWidth={3} />
+            </span>
             {t('settings.diagnostics.includeChart')}
           </label>
         ) : null}

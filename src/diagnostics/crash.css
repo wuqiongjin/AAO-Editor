@@ -10,6 +10,7 @@
 }
 
 .crash-fallback__opt {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -17,4 +18,55 @@
   font-size: var(--text-sm);
   color: var(--text-muted);
   cursor: pointer;
+}
+
+/* 票 290：日常布尔设置已走自绘 `.switch`，全站只剩这一枚原生 checkbox。
+   保留原生 input 的 checked / onChange / Tab / Space 语义，视觉上隐藏它，
+   用右侧的 18×18 span 自绘方块与勾。输入框原位压在自绘方块上（命中直接落到它），
+   整行 label 仍是命中区。 */
+.crash-fallback__native {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.crash-fallback__check {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: transparent;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.crash-fallback__native:checked + .crash-fallback__check {
+  background: var(--accent-btn);
+  border-color: var(--accent-btn);
+  color: var(--accent-btn-text);
+}
+
+.crash-fallback__native:focus-visible + .crash-fallback__check {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crash-fallback__check {
+    transition: none;
+  }
 }

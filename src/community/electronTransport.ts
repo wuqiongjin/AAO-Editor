@@ -24,10 +24,12 @@ import {
  * 出口抛错时落盘。
  * - `unsupported-runtime` 是预期降级，不写 errors 日志。
  * - `req.silentPlatformCodes` 包含的平台业务码是调用方预期的分支（如内容寻址去重复用），不写 errors 日志（票 55）。
+ * - `fromNegativeCache` = 网关坏图负缓存命中（票 66）：同一张坏图首次失败已记过，不重复记。
  */
 function logCommunityError(error: unknown, req?: CommunityRequest): void {
   if (!isCommunityError(error)) return;
   if (error.kind === 'unsupported-runtime' || error.kind === 'aborted' || error.kind === 'cache-miss') return;
+  if (error.fromNegativeCache) return;
   if (
     error.platformCode !== undefined &&
     req?.silentPlatformCodes?.includes(error.platformCode)

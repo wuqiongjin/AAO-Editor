@@ -1,6 +1,12 @@
 // 编码 + 封装（chart-preview 07；ADR-0016 §5）：WebCodecs `VideoEncoder` / `AudioEncoder` →
 // `webm-muxer` / `mp4-muxer` → 一段内存字节（落盘交给 03 建的 `saveBinaryAs`）。
 //
+// **票 96 起另有流式封装**：长谱成片 ~1 GB，`ArrayBufferTarget` 的 2× 扩容 + `fastStart:'in-memory'`
+// 会在末段把整片压在渲染进程内存里（用户 10 分钟 1080p 真机白屏）。传 `streaming` 时改用
+// `StreamTarget({ chunked: true })` 边产边把分片交给外部写盘队列；mp4 用
+// `fastStart: { expectedVideoChunks, expectedAudioChunks }` 在文件头预留 `moov`（仍是标准非分片 MP4）。
+// 不传 `streaming` 的老路径行为不变（单测 / 浏览器内存兜底）。
+//
 // **不自写 EBML / ISOBMFF**（06 §5.5）：`webm-muxer` 5.1.4 与 `mp4-muxer` 5.2.2 都是 0 依赖
 // 单文件 ESM（65 KB / 69 KB，gzip 12 / 14 KB）。两个库**按容器动态 import**，一次导出只付一份。
 //
@@ -26,6 +32,7 @@ import {
   type VideoContainer,
 } from './exportSpec';
 import { audioChunkFrames } from './renderAudioTrack';
+import { yieldToMainThread } from '../../static/exportPanels';
 import { logger } from '../../../diagnostics/logger';
 
 /**
@@ -57,6 +64,37 @@ const KEY_FRAME_INTERVAL_SECONDS = 2;
 const STARVE_MS = 1000;
 
 /**
+ * `addAudio` 每喂这么多块让出一拍主线程（票 95）。
+ *
+ * 20 ms/块 ⇒ 每 5.12 s 音频让出一次；10 分钟音轨约 120 次。**不能改成"每块都让"**：
+ * 块本身只有 960×2×4 ≈ 7.7 KB，让出太密（`setTimeout 0` 一拍的代价）反而拖慢编码。
+ * 存在的理由：音频闸门不再每次假饥饿睡 1 s 后，这个循环里就没有别的让出点了，
+ * 3 万块连续同步编会卡住取消按钮与进度重绘 1–3 s。
+ */
+const AUDIO_ENCODE_YIELD_EVERY = 256;
+
+/**
+ * 流式封装的分片大小（票 96）：4 MiB。
+ *
+ * `StreamTarget({ chunked: true })` 内部最多驻留 2 块（≤ 8 MiB）；每块交给外部写队列时
+ * 渲染进程只多一份 4 MiB 的复制，1 GB 成片约 250 次写 —— 内存与 IPC 往返都均衡。
+ */
+const STREAM_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
+ * 传给封装库的「预期 chunk 数」上界（票 96）。
+ *
+ * mp4-muxer 的 `fastStart` 对象模式按它预留 `moov` 空间；估小了 `finalize()` 里
+ * `free(mdatPos - pos)` 会变负、破坏文件（见 `mp4-muxer.mjs` 的 `remainingBytes`）。
+ * 留 10% + 64 的余量，只多占极少 `free` 填充。
+ */
+export function chunkBudget(expected: number): number {
+  const n = Number.isFinite(expected) && expected > 0 ? expected : 0;
+  // 用整数运算算 10%（`n * 1.1` 会引入浮点尾巴，如 100 → 110.00000000000001）
+  return Math.ceil((n * 11) / 10) + 64;
+}
+
+/**
  * 一条编码通道的背压闸门（视频 / 音频各一条）。
  *
  * 常驻上限 = `MAX_ENCODE_QUEUE`（满了**等编码器吐**，不是"等一拍"）。
@@ -70,6 +108,19 @@ const STARVE_MS = 1000;
 function createEncodeGate(
   inFlight: () => number,
   flush: () => Promise<void>,
+  /**
+   * 入队前的对账（票 95；只有音频通道传）。返回 `true` = 已把"在途"同步成编码器的
+   * 真实队列深度（此时一定 < `MAX_ENCODE_QUEUE`）⇒ 调用方直接重查条件，**不进** `STARVE_MS`。
+   *
+   * 为什么需要它：`addAudio` 按 960 采样一块喂（20 ms，照 Opus 帧长），而 AAC 一帧是
+   * **1024 采样** ⇒ 每 16 块输入只换回 15 个输出，约 6% 的输入永远不会按 1:1 归还计数。
+   * 残渣攒满上限后旧逻辑硬睡 1 s 再 `flush()` 兜底：10 分钟音轨纯睡 60 次 ≈ 1 分钟
+   * （2026-12-04 用户真机：`audioEncode` 反而比「合成声音」还慢）。
+   *
+   * 只有 `encodeQueueSize >= MAX_ENCODE_QUEUE`（编码器真的在背压）或读不到它
+   * （非 `number`，如某些浏览器 / 测试替身）才返回 `false`，回落等待 + 超时 `flush()`。
+   */
+  reconcile?: () => boolean,
 ): {
   wait: () => Promise<void>;
   output: () => void;
@@ -91,6 +142,8 @@ function createEncodeGate(
   return {
     async wait(): Promise<void> {
       while (!closed && inFlight() >= MAX_ENCODE_QUEUE) {
+        // 先对账：编码器手上没压着活 ⇒ "在途"只是非 1:1 帧长留下的记账残渣，别为它白等
+        if (reconcile?.()) continue;
         const gotOutput = await new Promise<boolean>((resolve) => {
           waiters.push(resolve);
           // 只有一个定时器：第一个等的人设上，吐帧 / 超时时清掉
@@ -195,20 +248,62 @@ export interface VideoSinkOptions {
    * 这两处都可能停住 ⇒ 也要在这里查，否则取消钮形同虚设（用户现场："卡在 2100/2100，点取消没反应"）。
    */
   isCancelled?: () => boolean;
+  /**
+   * 流式封装（票 96）：给了它就不在内存里囤成片字节，改用 `StreamTarget` 边产边写。
+   *
+   * **必须给 `expectedVideoChunks`**（mp4 的对象模式 `fastStart` 要据此预留 `moov` 上界，
+   * 内部会加安全余量）；不给 / 非法则保持原 `ArrayBufferTarget` + `fastStart: 'in-memory'`
+   * —— 既有单测（`VideoKeyFrames` / `ChunkDuration`）与浏览器兜底都走这条。
+   */
+  streaming?: {
+    /**
+     * 分片就绪（`StreamTarget.onData`，同步回调；`position` 是文件内绝对偏移）。
+     * `data` 是底层块缓冲的 **`subarray` 视图**（`byteOffset` 可能非 0）——
+     * 消费侧必须按 `Uint8Array` 视图复制 / 读取，**严禁直接读 `data.buffer`**。
+     */
+    onData: (data: Uint8Array, position: number) => void;
+    /**
+     * 等写队列排空（背压）：`addFrame` 每帧、`addAudio` 每 256 块、`finish()` 收尾各调一次。
+     * 抛错 = 写盘失败（域层映成 `failure: 'save'`）。**流式必须给**：没有背压就会把分片
+     * 无限堆在写队列里，正是票 96 要消掉的内存峰值。
+     */
+    drain: () => Promise<void>;
+    /** 预期视频 chunk 数（= 总帧数；内部加安全余量） */
+    expectedVideoChunks: number;
+    /** 预期音频 chunk 数（无音轨可不传；内部加安全余量） */
+    expectedAudioChunks?: number;
+  };
 }
 
 export interface VideoSink {
-  /** 编码一帧（帧由 `frameDriver` 建好，调完即 `close()`） */
+  /**
+   * 编码一帧（帧由 `frameDriver` 建好，调完即 `close()`）。
+   * 票 98：视频 chunk 输出时先把时间戳不晚于它的待交错音频块写进封装，再写视频块。
+   */
   addFrame(frame: VideoFrame): Promise<void>;
-  /** 编码整条音轨（切块喂 `AudioEncoder`） */
-  addAudio(buffer: AudioBuffer): Promise<void>;
-  /** 收尾：flush 两个编码器 + finalize 封装，返回文件字节 */
+  /**
+   * 编码整条音轨（切块喂 `AudioEncoder`）。
+   * 票 98：编码结果先留在内部待交错队列，由 `addFrame` 按视频 chunk 时间戳逐步写入封装；
+   * 调用方可以在这之后立刻释放 `AudioBuffer`（10 分钟轨 ~237 MB）。
+   * `onProgress`（票 94 阶段 2）：每约 1% 报一次「已交给编码器的采样 / 总采样」，
+   * 终值必到总采样（编码器最后一吐在 `finish()` 的 flush，属 `muxing` 段）；静音导出不回调。
+   */
+  addAudio(
+    buffer: AudioBuffer,
+    onProgress?: (doneSamples: number, totalSamples: number) => void,
+  ): Promise<void>;
+  /**
+   * 收尾：先 flush 音频（吐完尾块），再 flush 视频（输出时逐步排空音频），
+   * 最后排空剩余音频并 finalize 封装（票 98）。
+   * 内存模式返回文件字节；流式模式返回空字节（成片已分片写出，体积由外部写入器报），
+   * 且**返回前一定等写队列排空**（票 96：`saving` 阶段不得早于最后一片落盘）。
+   */
   finish(): Promise<Uint8Array>;
   /** 中途放弃（取消 / 失败）：关掉编码器，不产出文件 */
   abort(): void;
 }
 
-/** 两个封装库形状一致（`Muxer` + `ArrayBufferTarget`），按容器动态取 */
+/** 两个封装库形状一致（`Muxer` + `ArrayBufferTarget` / `StreamTarget`），按容器动态取 */
 interface MuxerLike {
   addVideoChunk(chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata): void;
   addAudioChunk(chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata): void;
@@ -217,6 +312,17 @@ interface MuxerLike {
 interface MuxerModule {
   Muxer: new (options: Record<string, unknown>) => MuxerLike;
   ArrayBufferTarget: new () => { buffer: ArrayBuffer };
+  StreamTarget: new (options: {
+    onData: (data: Uint8Array, position: number) => void;
+    chunked: boolean;
+    chunkSize: number;
+  }) => unknown;
+}
+
+/** 已编码、待与视频按时间戳交错写入封装库的音频块（票 98） */
+interface PendingAudioChunk {
+  chunk: EncodedAudioChunk;
+  meta?: EncodedAudioChunkMetadata;
 }
 
 /**
@@ -256,7 +362,27 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
   const mod = (await import(
     opts.spec.id === 'webm' ? 'webm-muxer' : 'mp4-muxer'
   )) as unknown as MuxerModule;
-  const target = new mod.ArrayBufferTarget();
+  const streaming = opts.streaming;
+  // 票 96：流式模式必须给出合法上界 —— 估小 / 缺失会让 mp4 的 moov 预留不足
+  // （`free(mdatPos - pos)` 变负破坏文件，或在第 N 个 chunk 处直接抛错），宁可开跑前就拒绝。
+  if (streaming && !(Number.isFinite(streaming.expectedVideoChunks) && streaming.expectedVideoChunks > 0)) {
+    throw new Error('流式封装需要合法的 expectedVideoChunks');
+  }
+  if (
+    streaming
+    && opts.audioCodec
+    && opts.audio
+    && !(Number.isFinite(streaming.expectedAudioChunks) && (streaming.expectedAudioChunks ?? 0) > 0)
+  ) {
+    throw new Error('流式封装带音轨时需要合法的 expectedAudioChunks');
+  }
+  const target = streaming
+    ? new mod.StreamTarget({
+      onData: streaming.onData,
+      chunked: true,
+      chunkSize: STREAM_CHUNK_BYTES,
+    })
+    : new mod.ArrayBufferTarget();
   const muxerOptions: Record<string, unknown> = {
     target,
     video: {
@@ -274,8 +400,18 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
       sampleRate: opts.audio.sampleRate,
     };
   }
-  // mp4 要显式的 fastStart（'in-memory' = 元数据前置，播放最顺）；webm 没有这一项
-  if (opts.spec.id === 'mp4') muxerOptions.fastStart = 'in-memory';
+  // mp4 要显式的 fastStart；webm 没有这一项。
+  // 'in-memory' = 元数据前置、内存里囤全片；对象模式 = 预留 moov、分片流式写出（票 96）
+  if (opts.spec.id === 'mp4') {
+    muxerOptions.fastStart = streaming
+      ? {
+        expectedVideoChunks: chunkBudget(streaming.expectedVideoChunks),
+        ...(muxerOptions.audio
+          ? { expectedAudioChunks: chunkBudget(streaming.expectedAudioChunks as number) }
+          : {}),
+      }
+      : 'in-memory';
+  }
   const muxer = new mod.Muxer(muxerOptions);
 
   /** 帧间隔（μs）：chunk.duration 缺省 / 非法时的回退值；音频按一块的采样数折算（票 64） */
@@ -312,12 +448,53 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
     audioGate?.close();
   };
 
+  /**
+   * 已编码、待与视频交错写入封装库的音频块（票 98）。
+   *
+   * 不在 `AudioEncoder.output` 里直接 `muxer.addAudioChunk`：WebM 声明音轨后，
+   * 只有 `videoChunk.timestamp <= _lastAudioTimestamp` 才立即写视频块，否则全量压进
+   * `_videoChunkQueue`。音频若等出帧结束才喂，出帧期视频块会全部驻留 JS 堆
+   * （10 分钟 1080p ≈ 1 GB）。这里先只编码暂存，视频 output 回调按 chunk 时间戳
+   * 逐步排空 ⇒ 两个容器都是真音画交错，WebM 队列只剩编码器 lookahead 的量级。
+   *
+   * 暂存的是**编码后**的音频（10 分钟 Opus ≈ 10–30 MB），237 MB 的 `AudioBuffer`
+   * 在 `addAudio` 返回后就能由调用方释放。
+   */
+  let pendingAudio: PendingAudioChunk[] = [];
+  let pendingAudioHead = 0;
+
+  /**
+   * 排空待交错音频：给了 `timestampUs` 就只写时间戳不晚于它的块（视频 output 每块调一次），
+   * 不给就全写完（`finish` 收尾）。
+   */
+  const drainAudio = (timestampUs?: number): void => {
+    while (
+      pendingAudioHead < pendingAudio.length
+      && (timestampUs === undefined || pendingAudio[pendingAudioHead]!.chunk.timestamp <= timestampUs)
+    ) {
+      const { chunk, meta } = pendingAudio[pendingAudioHead++]!;
+      muxer.addAudioChunk(withValidDuration(chunk, audioChunkUs), meta);
+    }
+    if (timestampUs === undefined) {
+      pendingAudio = [];
+      pendingAudioHead = 0;
+      return;
+    }
+    // 头指针避免 `shift()` 的 O(n) 搬移；已写出的前缀攒够一批再统一释放
+    if (pendingAudioHead >= 1024 && pendingAudioHead * 2 >= pendingAudio.length) {
+      pendingAudio = pendingAudio.slice(pendingAudioHead);
+      pendingAudioHead = 0;
+    }
+  };
+
   const videoEncoder = new VideoEncoder({
     output: (chunk, meta) => {
       // 夹在 0：对账后仍可能有多余的输出在路上，别让计数变成负数（那会短暂放大闸门）
       videoInFlight = Math.max(0, videoInFlight - 1);
       videoGate?.output();
       try {
+        // 票 98：先写它时间戳之前的音频块，再写视频块 ⇒ 真交错，且 WebM 不会把视频块囤起来
+        drainAudio(chunk.timestamp);
         muxer.addVideoChunk(withValidDuration(chunk, frameUs), meta);
       } catch (e) {
         fail(e instanceof Error ? e : new Error(String(e)));
@@ -341,11 +518,8 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
         output: (chunk, meta) => {
           audioInFlight = Math.max(0, audioInFlight - 1);
           audioGate?.output();
-          try {
-            muxer.addAudioChunk(withValidDuration(chunk, audioChunkUs), meta);
-          } catch (e) {
-            fail(e instanceof Error ? e : new Error(String(e)));
-          }
+          // 票 98：只暂存；真正写入由视频 output / finish 按时间戳驱动
+          pendingAudio.push({ chunk, meta });
         },
         error: fail,
       })
@@ -390,12 +564,23 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
       videoInFlight = 0;
     }),
   );
-  audioGate = createEncodeGate(() => audioInFlight, () =>
-    audioEncoder
-      ? recover(audioEncoder, () => {
-        audioInFlight = 0;
-      })
-      : Promise.resolve(),
+  audioGate = createEncodeGate(
+    () => audioInFlight,
+    () =>
+      audioEncoder
+        ? recover(audioEncoder, () => {
+          audioInFlight = 0;
+        })
+        : Promise.resolve(),
+    // 票 95：音频帧长由编码器定（AAC 1024 / Opus 960），我们按 960 一块喂 ⇒ 计数会漂。
+    // 编码器手上没压活时把账对回真实队列；真压着活（或读不到队列深度）才走等待 + flush。
+    () => {
+      if (!audioEncoder) return false;
+      const queued = (audioEncoder as { encodeQueueSize?: number }).encodeQueueSize;
+      if (typeof queued !== 'number' || queued >= MAX_ENCODE_QUEUE) return false;
+      audioInFlight = queued;
+      return true;
+    },
   );
 
   /** 已入队帧数：首帧 + 每 2s 强制关键帧，其余交给编码器自己挑 */
@@ -420,6 +605,9 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
     // 等背压的那一帧也要退出（否则取消后导出永不返回）
     videoGate?.close();
     audioGate?.close();
+    // 票 98：待交错音频不再需要（取消 / 失败不产出半个文件），立刻释放
+    pendingAudio = [];
+    pendingAudioHead = 0;
     // 关了就不再产出：未 flush 的队列随编码器一起丢（取消不该写出半个文件）
     videoEncoder.close();
     audioEncoder?.close();
@@ -436,12 +624,22 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
       videoEncoder.encode(frame, { keyFrame: queuedFrames % keyFrameIntervalFrames === 0 });
       queuedFrames++;
       videoInFlight++;
+      // 票 96：帧边界等流式写队列排空（封装分片在这之后才算真的离开渲染进程）。
+      // 内存模式没有 streaming ⇒ 零开销。
+      if (opts.streaming) await opts.streaming.drain();
     },
-    async addAudio(buffer): Promise<void> {
+    async addAudio(buffer, onProgress): Promise<void> {
       if (!audioEncoder || closed || failure) return;
       const sampleRate = buffer.sampleRate;
       const channels = Math.max(1, buffer.numberOfChannels);
       const chunk = audioChunkFrames(sampleRate);
+      const totalSamples = buffer.length;
+      // 每约 1% 回调一次：块（20 ms）远小于它 ⇒ 按累计跨过阈值才报，
+      // 回调次数 ≈ 100，不随音轨长度（块数）膨胀（票 94 阶段 2）。
+      const reportEvery = Math.max(chunk, Math.ceil(totalSamples / 100));
+      let reportedSamples = 0;
+      /** 已入队块数：音频闸门不再每次假饥饿睡 1 s 后，这里是循环里唯一的让出节奏（票 95） */
+      let blocks = 0;
       const planes: Float32Array[] = [];
       for (let c = 0; c < channels; c++) planes.push(buffer.getChannelData(c));
       for (let offset = 0; offset < buffer.length; offset += chunk) {
@@ -466,17 +664,49 @@ export async function createVideoSink(opts: VideoSinkOptions): Promise<VideoSink
         audioEncoder.encode(audio);
         audioInFlight++;
         audio.close();
+        const doneSamples = offset + n;
+        // 终值必报（末块可能没跨过 1% 的阈值）：卡片要能真的走到 100%
+        if (onProgress && (doneSamples - reportedSamples >= reportEvery || doneSamples === totalSamples)) {
+          reportedSamples = doneSamples;
+          onProgress(doneSamples, totalSamples);
+        }
+        // 分片让出（票 95）：3 万块（10 分钟）连续同步编会卡住取消按钮与进度重绘。
+        // 末块不让出（后面就是返回），让出间隔见 `AUDIO_ENCODE_YIELD_EVERY`。
+        if (++blocks % AUDIO_ENCODE_YIELD_EVERY === 0) {
+          // 票 96：保持让出节奏；票 98 起音频块只暂存（出帧时才写封装），队列通常为空，
+          // 这里的 drain 是廉价兜底（也覆盖「先出帧后 addAudio」的旧顺序调用方）
+          if (opts.streaming) await opts.streaming.drain();
+          if (closed || failure) return;
+          await yieldToMainThread();
+        }
       }
     },
     async finish(): Promise<Uint8Array> {
       if (failure) throw failure;
       if (closed) throw new Error('导出已取消');
-      await videoEncoder.flush().catch(fail);
+      // 票 98：先把音频编码器的尾块全部吐进待交错队列，再 flush 视频。
+      // 视频 output 会按每个 chunk 的时间戳排空音频；最后再排空片尾剩余音频。
+      // 顺序反过来（先 flush 视频、再拿到音频尾块）时，WebM 的 `_writeBlock` 对
+      // `relativeTimestamp < 0` 是**静默丢弃**，片尾几块音频可能落在当前 cluster 之前被丢掉。
       if (audioEncoder) await audioEncoder.flush().catch(fail);
+      if (failure) throw failure;
+      await videoEncoder.flush().catch(fail);
+      if (failure) throw failure;
+      try {
+        drainAudio();
+      } catch (e) {
+        fail(e instanceof Error ? e : new Error(String(e)));
+      }
       if (failure) throw failure;
       muxer.finalize();
       abort();
-      return new Uint8Array(target.buffer);
+      if (opts.streaming) {
+        // 票 96：finalize() 会把尾部（webm 的 Cues / mp4 回跳到文件头的 moov）同步交给 onData，
+        // 这里必须等它们真的落完才让调用方进 `saving`（系统保存框）。
+        await opts.streaming.drain();
+        return new Uint8Array(0);
+      }
+      return new Uint8Array((target as { buffer: ArrayBuffer }).buffer);
     },
     abort,
   };

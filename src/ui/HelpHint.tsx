@@ -75,17 +75,23 @@ function computeHelpHintLayout(
   return { placement, left, bottom: viewportH - rect.top + POPOVER_GAP, width, arrowLeft };
 }
 
-export default function HelpHint({ text, placement = 'up' }: {
+export default function HelpHint({ text, placement = 'up', active = true }: {
   /** 气泡里那句话（也当 `title` / `aria-label`：悬停与读屏都念得到） */
   text: string;
   /** `up` = 气泡在按钮上方（字段标签行）；`down` = 在下方（弹窗标题，上面没地方） */
   placement?: 'up' | 'down';
+  /** 宿主浮层收起时自动关闭已打开的气泡（避免保活面板收起后气泡残留） */
+  active?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [layout, setLayout] = useState<HelpHintLayout | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!active && open) setOpen(false);
+  }, [active, open]);
 
   const syncLayout = useCallback(() => {
     const btn = btnRef.current;

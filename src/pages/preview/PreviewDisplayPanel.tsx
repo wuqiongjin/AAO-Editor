@@ -6,13 +6,14 @@
 //   【音符皮肤】显示当前整包名 + 跳素材页（不做第二套选择器）。
 // 形态照站内：触发钮 = `IconButton`；浮层壳 = `.pp-menu__panel.is-portaled`（票 87：点外面关，不铺全视口 scrim）
 // （与 ScopePicker / PreviewChartSwitcher 同一套，显式 import 那份 CSS）；控件 = `.slider-control` /
-// `.slider-value` / `.switch` / `.select-control`（设置页同一套词汇，不新造样式），只有行版式是面板自己的。
+// `.slider-value` / `.switch` / `.ui-select`（设置页同一套词汇，不新造样式），只有行版式是面板自己的。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useDismissOnOutside } from '../../ui/useDismissOnOutside';
 import { useOptionalAppNav } from '../../layouts/AppNav';
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Plus, RotateCcw, SlidersHorizontal, Trash2, Upload } from 'lucide-react';
 import IconButton from '../../ui/IconButton';
+import Select from '../../ui/Select';
 import SegmentedControl from '../../ui/SegmentedControl';
 import { useConfig } from '../../app/ProviderTree';
 import { getActiveUiLanguage, t, type MessageKey } from '../../i18n';
@@ -46,8 +47,8 @@ import {
   type SimAssetPackKind,
 } from '../../preview/video/sim/simAssetPacks';
 import type { PreviewMode } from '../../preview';
-// 浮层复用菜单壳（与 ScopePicker 同因：`.pp-menu__*` 定义在 ProjectsPage.css，别指望那一页先挂载）
-import '../projects/ProjectsPage.css';
+// 浮层复用菜单壳（与 ScopePicker 同因：`.pp-menu__*` 已下沉到 ui/ui.css，票 288）
+import '../../ui/ui.css';
 import './PreviewPage.css';
 import { buildGridOptions, buildQualityOptions } from '../displayPanelOptions';
 import {
@@ -173,29 +174,6 @@ function Toggle({
   );
 }
 
-function Select<T extends string | number>({
-  value, label, options, onChange,
-}: {
-  value: T;
-  label: string;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange: (v: T) => void;
-}) {
-  return (
-    <select
-      className="select-control"
-      value={String(value)}
-      aria-label={label}
-      onChange={(e) => {
-        const hit = options.find((o) => String(o.value) === e.target.value);
-        if (hit) onChange(hit.value);
-      }}
-    >
-      {options.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
-    </select>
-  );
-}
-
 /** 自定义表演背景的铺满裁剪 / 完整显示：只出现在背景选择器（选中自定义时）。 */
 function LiveBgFitPicker({
   fit, onFit,
@@ -297,7 +275,7 @@ function NoteSpeed({
         />
         <input
           type="number"
-          className="pdp__number"
+          className="ui-stepper__value pdp__number"
           min={SIM_NOTE_SPEED_RANGE.min}
           max={SIM_NOTE_SPEED_RANGE.max}
           step={SIM_NOTE_SPEED_RANGE.step}
@@ -1041,6 +1019,7 @@ export default function PreviewDisplayPanel({
                       </Row>
                       <Row label={t('preview.display.timeMarks')}>
                         <Select<PreviewTimeMarkInterval>
+                          compact
                           label={t('preview.display.timeMarks')}
                           value={preview.timeMarks}
                           options={timeOptions}
@@ -1049,6 +1028,7 @@ export default function PreviewDisplayPanel({
                       </Row>
                       <Row label={t('preview.display.beatMarks')}>
                         <Select<PreviewBeatMarkDivision>
+                          compact
                           label={t('preview.display.beatMarks')}
                           value={preview.beatMarks}
                           options={beatOptions}
@@ -1101,6 +1081,7 @@ export default function PreviewDisplayPanel({
                       </Row>
                       <Row label={t('settings.imageQuality')}>
                         <Select<AppSettings['display']['imageQuality']>
+                          compact
                           label={t('settings.imageQuality')}
                           value={display.imageQuality}
                           options={qualityOptions}
@@ -1109,6 +1090,7 @@ export default function PreviewDisplayPanel({
                       </Row>
                       <Row label={t('settings.gridStyle')}>
                         <Select<GridStylePreset>
+                          compact
                           label={t('settings.gridStyle')}
                           value={display.gridStyle}
                           options={gridOptions}
@@ -1227,6 +1209,7 @@ export default function PreviewDisplayPanel({
                       </Row>
                       <Row label={t('settings.imageQuality')}>
                         <Select<AppSettings['display']['imageQuality']>
+                          compact
                           label={t('settings.imageQuality')}
                           value={display.imageQuality}
                           options={qualityOptions}

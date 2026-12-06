@@ -70,6 +70,8 @@ export interface ConfigContextValue {
   setCurveConfig: (config: CurveConfig) => void;
   /** 节拍吸附档位（票 181）：写回 settings.beatSnap 并持久化（跨会话沿用上次值） */
   setBeatSnap: (beatSnap: number) => void;
+  /** issue 270 / ADR-0026：镜像工具模式（左右 / 上下翻转），跨会话沿用 */
+  setMirrorMode: (mode: AppSettings['mirrorMode']) => void;
   /** 节拍吸附常用循环列表（issue 216）：写回 settings.beatSnapCycleList 并持久化 */
   setBeatSnapCycleList: (list: number[]) => void;
   /** 键盘 seek 步长（issue 251）：段内写回后退 / 前进步长并持久化；与快捷键重置解耦 */
@@ -226,6 +228,11 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     commit({ beatSnap });
   }, [commit]);
 
+  // 镜像工具模式（issue 270）：胶囊选择 / Q / K 的写入口；执行键不写
+  const setMirrorMode = useCallback((mirrorMode: AppSettings['mirrorMode']) => {
+    commit({ mirrorMode });
+  }, [commit]);
+
   // 节拍吸附常用循环列表（issue 216）：写回 settings.beatSnapCycleList 并持久化
   const setBeatSnapCycleList = useCallback((list: number[]) => {
     commit({ beatSnapCycleList: list });
@@ -312,6 +319,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     setCurveConfig,
     setBeatSnap,
     setBeatSnapCycleList,
+    setMirrorMode,
     setSeekStepSeconds,
     setPatternPasteWithBpm,
     setPatternLibrarySort,
@@ -343,6 +351,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     setCurveConfig,
     setBeatSnap,
     setBeatSnapCycleList,
+    setMirrorMode,
     setSeekStepSeconds,
     setPatternPasteWithBpm,
     setPatternLibrarySort,

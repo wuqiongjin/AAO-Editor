@@ -174,6 +174,16 @@ describe('票 28 · 工程管理页面文案整改与去冗余', () => {
     expect(en['projects.copyHint']).toBe('Copies audio, cover, and all charts. Chart status resets to incomplete.');
   });
 
+  it('票 47：原生 select 的选项文案已退役（选源列表不再拼 name（N 张谱面））', () => {
+    const dialogs = readStripped('src/pages/projects/components/ProjectDialogs.tsx');
+    expect(dialogs).not.toContain('projects.copyCharts');
+    for (const file of FILES) {
+      const dict = messages(file);
+      expect(dict).not.toHaveProperty('projects.copyCharts');
+      expect(dict).not.toHaveProperty('projects.copyWhich');
+    }
+  });
+
   it('主页新建四项副文本精炼对仗，不提流程琐碎废话', () => {
     const zh = messages('src/i18n/messages/zh-CN.json');
     expect(zh['projects.newBlankDesc']).toBe('创建全新的空白谱面工程');

@@ -355,6 +355,19 @@ trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; tr
   }
 
   /**
+   * 画布 X → **离散轨道号**（issue 277）：与 `laneBeatFromCanvas` 内部轨号公式同源
+   * （`floor((cx − trackBgX) / (LANE_WIDTH·es))`），但**没有** `pos < 0` / 轨外 `null` 闸门 ——
+   * 任意画布坐标都连续有定义（轨外照实给出负号 / 大于 6 的轨号）。
+   * 拖拽的起手轨号与 `dLane` 相对位移只用它（落点合法性由 `planDragMove` 裁决），
+   * 不再经放置闸门 `snapChartPos` 制造 `pos < 0` / 越过 END 时的 `null` 断层。
+   */
+  laneFromCanvas(cx: number, viewport: GeometryViewport): number {
+    const { trackBgX } = this.trackGeometry(viewport.scale);
+    const es = this.effectiveScale(viewport.scale);
+    return Math.floor((cx - trackBgX) / (LANE_WIDTH * es));
+  }
+
+  /**
    * 画布坐标 → lane/beat（用于命中与圈选）；**时间 < 0（时间原点之前，画布落在判定线下方）返回 null**。
    * 倒流区里「y → 拍」多值：此处取 **最大 beat 解**（ADR-0010 结论 5，与制谱器编辑器逐操作等价），
    * 即"空白处新增/光标读数"的默认口径；拖拽的层内换算走 `layerBeatFromCanvas`。
@@ -364,8 +377,8 @@ trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; tr
    * @param allowOutsideLane 默认 false = **轨道外 lane 返回 null**（放置语义：不能往轨道外落子）。
    *   issue 66 §4a：方向滑键的组尾本就可以合法溢出到轨道外（视觉可见、点选/框选都命中），
    *   但拖拽起手若按在那截上，旧实现因 lane 越界返回 null → 建不了拖拽锚点 → 变成框选（拖不动）。
-   *   拖拽路径传 `true`：`lane` 允许越界（照实返回越界轨号），`beat` 范围校验**始终保留**
-   *   （不能拖到首条 BPM 之前 / 谱面末端之外）。越界 lane 只用于算相对位移 `dLane = cur.lane - pressLane`，
+   *   issue 277 起拖拽起手改走 `laneFromCanvas`（不受 `pos < 0` / END / 轨外闸门影响），
+   *   本参数保留给仍需要"轨外也读数"的调用方；越界 lane 只用于算相对位移，
    *   落点是否真的越界由 `planDragMove` 按"根轨在界内即合法"裁决（§4b）。
    */
   laneBeatFromCanvas(
@@ -375,10 +388,8 @@ trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; tr
     beatDisplay: number,
     allowOutsideLane = false,
   ): { lane: number; preciseBeat: number; rawBeat: number } | null {
-    const { trackBgX } = this.trackGeometry(viewport.scale);
+    const lane = this.laneFromCanvas(cx, viewport);
     const es = this.effectiveScale(viewport.scale);
-    const relativeX = cx - trackBgX;
-    const lane = Math.floor(relativeX / (LANE_WIDTH * es));
     const virtualY = viewport.scrollY + cy / es;
     // issue 63：落点必须在时间原点之上（时间 ≥ 0）——按**布局坐标**判，不用 `beat < startBeat`
     // 代替（首条 BPM 为负时正秒全部落在它之前，两者不等价）。
@@ -474,9 +485,50 @@ trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; tr
     return [];
   }
 
+  private forEachIndexInPosRange(
+    notes: readonly ChartNote[],
+    beatDisplay: number,
+    posMin: number,
+    posMax: number,
+    includeSpans: boolean,
+    fn: (index: number) => void,
+  ): void {
+    const idx = this.ensureNoteIndex(notes, beatDisplay);
+    if (includeSpans) {
+      for (const s of idx.spans) {
+        if (s.posMax < posMin || s.posMin > posMax) continue;
+        fn(s.index);
+      }
+    }
+    const pts = idx.points;
+    let lo = 0, hi = pts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].pos < posMin) lo = mid + 1; else hi = mid;
+    }
+    for (let i = lo; i < pts.length && pts[i].pos <= posMax; i++) {
+      fn(pts[i].index);
+    }
+  }
+
+  /**
+   * 布局坐标 `[posMin, posMax]` 窗口内的候选音符下标（issue 286 A1）：
+   * 复用 `ensureNoteIndex` 索引做点音符二分与跨度相交裁剪。
+   */
+  noteIndexesInPosRange(
+    notes: readonly ChartNote[],
+    beatDisplay: number,
+    posMin: number,
+    posMax: number,
+    includeSpans = true,
+  ): number[] {
+    const out: number[] = [];
+    this.forEachIndexInPosRange(notes, beatDisplay, posMin, posMax, includeSpans, (index) => out.push(index));
+    return out;
+  }
+
   /** 视口剔除：只返回可见区域内的音符（含 index 供选中/编辑用）。点音符走 pos 排序索引二分，滑条走区间扫描。 */
   visibleNotes(notes: readonly ChartNote[], viewport: GeometryViewport, beatDisplay: number, boundsOverride?: GeometryBounds): { note: ChartNote; index: number }[] {
-    const idx = this.ensureNoteIndex(notes, beatDisplay);
     const bounds = boundsOverride ?? this.viewportBounds(viewport);
     // 视口虚拟Y范围 → **布局坐标**窗口（issue 104 修法 4：正向直读，不经"秒 → 拍"反查）。
     // 倒流区里同一 pos 会被多个拍经过，用 beat 窗口剔除必然漏画折返带上那一层。
@@ -486,26 +538,9 @@ trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; tr
     // 命中侧 `findItemAt` 用同一套图层优先级择优（键型 > 滑条结点 > 滑条段，同级取后放置者），
     // 二者严格同序（旧实现是点音符在前 → Slide 恒盖住其它音符，且命中按正序取，与绘制相反）。
     const visible: { note: ChartNote; index: number }[] = [];
-
-    // 跨度音符（滑条/长条）：pos 区间与窗口相交即可见
-    for (const s of idx.spans) {
-      if (s.posMax < posMin || s.posMin > posMax) continue;
-      visible.push({ note: notes[s.index]!, index: s.index });
-    }
-
-    // 点音符：按 pos 二分找下界，顺序扫描到窗口上界
-    const pts = idx.points;
-    let lo = 0, hi = pts.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (pts[mid].pos < posMin) lo = mid + 1; else hi = mid;
-    }
-    for (let i = lo; i < pts.length && pts[i].pos <= posMax; i++) {
-      const { index } = pts[i];
-      const note = notes[index]!;
-      visible.push({ note, index });
-    }
-
+    this.forEachIndexInPosRange(notes, beatDisplay, posMin, posMax, true, (index) => {
+      visible.push({ note: notes[index]!, index });
+    });
     return visible;
   }
 }

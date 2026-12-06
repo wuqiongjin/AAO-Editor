@@ -58,6 +58,8 @@
 - [14 设置对象写回收口](./issues/14-设置对象写回收口.md) — 已解决（2026-11-06 单提交落地：26 个 setter 退成接线，字段级写回收进 `AppSettings.ts` 的 `commitSettings`，落盘只在 module 一处；新增 3 个测试文件 / 8 例，396 文件 / 4369 用例全绿；T3 / T4 两处实现口径补正与门禁见票内）
 - [15 删空壳types域与一次性探针](./issues/15-删空壳types域与一次性探针.md) — 已解决（2026-11-07 单提交落地：`ChartPosition` 并进 `chart/types.ts`、`src/types/` 空壳域消失、零引用探针 `first-note-hitch-probe.mjs` 删除；零行为变化、零新增断言，四连门禁改前后增量 0；细节与基线更正见票内）
 - [16 设置对象与片段收藏提为顶层能力域](./issues/16-设置对象与片段收藏提为顶层能力域.md) — 已解决（2026-11-07 两轮 grill 定案后单提交落地：51 个 rename 分入 `src/settings/` / `src/patterns/` 与 `tests/unit/{settings,patterns}/`，旧目录消失、路径锁逐条同步；新增落点静态锁 3 例，401 文件 / 4398 用例全绿；细节与门禁见票内）
+- [17 手势状态机判别联合收敛与编辑域旧通道清理](./issues/17-手势状态机判别联合收敛与编辑域旧通道清理.md) — open（2026-12-03 272–283 评审建档；Blocked by `basic-editor` 284, 285, 286）：`GestureSession` 内部收为互斥 `GesturePhase` 联合体与单一 `resetToIdle`；`CurveTool` 合并 `curveBoxOps`/`curveBoxGhostNotes` 单一核心并复用签名回收；盘点清理 `EditingProvider` 4 个零生产调用旧方法、统一 `isSlide*` 守卫与过期注释。
+- [18 画布预览与描边层拆解及框选渲染热路径收敛](./issues/18-画布预览与描边层拆解及框选渲染热路径收敛.md) — open（2026-12-03 272–283 评审建档；Blocked by `basic-editor` 284, 285, 286）：`render.ts`（2344 行）拆出 `toolPreview.ts`（含显式 `resolveToolPreviewPlan` 纯仲裁表）与 `selectionOverlay.ts`（保留 re-export 零破坏）；消除框选期同帧双次 `computeItemsInBox`；评估大选区幽灵单槽记忆化。
 - 【第二轮其余候选 · 未开票】候选 5 的剩下一半「解码结果交出 AudioBuffer」（dir 4；调用方是 `ai-enhancement` 的 onset / BPM 票，两者 `Status: open`，届时再领）· 候选 6「桥接探测收成一个平台接缝」（dir 1，Speculative；调用方是 Bestdori 网络面，届时再领）
 
 ## Fog

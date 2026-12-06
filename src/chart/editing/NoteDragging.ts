@@ -8,9 +8,9 @@ import type { ChartNote, SelectionItem, SlideNote, LongNote, ConnectionNote } fr
 import { quantizeBeat } from '../geometry/ChartGeometry';
 import { mergeChainWithSlides } from './SlideCombination';
 import { applyPlacement, cleanReplacePosition, keyToolIdOf } from './NoteReplacementRules';
-import { slideSpans } from './SlideSegments';
+import { slideSpans, displayConnections } from './SlideSegments';
 import { isCanvasHiddenConn } from './NoteEditing';
-import { bendSpan, smoothBendSpan, countVisibleNodes, effectiveSpanParams, remapFreeSpanHidden, reprojectSpanParams, type SmoothPinchCursor } from './SpanCurve';
+import { bakeSpanPoints, bendSpan, effectiveSpanParams, smoothBendSpan, followSpanCurves, remapFreeSpanHidden, remapVisibleIndex, type SmoothPinchCursor } from './SpanCurve';
 import type { CurvePrecision } from './Easing';
 
 /**
@@ -115,26 +115,88 @@ const isSlideish = (n: ChartNote): n is SlideNote | LongNote => n.type === 'Slid
 
 const TOTAL_LANES = 7; // 与 NoteEditing.TOTAL_LANES 一致（此处内联避免引动历史模块）
 const EPS = 1e-6;
+/** 归零吸附容差（仅抹平非 2 幂 beatDisplay 夹取回拉时的 ±2.2e-16 二进制残差） */
+const ZERO_SNAP_EPS = 1e-10;
+/** 存量越界步进探测上限（超过时按粗步+边界种子探测并二分收口，避免 beatDisplay=192 单帧卡死） */
+const MAX_LINEAR_SCAN_STEPS = 2048;
 
+function minMaxBeat(values: readonly number[]): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of values) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return [lo, hi];
+}
+
+interface OutOfBoundsStepSearch {
+  totalSteps: number;
+  dir: number;
+  step: number;
+  dBeat: number;
+  beatRange: [number, number];
+  startBeat: number;
+  chartEndBeat: number;
+  cand: (m: number) => number;
+  fitsAt: (db: number) => boolean;
+}
 
 /**
- * 重烘焙（拖端点 → `reprojectSpanParams`）只增删段内 **hidden** 点 → 可见结点的**序数**不变、
- * 下标会变。落点裁决与选区回写必须先把旧下标按可见序数映射到新数组（issue 09 验收反馈 #4：
- * 向下拖端点 = 跨度变短 = 数组变短 → 旧下标 `conns[16]` 直接 undefined 崩溃，整个拖拽手势被杀死；
- * 向上拖 = 变长 → 检查错位的 hidden 点；提交后选区 connIndex 同样失效）。
+ * 在 `[0, totalSteps]` 内寻找最小合法回退步 `m`（`fitsAt(cand(m))`）。
+ * 步数小时精确逐格扫；步数超大时用粗步 + `[startBeat, chartEndBeat]` 边界种子探测再二分收口。
  */
-function remapVisibleIndex(conns: ConnectionNote[], origConns: ConnectionNote[], ci: number): number {
-  if (conns[ci] && !conns[ci]!.hidden) return ci; // 未被重烘焙挪动（同数组 / 整条平移）
-  let ord = 0;
-  for (let k = 0; k < ci; k++) if (!origConns[k]!.hidden) ord++;
-  let seen = 0;
-  for (let k = 0; k < conns.length; k++) {
-    if (conns[k]!.hidden) continue;
-    if (seen === ord) return k;
-    seen++;
+function findFirstValidStep(q: OutOfBoundsStepSearch): number {
+  const { totalSteps, dir, step, dBeat, beatRange: [bMin, bMax], startBeat, chartEndBeat, cand, fitsAt } = q;
+  if (totalSteps <= MAX_LINEAR_SCAN_STEPS) {
+    for (let m = 0; m <= totalSteps; m++) {
+      if (fitsAt(cand(m))) return m;
+    }
+    return -1;
   }
-  return ci; // 不应发生（可见结点不会因重烘焙消失）；兜底返回原值
+  const stride = Math.ceil(totalSteps / MAX_LINEAR_SCAN_STEPS);
+  const seedSet = new Set<number>();
+  for (const edge of [startBeat, chartEndBeat]) {
+    for (const anchor of [bMin, bMax]) {
+      const mRaw = (dBeat - (edge - anchor)) / (dir * step);
+      if (!Number.isFinite(mRaw)) continue;
+      for (const m of [Math.floor(mRaw), Math.ceil(mRaw)]) {
+        if (m >= 0 && m <= totalSteps) seedSet.add(m);
+      }
+    }
+  }
+  const seeds = [...seedSet].sort((a, b) => a - b);
+  let si = 0;
+  let coarse = 0;
+  let prevM = -1;
+  let hitCoarse = -1;
+  while (coarse <= totalSteps || si < seeds.length) {
+    let m: number;
+    if (si < seeds.length && (coarse > totalSteps || seeds[si]! <= coarse)) {
+      m = seeds[si++]!;
+      if (m === coarse) coarse += stride;
+    } else {
+      m = coarse;
+      coarse += stride;
+    }
+    if (m <= prevM) continue;
+    if (fitsAt(cand(m))) {
+      hitCoarse = m;
+      break;
+    }
+    prevM = m;
+  }
+  if (hitCoarse < 0) return -1;
+  let lo = Math.max(0, prevM + 1);
+  let hi = hitCoarse;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fitsAt(cand(mid))) hi = mid;
+    else lo = mid + 1;
+  }
+  return hi;
 }
+
 
 const posKey = (beat: number, subBeat: number, lane: number) => `${beat}|${subBeat}|${lane}`;
 /**
@@ -214,14 +276,15 @@ export function planDragMove(
     if (!n || !isSlideish(n)) return noChange;
     const mode = delta.pinch ?? delta.pinchMode ?? (delta.pinchCursor ? 'smooth' : 'triangle');
     const effectiveDLane = delta.exactDLane ?? delta.dLane;
+    // issue 277 Q3=B：捏形零净变形 → 归一为"无位移"，不发空 setNotes、不残留幽灵
     if (mode === 'triangle' && effectiveDLane === 0) {
-      return { ok: true, notes, items: [it], ghost: undefined };
+      return { ok: true, notes, items, ghost: undefined };
     }
     const bent = mode === 'smooth' && delta.pinchCursor
       ? smoothBendSpan(n as SlideNote | LongNote, it.connIndex, delta.pinchCursor, beatDisplay, bounds.bendPrecision ?? 16)
       : bendSpan(n as SlideNote | LongNote, it.connIndex, effectiveDLane, beatDisplay, bounds.bendPrecision ?? 16, delta.grabBeat);
     if (bent === (n as SlideNote | LongNote)) {
-      return { ok: true, notes, items: [it], ghost: undefined };
+      return { ok: true, notes, items, ghost: undefined };
     }
     const newNotes = notes.map((x, i) => (i === it.noteIndex ? (bent as ChartNote) : x));
     return { ok: true, notes: newNotes, items: [it], ghost: [bent as ChartNote] };
@@ -255,12 +318,13 @@ export function planDragMove(
 
   const dragItems = items.filter(it => plans.has(it.noteIndex));
 
-  const inBeat = (beat: number, sub: number) => {
-    const b = sumBeat(beat, sub, beatDisplay);
+  /** 真拍位是否在合法时间区间内（`isBeatInBounds` 优先：负首条 BPM / 倒流区按时间判；否则闭区间拍域） */
+  const trueBeatIn = (b: number): boolean => {
     if (bounds.isBeatInBounds) return bounds.isBeatInBounds(b);
     // issue 63：下界 = 时间原点（首条 BPM）；缺省 0 保持旧口径
     return b >= (bounds.startBeat ?? 0) - EPS && b <= bounds.chartEndBeat + EPS;
   };
+  const inBeat = (beat: number, sub: number) => trueBeatIn(sumBeat(beat, sub, beatDisplay));
 
   // 整组 / 整条滑条与粘贴同口径：可见包围盒共用一个 dLane，贴墙刚体停下，不夹扁相对位置。
   // 只拖部分结点时包围盒 = 那些可见结点，允许单独改形。hidden 结点不进包围盒，随组平移可继续越界。
@@ -287,7 +351,84 @@ export function planDragMove(
   const dLane = visMin === Infinity || cannotFit
     ? delta.dLane
     : Math.max(-visMin, Math.min(TOTAL_LANES - 1 - visMax, delta.dLane));
-  if (delta.dBeat === 0 && dLane === 0) return { ok: true, notes, items, ghost: undefined };
+
+  // ── 纵向刚体拍位夹取（issue 277 Q4=A2）：与横向 0..6 同构的时间边界 ─────────────────────
+  // 受检成员 = 参与越界判据的可见成员（整条滑条走显示投影，首尾悬空 hidden 不参与，issue 271）。
+  const checkedBeats: number[] = [];
+  for (const [i, plan] of plans) {
+    const n = notes[i]!;
+    if (isKey(n)) {
+      checkedBeats.push(sumBeat(n.beat, n.subBeat || 0, beatDisplay));
+    } else if (isSlideish(n)) {
+      const conns = (n as SlideNote | LongNote).connections;
+      let idxs: number[];
+      if (plan.kind === 'whole') {
+        const proj = displayConnections(conns);
+        // 全 hidden 退化滑条投影为空 → 回退原 connections（与下方越界判据同口径）
+        idxs = proj.conns.length > 0 ? proj.src : conns.map((_, ci) => ci);
+      } else {
+        idxs = [...plan.conns];
+      }
+      for (const ci of idxs) {
+        const c = conns[ci];
+        if (c) checkedBeats.push(sumBeat(c.beat, c.subBeat || 0, beatDisplay));
+      }
+    }
+  }
+  const fitsAt = (db: number) => checkedBeats.every((b) => trueBeatIn(b + db));
+  let dBeat = delta.dBeat;
+  if (!fitsAt(dBeat)) {
+    // 候选位移 = `delta.dBeat − sign·m·step`（m ≥ 1）或 0：落点相位恒等于 `anchorBeat` 的吸附相位，
+    // 非整格 `chartEndBeat`（音频秒数折算）与 subBeat / off-grid 锚点都不会被吸到野生小数拍。
+    const step = 1 / beatDisplay;
+    const dir = Math.sign(delta.dBeat);
+    if (dir === 0) return fail('out-of-bounds');
+    const totalSteps = Math.floor(Math.abs(delta.dBeat) / step + 1e-9);
+    const cand = (m: number) => delta.dBeat - dir * m * step;
+    if (bounds.isBeatInBounds) {
+      if (fitsAt(0)) {
+        // 起点合法：二分最靠近 delta.dBeat 的合法网格步（合法域含 0，朝 0 回拉单调）；
+        // 一个网格步内都放不进（合法域比一步还窄）→ 兜底 0（净零位移 = 归位）。
+        let lo = 0;
+        let hi = totalSteps;
+        let hit = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (fitsAt(cand(mid))) { hit = mid; hi = mid - 1; } else { lo = mid + 1; }
+        }
+        dBeat = hit >= 0 ? cand(hit) : 0;
+      } else {
+        // 起点存量越界：仅当拖入合法区时夹到该侧边界，否则回弹（不凭空跳去其它合法区段）
+        const hit = findFirstValidStep({
+          totalSteps, dir, step, dBeat: delta.dBeat,
+          beatRange: minMaxBeat(checkedBeats),
+          startBeat: bounds.startBeat ?? 0,
+          chartEndBeat: bounds.chartEndBeat,
+          cand, fitsAt,
+        });
+        if (hit < 0) return fail('out-of-bounds');
+        dBeat = cand(hit);
+      }
+    } else {
+      // 闭区间 [startBeat ?? 0, chartEndBeat]：O(1) 求最近合法网格步
+      const [bMin, bMax] = minMaxBeat(checkedBeats);
+      const dMin = (bounds.startBeat ?? 0) - bMin;
+      const dMax = bounds.chartEndBeat - bMax;
+      if (dMin > dMax + EPS) return fail('out-of-bounds');
+      if (dir > 0) {
+        dBeat = cand(Math.max(0, Math.ceil((delta.dBeat - dMax) / step - 1e-9)));
+        if (dBeat < -EPS) dBeat = 0;
+      } else {
+        dBeat = cand(Math.max(0, Math.ceil((dMin - delta.dBeat) / step - 1e-9)));
+        if (dBeat > EPS) dBeat = 0;
+      }
+      if (dBeat < dMin - EPS || dBeat > dMax + EPS) return fail('out-of-bounds');
+    }
+  }
+  // 非 2 幂 `beatDisplay`（3 / 6 / 12…）的步长在二进制里不可精确表示，夹取回拉会留下
+  // `±2.2e-16` 级残差；吸附到 0 才能兑现「贴墙空拖松手零副作用」（不破 `pristine`）。
+  if (Math.abs(dBeat) <= ZERO_SNAP_EPS) dBeat = 0;
+  if (dBeat === 0 && dLane === 0) return { ok: true, notes, items, ghost: undefined };
 
   // ① 位移后的音符 + 越界 / 邻居序校验（无就地变异）
   // 顺带累积**落点窗口**（② 占位表的裁剪依据，见下方 ② 的正确性说明）：
@@ -302,7 +443,7 @@ export function planDragMove(
   for (const [i, plan] of plans) {
     const n = notes[i];
     if (isKey(n)) {
-      const beat = n.beat + delta.dBeat;
+      const beat = n.beat + dBeat;
       const lane = n.lane + dLane;
       markWindow(beat, n.subBeat || 0);
       if (!inBeat(beat, n.subBeat || 0)) return fail('out-of-bounds');
@@ -311,23 +452,24 @@ export function planDragMove(
       const conns = n.connections.map((c, ci) => {
         if (!(plan.kind === 'whole' || plan.conns.has(ci))) return { ...c };
         const nextLane = c.lane + dLane;
-        return { ...c, beat: c.beat + delta.dBeat, lane: nextLane };
+        return { ...c, beat: c.beat + dBeat, lane: nextLane };
       });
-      // 取**全部**结点（比"仅受动结点"宽）→ 窗口仍是落点键的超集，安全
-      for (const c of conns) markWindow(c.beat, c.subBeat || 0);
+      // issue 271：整条平移时，显示投影已掐掉的首尾悬空 hidden 只随组平移（可继续落在
+      // 时间原点之前 / 谱面末端之外），不参与窗口累积与越界判据；可见段自身仍照常校验。
+      // 全 hidden 退化滑条投影为空 → 回退原 connections（= 旧行为：全部结点照常校验）。
+      const displayProj = plan.kind === 'whole' ? displayConnections(conns) : null;
+      const keptConnIndices = displayProj && displayProj.conns.length > 0 ? new Set(displayProj.src) : null;
+      // 保留结点仍是"仅受动结点"的超集；被掐掉的悬空 hidden 不再拉宽窗口
+      // （③ 落点裁决仍遍历它们，但窗口外的坐标不会命中占位表）。
+      for (const c of (keptConnIndices ? displayProj!.conns : conns)) markWindow(c.beat, c.subBeat || 0);
       const touched = plan.kind === 'whole' ? conns.map((_, ci) => ci) : [...plan.conns];
       for (const ci of touched) {
-        const c = conns[ci];
-        const orig = n.connections[ci]!;
-        if (isCanvasHiddenConn(orig)) {
-          if (!inBeat(c.beat, c.subBeat || 0)) return fail('out-of-bounds');
-          continue;
-        }
+        if (keptConnIndices && !keptConnIndices.has(ci)) continue; // 被投影掐掉的悬空 hidden：不阻断 inBeat
+        const c = conns[ci]!;
         if (!inBeat(c.beat, c.subBeat || 0)) return fail('out-of-bounds');
       }
       if (plan.kind === 'nodes') {
         const prevConns = (n as SlideNote | LongNote).connections;
-        const bySpan = effectiveSpanParams(n as SlideNote | LongNote);
         const movedVisible = [...plan.conns].filter(ci => !prevConns[ci]?.hidden);
 
         // issue 220：允许跨越邻居结点。检查可见结点是否发生拓扑颠倒（跨越）：
@@ -349,33 +491,58 @@ export function planDragMove(
         }
 
         if (hasCrossing) {
-          // issue 220（对齐 Bestdori）：结点发生跨越
-          // 1. 若移动的可见结点相邻曲线段，该段内的 hidden 采样点通过 remapFreeSpanHidden 做几何相对拉伸
+          // issue 220 / 285（对齐 Bestdori）：结点发生跨越
+          // 1. 既有曲线段先做几何相对拉伸；若某受动段跨越前恰巧因同拍/同轨归零为 0 hidden
+          //    但仍保留有效 spanParams，则按新跨度补出采样点（对齐"一口气跨过邻居"的一致行为）。
           let conns2 = conns;
+          const extraTagged: Array<{ conn: ConnectionNote; origIdx: number | null; order: number }> = [];
           if (movedVisible.length > 0) {
             const movedSet = new Set(movedVisible);
-            for (const sp of slideSpans(prevConns)) {
-              if (movedSet.has(sp.start) || movedSet.has(sp.end)) {
+            const bySpan = bounds.stretchCurveOnNodeDrag ? {} : effectiveSpanParams(n as SlideNote | LongNote);
+            slideSpans(prevConns).forEach((sp, ordinal) => {
+              if (!movedSet.has(sp.start) && !movedSet.has(sp.end)) return;
+              if (sp.end - sp.start > 1) {
                 conns2 = remapFreeSpanHidden(conns2, prevConns, sp, beatDisplay);
+                return;
               }
-            }
+              const param = bySpan[ordinal];
+              if (!param) return;
+              const nFrom = conns2[sp.start]!;
+              const nTo = conns2[sp.end]!;
+              const nFromBeat = sumBeat(nFrom.beat, nFrom.subBeat || 0, beatDisplay);
+              const nToBeat = sumBeat(nTo.beat, nTo.subBeat || 0, beatDisplay);
+              const spanBeats = Math.abs(nToBeat - nFromBeat);
+              if (!(spanBeats > EPS)) return;
+              const baked = bakeSpanPoints(nFrom, nTo, 0, spanBeats, param);
+              const stepRatio = (nToBeat - nFromBeat) / spanBeats;
+              baked.forEach((pt, k) => {
+                extraTagged.push({
+                  conn: { ...pt, beat: nFromBeat + pt.beat * stepRatio },
+                  origIdx: null,
+                  order: sp.start + (k + 1) / (baked.length + 1),
+                });
+              });
+            });
           }
 
           // 2. 全部结点（可见点 + hidden 采样点）完整保留，按 beat 升序统一稳定排序
           //    跨越的可见点自然穿插到对应拍位的采样点之间或两端（完全等同于 Bestdori 分支 1、2、3）
-          const tagged = conns2.map((c, origIdx) => ({ conn: c, origIdx }));
+          const tagged: Array<{ conn: ConnectionNote; origIdx: number | null; order: number }> = [
+            ...conns2.map((c, origIdx) => ({ conn: c, origIdx, order: origIdx })),
+            ...extraTagged,
+          ];
           tagged.sort((a, b) => {
             const beatA = sumBeat(a.conn.beat, a.conn.subBeat || 0, beatDisplay);
             const beatB = sumBeat(b.conn.beat, b.conn.subBeat || 0, beatDisplay);
             const diff = beatA - beatB;
             if (Math.abs(diff) > EPS) return diff;
-            return a.origIdx - b.origIdx; // 稳定排序：同拍保持原相对数组顺序
+            return a.order - b.order; // 稳定排序：同拍保持原相对数组顺序
           });
 
           const finalConns: ConnectionNote[] = tagged.map(t => t.conn);
           const map = new Map<number, number>();
           tagged.forEach((t, newIdx) => {
-            map.set(t.origIdx, newIdx);
+            if (t.origIdx !== null) map.set(t.origIdx, newIdx);
           });
           connIdxRemap.set(i, map);
 
@@ -390,42 +557,17 @@ export function planDragMove(
           // 未发生可见跨越：
           // - 某段两可见端点同移（含框选整条滑条）：hidden 随刚体平移，不拉伸也不自由化（Q5）
           // - 仅单端移动：默认重烘焙参数段 + 拉伸自由段；开启 stretchCurveOnNodeDrag 时统一仿射拉伸并清除该段参数
+          // （issue 273：分流与水平镜像共用 `SpanCurve.followSpanCurves`，不再各写一份）
           moved.set(i, { ...n, connections: conns });
           if (movedVisible.length > 0) {
-            const spans = slideSpans(conns);
-            const movedSet = new Set(movedVisible);
-            const stretchOnDrag = !!bounds.stretchCurveOnNodeDrag;
-            let conns2 = conns;
-            let hasStretchedParameterizedSpan = false;
-            const nextBySpan = stretchOnDrag && Object.keys(bySpan).length > 0 ? { ...bySpan } : null;
-
-            for (let s = 0; s < spans.length; s++) {
-              const sp = spans[s]!;
-              const movedStart = movedSet.has(sp.start);
-              const movedEnd = movedSet.has(sp.end);
-              if (movedStart && movedEnd) {
-                conns2 = translateSpanHidden(conns2, sp, delta.dBeat, dLane, plan.conns);
-                continue;
-              }
-              if (movedStart === movedEnd) continue;
-              if (stretchOnDrag || !bySpan[s]) {
-                conns2 = remapFreeSpanHidden(conns2, prevConns, sp, beatDisplay);
-              } else {
-                hasStretchedParameterizedSpan = true;
-              }
-              if (nextBySpan) delete nextBySpan[s];
-            }
-
-            let m: SlideNote | LongNote = { ...(moved.get(i) as SlideNote | LongNote), connections: conns2 };
-            if (nextBySpan) {
-              if (Object.keys(nextBySpan).length > 0) {
-                m.spanParams = { visibleCount: countVisibleNodes(conns2), bySpan: nextBySpan };
-              } else {
-                delete (m as { spanParams?: unknown }).spanParams;
-              }
-            } else if (hasStretchedParameterizedSpan) {
-              m = reprojectSpanParams(m, beatDisplay);
-            }
+            const follow = followSpanCurves(n as SlideNote | LongNote, conns, new Set(movedVisible), {
+              beatDisplay,
+              stretchCurveOnNodeDrag: bounds.stretchCurveOnNodeDrag,
+              onBothEndsMoved: (cs, sp) => translateSpanHidden(cs, sp, dBeat, dLane, plan.conns),
+            });
+            const m: SlideNote | LongNote = { ...(moved.get(i) as SlideNote | LongNote), connections: follow.connections };
+            if (follow.spanParams) m.spanParams = follow.spanParams;
+            else delete (m as { spanParams?: unknown }).spanParams;
             moved.set(i, m as ChartNote);
 
             // 验收反馈 #4：重烘焙增删 hidden → 被拖可见结点的下标可能整体平移。

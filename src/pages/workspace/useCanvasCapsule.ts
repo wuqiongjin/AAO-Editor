@@ -38,15 +38,18 @@ export function useCanvasCapsule(visible: boolean): CanvasCapsuleState {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
+      // issue 270：capture 阶段先消费 Esc（只收胶囊、不推进画布五档链）。
+      // 工作台冒泡监听据此 `defaultPrevented` 直接 return，避免先一步清选区 / 退回指针态。
+      e.preventDefault();
       e.stopPropagation();
       setOpen(false);
       pillRef.current?.focus();
     };
     document.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, visible]);
 

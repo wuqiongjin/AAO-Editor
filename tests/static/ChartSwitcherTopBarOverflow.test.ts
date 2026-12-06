@@ -102,3 +102,18 @@ describe('issue 209 · 顶栏工程名与切换器自适应及下拉箭头动效
   });
 });
 
+describe('chart-projects 48 · 谱面切换器面板定高滚动', () => {
+  // 面板是 `position: fixed` + 一次性算 top（ChartSwitcher.tsx:60），不判窗口底边。
+  // jsdom 没有真排版，溢出与否测不出来；这里锁住「有上限且内部可滚」这条不变量。
+  it('工作台切换器面板有高度上限并内部滚动', () => {
+    const panel = block(readStripped(CSS), '.chart-switcher__panel');
+    expect(panel).toMatch(/max-height:\s*min\(70vh,\s*520px\)/);
+    expect(panel).toMatch(/overflow-y:\s*auto/);
+  });
+
+  it('预览页切换器面板同口径', () => {
+    const panel = block(readStripped('src/pages/preview/PreviewPage.css'), '.preview-chart__panel');
+    expect(panel).toMatch(/max-height:\s*min\(70vh,\s*520px\)/);
+    expect(panel).toMatch(/overflow-y:\s*auto/);
+  });
+});

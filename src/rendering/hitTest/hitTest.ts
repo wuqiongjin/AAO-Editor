@@ -5,6 +5,7 @@ import type { ChartGeometry, GeometryViewport } from '../../chart/geometry/Chart
 import { LANE_WIDTH, directionalLanes } from '../../chart/geometry/ChartGeometry';
 import { projectedSlideSpans } from '../../chart/editing/SlideSegments';
 import { bandPolygonAt } from '../slideBandGeometry';
+import { bpmCoincidentKey } from '../gutterLabels';
 import { makeCoords } from '../coords';
 import type { SelectionBox } from '../types';
 import { trueBeat } from '../../chart/editing/ChartEndBounds';
@@ -99,17 +100,25 @@ function drawOrderKey(notes: readonly ChartNote[], item: SelectionItem, beatDisp
   return beat + (subBeat > 0 ? subBeat / beatDisplay : 0);
 }
 
-/**
- * 命中测试：返回点击位置命中的选择条目（任意音符类型）。
- * - 普通音符/方向键 → {kind:'note'}
- * - 滑条结点 → {kind:'slideNode', connIndex}
- * - 滑条连接带区域 → {kind:'slideRegion', connIndex}
- * - **重叠时按图层择优**（issue 85）：键型音符 > 滑条结点 > 滑条段；同级取**后放置者**。
- * - **BPM 线不在此判定**（issue 59）：BPM 绘制在音符层**之下**，且 56 定过「指针态单击 BPM 不选中 /
- *   BPM 不参与 hover」，故本函数跳过 BPM —— BPM 一律由 `findBpmLineAt` 按"整条线"在最后判定，
- *   自然得到"音符 / 滑条（含段）> BPM 线"的优先级。
- */
-export function findItemAt(cx: number, cy: number, deps: HitTestDeps): SelectionItem | null {
+function isBetterHit(
+  rank: number,
+  key: number,
+  noteIndex: number,
+  bestRank: number,
+  bestKey: number,
+  bestIndex: number,
+): boolean {
+  if (rank !== bestRank) return rank > bestRank;
+  if (key !== bestKey) return key > bestKey;
+  return noteIndex > bestIndex;
+}
+
+function findBestItemInCandidates(
+  cx: number,
+  cy: number,
+  deps: HitTestDeps,
+  candidateIndexes: readonly number[] | null,
+): SelectionItem | null {
   const c = makeCoords(deps.geometry, deps.viewport, deps.beatDisplay, deps.notes);
   const geom = deps.geometry;
   const scale = deps.viewport.scale;
@@ -125,7 +134,7 @@ export function findItemAt(cx: number, cy: number, deps: HitTestDeps): Selection
   /** 单个音符的命中结果（滑条内部仍是**结点优先于段**，issue 56/77 定案不变） */
   const hitOne = (i: number): SelectionItem | null => {
     const note = deps.notes[i];
-    if (note.type === "BPM" || note.type === "System" || note.type === "Opaque") return null;
+    if (!note || note.type === "BPM" || note.type === "System" || note.type === "Opaque") return null;
 
     if (note.type === "Slide" || note.type === "Long") {
       // Long ≡ Slide（同构），结点字段（含 hidden）取 ConnectionNote
@@ -185,31 +194,101 @@ export function findItemAt(cx: number, cy: number, deps: HitTestDeps): Selection
     return null;
   };
 
-  // issue 85：**倒序**遍历 + 取图层更高者。同级取先遇到的那个（= 下标更大 = 放置更晚 = 画在上层），
-  // 与 `visibleNotes` 的绘制顺序严格一致（旧实现是"正序首个命中即返回"，与绘制顺序相反）。
   let best: SelectionItem | null = null;
   let bestRank = -1;
   let bestKey = -Infinity;
-  for (let i = deps.notes.length - 1; i >= 0; i--) {
+  let bestIndex = -1;
+  const consider = (i: number) => {
     const hit = hitOne(i);
-    if (!hit) continue;
+    if (!hit) return;
     const rank = hitRank(hit);
-    if (rank > bestRank) {
+    if (rank < bestRank) return;
+    const key = drawOrderKey(deps.notes, hit, deps.beatDisplay);
+    if (isBetterHit(rank, key, i, bestRank, bestKey, bestIndex)) {
       best = hit;
       bestRank = rank;
-      bestKey = drawOrderKey(deps.notes, hit, deps.beatDisplay);
-      continue;
-    }
-    if (rank < bestRank) continue;
-    // 同级：取绘制序更靠上者。倒序遍历下"先遇到的下标更大"，故只有序键**严格更大**才替换，
-    // 序键相等时保留先遇到的（= 后放置者，与绘制顺序一致）。
-    const key = drawOrderKey(deps.notes, hit, deps.beatDisplay);
-    if (key > bestKey) {
-      best = hit;
       bestKey = key;
+      bestIndex = i;
     }
+  };
+
+  if (candidateIndexes === null) {
+    // issue 85：全量倒序遍历 + 同级取绘制序更靠上者（下标更大者优先）。
+    for (let i = deps.notes.length - 1; i >= 0; i--) consider(i);
+  } else {
+    // issue 286 A1：局部候选按同一套 (hitRank, drawOrderKey, noteIndex) 择优，不依赖输入顺序。
+    for (const i of candidateIndexes) consider(i);
   }
   return best;
+}
+
+/**
+ * 命中测试：返回点击位置命中的选择条目（任意音符类型）。
+ * - 普通音符/方向键 → {kind:'note'}
+ * - 滑条结点 → {kind:'slideNode', connIndex}
+ * - 滑条连接带区域 → {kind:'slideRegion', connIndex}
+ * - **重叠时按图层择优**（issue 85）：键型音符 > 滑条结点 > 滑条段；同级取**后放置者**。
+ * - **BPM 线不在此判定**（issue 59）：BPM 绘制在音符层**之下**，且 56 定过「指针态单击 BPM 不选中 /
+ *   BPM 不参与 hover」，故本函数跳过 BPM —— BPM 一律由 `findBpmLineAt` 按"整条线"在最后判定，
+ *   自然得到"音符 / 滑条（含段）> BPM 线"的优先级。
+ */
+export function findItemAt(cx: number, cy: number, deps: HitTestDeps): SelectionItem | null {
+  return findBestItemInCandidates(cx, cy, deps, null);
+}
+
+/**
+ * 局部窗口裁剪版命中测试（issue 286 A1）：
+ * 仅扫描纵向命中窗口内的音符候选（含跨视口长滑条与倒流区多层），
+ * 并严格复用与 `findItemAt` 同一套 `(hitRank, drawOrderKey, noteIndex)` 择优逻辑。
+ */
+export function findItemAtInWindow(cx: number, cy: number, deps: HitTestDeps): SelectionItem | null {
+  const geom = deps.geometry;
+  const scale = deps.viewport.scale;
+  const es = geom.effectiveScale(scale);
+  const ns = deps.noteSize ?? 1;
+  const maxHalfH = Math.max(
+    hitHalfSize(SLIDE_ICON_SIZE, SLIDE_HEIGHT_SCALE, ns, scale).hh,
+    hitHalfSize(NOTE_ICON_SIZE, NOTE_HEIGHT_SCALE, ns, scale).hh,
+  );
+  const posCenter = geom.posOfVirtualY(deps.viewport.scrollY + cy / es, scale);
+  const posMargin = maxHalfH / es + 1;
+  const candidates = geom.noteIndexesInPosRange(
+    deps.notes,
+    deps.beatDisplay,
+    posCenter - posMargin,
+    posCenter + posMargin,
+    true,
+  );
+  return findBestItemInCandidates(cx, cy, deps, candidates);
+}
+
+function findBpmLineInCandidates(
+  cx: number,
+  cy: number,
+  deps: HitTestDeps,
+  candidateIndexes: readonly number[] | null,
+): SelectionItem | null {
+  const c = makeCoords(deps.geometry, deps.viewport, deps.beatDisplay, deps.notes);
+  const { trackBgX, trackBgWidth } = c.trackGeometry(deps.viewport.scale);
+  if (cx < trackBgX || cx > trackBgX + trackBgWidth) return null;
+  const tol = 6 * deps.viewport.scale;
+  if (candidateIndexes === null) {
+    for (let i = 0; i < deps.notes.length; i++) {
+      const note = deps.notes[i];
+      if (note.type !== 'BPM') continue;
+      const y = c.virtualToCanvas(0, c.getNoteVirtualY(note.beat)).y;
+      if (Math.abs(cy - y) <= tol) return { kind: 'note', noteIndex: i };
+    }
+    return null;
+  }
+  let bestIndex = Infinity;
+  for (const i of candidateIndexes) {
+    const note = deps.notes[i];
+    if (!note || note.type !== 'BPM') continue;
+    const y = c.virtualToCanvas(0, c.getNoteVirtualY(note.beat)).y;
+    if (Math.abs(cy - y) <= tol && i < bestIndex) bestIndex = i;
+  }
+  return Number.isFinite(bestIndex) ? { kind: 'note', noteIndex: bestIndex } : null;
 }
 
 /**
@@ -220,17 +299,77 @@ export function findItemAt(cx: number, cy: number, deps: HitTestDeps): Selection
  * 不进 hover（56 Q14=A：BPM 不参与 hover 反馈），指针态单击也不选中（56 Q14）。
  */
 export function findBpmLineAt(cx: number, cy: number, deps: HitTestDeps): SelectionItem | null {
-  const c = makeCoords(deps.geometry, deps.viewport, deps.beatDisplay, deps.notes);
-  const { trackBgX, trackBgWidth } = c.trackGeometry(deps.viewport.scale);
-  if (cx < trackBgX || cx > trackBgX + trackBgWidth) return null;
-  const tol = 6 * deps.viewport.scale;
-  for (let i = 0; i < deps.notes.length; i++) {
-    const note = deps.notes[i];
-    if (note.type !== "BPM") continue;
-    const y = c.virtualToCanvas(0, c.getNoteVirtualY(note.beat)).y;
-    if (Math.abs(cy - y) <= tol) return { kind: 'note', noteIndex: i };
+  return findBpmLineInCandidates(cx, cy, deps, null);
+}
+
+/** 局部窗口裁剪版 BPM 线命中（issue 286 A1）：与 `findBpmLineAt` 语义等价（命中取最小下标）。 */
+export function findBpmLineAtInWindow(cx: number, cy: number, deps: HitTestDeps): SelectionItem | null {
+  const geom = deps.geometry;
+  const scale = deps.viewport.scale;
+  const es = geom.effectiveScale(scale);
+  const tol = 6 * scale;
+  const posCenter = geom.posOfVirtualY(deps.viewport.scrollY + cy / es, scale);
+  const posMargin = tol / es + 1;
+  const candidates = geom.noteIndexesInPosRange(
+    deps.notes,
+    deps.beatDisplay,
+    posCenter - posMargin,
+    posCenter + posMargin,
+    false,
+  );
+  return findBpmLineInCandidates(cx, cy, deps, candidates);
+}
+
+/**
+ * 画布 hover 命中解析（issue 286 #3）：
+ * 统一组件 useMemo（非播放帧）、播放帧渲染（A1 局部窗口）与执行键（现算）三处口径。
+ */
+export function resolveHoverItem(input: {
+  hoverPos: { cx: number; cy: number } | null;
+  deps: HitTestDeps;
+  armedTool: string | null;
+  suppressed: boolean;
+  rightButtonHeld: boolean;
+  useWindow?: boolean;
+}): SelectionItem | null {
+  if (input.suppressed || !input.hoverPos) return null;
+  const { cx, cy } = input.hoverPos;
+  const hit = input.useWindow
+    ? findItemAtInWindow(cx, cy, input.deps)
+    : findItemAt(cx, cy, input.deps);
+  if (hit) return hit;
+  // issue 163 / 74：删除工具与右键按住需要 BPM 进 hover，描边才能画危险色。
+  if (input.armedTool === 'delete' || input.rightButtonHeld) {
+    return input.useWindow
+      ? findBpmLineAtInWindow(cx, cy, input.deps)
+      : findBpmLineAt(cx, cy, input.deps);
   }
   return null;
+}
+
+/**
+ * issue 264：给定一条命中的 BPM，取回**线 y 相同**的全部 BPM 下标（BPM 同位组，非同 beat）。
+ * 与沟槽摘要共用 `bpmCoincidentKey` + `getNoteVirtualY` 口径；±6px 只是命中容差，不作组判据。
+ */
+export function findBpmCoincidentIndexes(deps: HitTestDeps, noteIndex: number): number[] {
+  const note = deps.notes[noteIndex];
+  if (!note || note.type !== 'BPM') return [];
+  const c = makeCoords(deps.geometry, deps.viewport, deps.beatDisplay, deps.notes);
+  const key = bpmCoincidentKey(c.getNoteVirtualY(note.beat));
+  const members: number[] = [];
+  deps.notes.forEach((n, i) => {
+    if (n.type === 'BPM' && bpmCoincidentKey(c.getNoteVirtualY(n.beat)) === key) members.push(i);
+  });
+  return members;
+}
+
+/** issue 264：命中项 + 同位BPM组成员，一次算出；工具单击与 Ctrl+B 共用，避免两处各写一遍判据 */
+export function resolveBpmGroupHit(
+  deps: HitTestDeps,
+  hit: SelectionItem | null,
+): { hit: SelectionItem | null; memberIndexes: number[] } {
+  if (!hit || deps.notes[hit.noteIndex]?.type !== 'BPM') return { hit, memberIndexes: [] };
+  return { hit, memberIndexes: findBpmCoincidentIndexes(deps, hit.noteIndex) };
 }
 
 /** BPM 线是否被框"整条覆盖"（X 横跨轨道左缘→右缘 ∧ Y 含该线）—— 判据唯一实现（画布坐标） */

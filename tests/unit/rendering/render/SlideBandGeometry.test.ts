@@ -17,7 +17,7 @@ import { ChartGeometry, LANE_WIDTH } from '@/src/chart/geometry/ChartGeometry';
 import { makeCoords } from '@/src/rendering/coords';
 import { collectSelectionOutlines, renderSpanBands } from '@/src/rendering/render';
 import { findItemAt } from '@/src/rendering/hitTest/hitTest';
-import { bandPolygon, bandPolygonAt, bandRunAtY, rasterBandRuns, sampleProfileAt, splitBandAtFolds, type BandRaster } from '@/src/rendering/slideBandGeometry';
+import { bandPolygon, bandPolygonAt, bandRunAtY, createSharedBandBuffer, rasterBandRuns, rasterBandRunsIntoBuffer, sampleProfileAt, sharedBandDirtyRect, splitBandAtFolds, type BandRaster } from '@/src/rendering/slideBandGeometry';
 import { buildActiveNoteIcons, normalizeNoteSkinSelection } from '@/src/rendering/skin/noteSkin';
 import { SLIDE_ICON_SIZE } from '@/src/rendering/primitives/noteMetrics';
 import type { RenderCtx } from '@/src/rendering/types';
@@ -529,5 +529,93 @@ describe('issue 63 回归 · 滑条结点/子段/同时点击线在时间原点�
     expect(strokes).toHaveLength(0);
   });
 });
+
+describe('issue 292 · SP 光栅裁剪收紧与单调双指针等价性', () => {
+  it('跨长距离斜带按 clipCss 垂直窗口收紧水平位图宽，且窗内像素与未裁剪一致', () => {
+    // 整条带体横跨 x: 40..440（400px 宽）、纵跨 y: 0..2000，但在 y: 100..140 内只经过 x: 60..68
+    const pts = [{ x: 40, y: 0 }, { x: 440, y: 2000 }];
+    const clipCss = { minX: 0, minY: 100, maxX: 500, maxY: 140 };
+    const clipped = rasterBandRuns({
+      runs: splitBandAtFolds(pts), half: 10, profile: FLAT_PROFILE, rgb: [75, 227, 113],
+      sx: 1, sy: 1, baseAlpha: 1, clipCss,
+    })!;
+    const full = rasterBandRuns({
+      runs: splitBandAtFolds(pts), half: 10, profile: FLAT_PROFILE, rgb: [75, 227, 113],
+      sx: 1, sy: 1, baseAlpha: 1,
+    })!;
+    expect(clipped).not.toBeNull();
+    // 收紧后位图宽度应远小于整条带体 400px 全局跨度（约 8 + 20 + 4 = 32px 左右）
+    expect(clipped.bw).toBeLessThan(60);
+    for (let y = 102; y < 138; y++) {
+      for (let x = 45; x <= 85; x++) {
+        expect(Math.abs(alphaAt(clipped, x, y) - alphaAt(full, x, y))).toBeLessThanOrEqual(1 / 255 + 1e-6);
+      }
+    }
+  });
+
+  it('单调下降与高密 400 点波浪曲线逐行中心与 bandRunAtY 保持一致', () => {
+    const pts: Pt[] = [];
+    for (let i = 0; i <= 400; i++) {
+      const t = i / 400;
+      pts.push({ x: 150 + Math.sin(t * Math.PI * 10) * 60, y: 400 - i }); // 严格递减 y
+    }
+    const runs = splitBandAtFolds(pts);
+    expect(runs).toHaveLength(1);
+    const r = raster(pts, 12)!;
+    for (const y of [25, 100, 200, 315, 380]) {
+      const cx = bandRunAtY(runs[0]!, y + 0.5)!;
+      expect(cx).not.toBeNull();
+      const ext = rowExtent(r, y)!;
+      expect(ext).not.toBeNull();
+      expect(ext.x0).toBeGreaterThanOrEqual(Math.floor(cx - 12) - 1);
+      expect(ext.x1).toBeLessThanOrEqual(Math.ceil(cx + 12) + 1);
+      expect(alphaAt(r, cx, y)).toBeGreaterThan(0);
+    }
+  });
+
+  it('路 2 · rasterBandRunsIntoBuffer 在 0.5x 共享缓冲上与 rasterBandRuns 逐像素一致，并精确维护脏矩形与多条叠亮', () => {
+    const ptsA = [{ x: 100, y: 20 }, { x: 130, y: 80 }, { x: 110, y: 140 }];
+    const ptsB = [{ x: 110, y: 40 }, { x: 110, y: 120 }];
+    const bw = 200;
+    const bh = 120;
+    const data = new Uint8ClampedArray(bw * bh * 4);
+    const buf = createSharedBandBuffer(data, bw, bh, 0, 0, 0.5, 0.5);
+
+    const wroteA = rasterBandRunsIntoBuffer(buf, splitBandAtFolds(ptsA), 20, FLAT_PROFILE, [75, 227, 113], 1);
+    expect(wroteA).toBe(true);
+    // 脏矩形紧贴 0.5x 下的有效区域（x ∈ [40..76], y ∈ [10..70]），不扩张到整张 200×120
+    expect(buf.dirtyMinX).toBeGreaterThanOrEqual(38);
+    expect(buf.dirtyMaxX).toBeLessThanOrEqual(80);
+    expect(buf.dirtyMinY).toBeGreaterThanOrEqual(9);
+    expect(buf.dirtyMaxY).toBeLessThanOrEqual(72);
+    const dirty = sharedBandDirtyRect(buf, 1);
+    expect(dirty).not.toBeNull();
+    expect(dirty!.w).toBeLessThan(50);
+
+    // 与单条 rasterBandRuns(sx=sy=0.5) 逐像素一致
+    const ref = rasterBandRuns({
+      runs: splitBandAtFolds(ptsA), half: 20, profile: FLAT_PROFILE, rgb: [75, 227, 113],
+      sx: 0.5, sy: 0.5, baseAlpha: 1,
+    })!;
+    for (let j = 0; j < ref.bh; j++) {
+      for (let i = 0; i < ref.bw; i++) {
+        const refA = ref.data[(j * ref.bw + i) * 4 + 3]!;
+        const gx = ref.bxDev + i;
+        const gy = ref.byDev + j;
+        if (gx < 0 || gy < 0 || gx >= bw || gy >= bh) continue;
+        const sharedA = buf.data[(gy * bw + gx) * 4 + 3]!;
+        expect(Math.abs(sharedA - refA)).toBeLessThanOrEqual(1);
+      }
+    }
+
+    // 叠加第二条带体：交叉处 screen 叠亮（alpha 严格 ≥ 单条）
+    const overlapIdx = (40 * bw + 55) * 4 + 3; // yCss=80, xCss=110 附近
+    const beforeOverlap = buf.data[overlapIdx]!;
+    expect(beforeOverlap).toBeGreaterThan(0);
+    rasterBandRunsIntoBuffer(buf, splitBandAtFolds(ptsB), 20, FLAT_PROFILE, [75, 227, 113], 1);
+    expect(buf.data[overlapIdx]!).toBeGreaterThan(beforeOverlap);
+  });
+});
+
 
 

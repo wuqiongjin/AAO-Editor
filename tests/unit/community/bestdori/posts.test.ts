@@ -6,7 +6,9 @@
 //   ③ `song.type` 两种分支各自产出正确的曲目来源（custom 按帖内 URL / bandori 记曲库 id）；
 //   ④ 详情的 `chart` 数组 → 谱面代码原文（交给 Apply 闸门，这里不解析）；
 //   ⑤ 帖内素材的 content-type 是 `application/octet-stream`（实测）—— 必须放行，只拦回退页。
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@/src/diagnostics/logger';
+import { ElectronCommunityTransport, type CommunityNetBridge } from '@/src/community/electronTransport';
 import {
   clearPostPageCache,
   commitPostPageCache,
@@ -32,7 +34,7 @@ import {
   postPageInflight,
 } from '@/src/community/bestdori/posts';
 import { postArtist, toPostCandidate, toPostPage, toPostDetail, type SongCandidate } from '@/src/community/bestdori/mapping';
-import { CommunityError, isCommunityError, type CommunityRequest, type StagedBinary } from '@/src/community/transport';
+import { CommunityError, isCommunityError, type CommunityRequest, type CommunityTransport, type StagedBinary } from '@/src/community/transport';
 import { assetRawUrl, assetThumbUrl } from '@/src/community/assetUrls';
 import { makeFakeCommunityTransport } from '@/tests/support/communityTransport';
 
@@ -48,7 +50,10 @@ const STAGED_OCTET: StagedBinary = { path: '/data/cache/community/ddd-octet', by
 /** 平台对不存在的资源回 200 + SPA 回退页（约 14KB text/html） */
 const FALLBACK: StagedBinary = { path: '/data/cache/community/ccc-fallback', byteLength: 14_084, contentType: 'text/html' };
 
-afterEach(clearPostPageCache);
+afterEach(() => {
+  clearPostPageCache();
+  vi.restoreAllMocks();
+});
 
 /** 列表响应的实测形状（docs/research/bestdori-api.md §2），混入三类坏条目 */
 const LIST_PAGE = {
@@ -459,6 +464,55 @@ describe('票 59 · 账号名探测（搜索框里的谱师）', () => {
 
     expect(page.posts).toEqual([]);
     expect(page.authorHit).toBeUndefined();
+    // 票 65：只有探测那一发声明「REQUEST_INVALID 是预期分支」；关键字那一路不带（同样的失败算真故障）
+    const probe = transport.requests.find((req) => JSON.parse(req.body ?? '{}').username != null);
+    const keyword = transport.requests.find((req) => JSON.parse(req.body ?? '{}').username == null);
+    expect(probe?.silentPlatformCodes).toEqual(['REQUEST_INVALID']);
+    expect(keyword?.silentPlatformCodes).toBeUndefined();
+  });
+
+  it('票 65 · 探测的 REQUEST_INVALID 不落 errors 日志；主搜索的同一失败照旧记 ERROR', async () => {
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const bridge: CommunityNetBridge = {
+      async request(payload) {
+        const body = JSON.parse(payload.body ?? '{}') as { username?: string; search?: string };
+        if (body.username != null || body.search === 'BLACK SHOUT') {
+          return {
+            ok: false,
+            error: { kind: 'invalid-response', message: '账号不存在', platformCode: 'REQUEST_INVALID' },
+          };
+        }
+        return { ok: true, responseType: 'json', status: 200, data: { result: true, count: 0, posts: [] } };
+      },
+    };
+    const transport = new ElectronCommunityTransport(bridge);
+
+    const page = await fetchPostSearchPage(transport, { query: 'roaring', offset: 0 });
+    expect(page.posts).toEqual([]);
+    expect(page.authorHit).toBeUndefined();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // 主搜索（「BLACK SHOUT」不像账号名，不并发探测）同样的 REQUEST_INVALID → 出口照旧写 errors
+    errorSpy.mockClear();
+    await expect(fetchPostSearchPage(transport, { query: 'BLACK SHOUT', offset: 0 }))
+      .rejects.toMatchObject({ kind: 'invalid-response', platformCode: 'REQUEST_INVALID' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('票 65 · 主搜索收到 REQUEST_INVALID 时不带 silentPlatformCodes（算真故障）', async () => {
+    const transport = bodyTransport(() => {
+      throw new CommunityError('平台不认这条查询', {
+        kind: 'invalid-response',
+        message: 'REQUEST_INVALID',
+        platformCode: 'REQUEST_INVALID',
+      });
+    });
+
+    // 「BLACK SHOUT」不像账号名，不并发探测 → 只有主搜索这一发
+    await expect(fetchPostSearchPage(transport, { query: 'BLACK SHOUT', offset: 0 }))
+      .rejects.toMatchObject({ kind: 'invalid-response', platformCode: 'REQUEST_INVALID' });
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0].silentPlatformCodes).toBeUndefined();
   });
 
   it('带 username（谱师筛选）时不再探测、也不再按 id 直查', async () => {
@@ -554,9 +608,27 @@ describe('票 09 · 帖内素材（custom 分支）', () => {
     expect(customAudioName(slashed)).toBe('community-248468-A_B_C_D_.mp3');
   });
 
-  it('ensureCustomCoverCached：失败回 null（背景取图不惊动界面）', async () => {
+  it('ensureCustomCoverCached：只有「帖子没给封面」回 null；取图失败原样抛出（不冒充无封面）', async () => {
+    // 没给封面 → null（缩略图这才该画音符图标），且不发请求
+    const noCoverPost = toPostCandidate({ ...LIST_PAGE.posts[0], song: { type: 'custom', audio: AUDIO_URL } })!;
+    const idle = makeFakeCommunityTransport({ binary: {} });
+    await expect(ensureCustomCoverCached(idle, noCoverPost)).resolves.toBeNull();
+    expect(idle.requests).toHaveLength(0);
+
+    // 回退页（平台 200 非图片字节）→ 抛：缩略图保留 <img> 走直链，直链失败才落断图档（票 64）
     const fallback = makeFakeCommunityTransport({ binary: { [COVER_URL]: FALLBACK } });
-    await expect(ensureCustomCoverCached(fallback, customPost())).resolves.toBeNull();
+    await expect(ensureCustomCoverCached(fallback, customPost())).rejects.toMatchObject({ kind: 'invalid-response' });
+
+    // 请求被拒 / 网络失败同样抛，不落成「无封面」
+    const rejected = makeFakeCommunityTransport({});
+    rejected.requestBinary = async () => {
+      throw new CommunityError('取图被拒', { kind: 'request-rejected', message: '取图被拒' });
+    };
+    await expect(ensureCustomCoverCached(rejected, customPost())).rejects.toMatchObject({ kind: 'request-rejected' });
+
+    // 成功 → 回 staged（下一次挂载吃本机缩略图）
+    const ok = makeFakeCommunityTransport({ binary: { [COVER_URL]: STAGED_COVER } });
+    await expect(ensureCustomCoverCached(ok, customPost())).resolves.toBe(STAGED_COVER);
   });
 
   // 实测：站点对自己的上传文件一律回 application/octet-stream（封面是 JPEG、音频是 mp3）——
@@ -567,6 +639,32 @@ describe('票 09 · 帖内素材（custom 分支）', () => {
     });
     await expect(fetchCustomCover(transport, customPost())).resolves.toBe(STAGED_OCTET);
     await expect(fetchCustomAudio(transport, customPost())).resolves.toBe(STAGED_OCTET);
+  });
+
+  it('票 66 · 背景取图不带 bypass：坏图负缓存命中时不再重拉（导入才显式绕过）', async () => {
+    let networkAttempts = 0;
+    let failed = false;
+    const transport = makeFakeCommunityTransport({});
+    transport.requestBinary = async (req) => {
+      // 模拟网关坏图负缓存（CommunityNetGateway.test.ts 锁）：背景请求命中后不再打网络
+      if (failed && req.bypassNegativeCache !== true) {
+        throw new CommunityError('图片响应不是合法图片', {
+          kind: 'invalid-response',
+          message: '图片响应不是合法图片',
+          fromNegativeCache: true,
+        });
+      }
+      networkAttempts += 1;
+      failed = true;
+      throw new CommunityError('图片响应不是合法图片', {
+        kind: 'invalid-response',
+        message: '图片响应不是合法图片',
+      });
+    };
+
+    await expect(ensureCustomCoverCached(transport, customPost())).rejects.toMatchObject({ kind: 'invalid-response' });
+    await expect(ensureCustomCoverCached(transport, customPost())).rejects.toMatchObject({ kind: 'invalid-response' });
+    expect(networkAttempts).toBe(1);
   });
 });
 
@@ -586,8 +684,16 @@ describe('票 09 · 客户端筛选（只作用于已加载的条目）', () => 
     expect(filterPostCandidates([noLevel!], { levelMin: 1, levelMax: 35 })).toEqual([]);
   });
 
-  it('难度与等级叠加（AND）；窗口是成对边界（与选曲台同一契约）', () => {
+  it('单边窗口：只最低 = ≥；只最高 = ≤（票 69）', () => {
+    expect(filterPostCandidates(posts(), { levelMin: 30 }).map((p) => p.postId)).toEqual([258646]);
+    expect(filterPostCandidates(posts(), { levelMax: 29 }).map((p) => p.postId)).toEqual([248468]);
+    expect(filterPostCandidates(posts(), { levelMin: 36 })).toEqual([]);
+  });
+
+  it('难度与等级叠加（AND）；窗口与选曲台同一契约', () => {
     expect(filterPostCandidates(posts(), { diff: 3, levelMin: 30, levelMax: 35 }).map((p) => p.postId)).toEqual([258646]);
+    // 填反 = 空窗口（界面联动不会产生；纯函数不替用户排序）
+    expect(filterPostCandidates(posts(), { diff: 3, levelMin: 35, levelMax: 30 })).toEqual([]);
   });
 
   it('未指定等级窗时保留所有帖子（包括未填等级与超出 35 级的魔王谱）', () => {

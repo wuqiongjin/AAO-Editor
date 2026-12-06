@@ -27,6 +27,10 @@
 
 /* 预览舞台底部一行（chart-preview 22）：窄窗换行、无底色 / 无边框 */
 .play-bar--preview {
+  /* 票 258：.play-bar 含 contain: layout style 会建层叠上下文；抬高到 z-index: 2，
+     防止 .pv-field__pending（z-index: 1）加载遮罩压住向上翻出的倍速弹层 */
+  position: relative;
+  z-index: 2;
   flex: 0 0 auto;
   flex-wrap: wrap;
   gap: 8px 10px;

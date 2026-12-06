@@ -47,4 +47,15 @@ describe('usePlaybackCoordinator · seek 同步滚动条（issue 75）', () => {
     expect(rafBody).toContain('scrollTargetForSeconds');
     expect(rafBody).toMatch(/container\.scrollTop\s*=/);
   });
+
+  it('issue 265 · 播放 rAF loop 内不再读取 container.scrollHeight / container.clientHeight 引发强制回流', () => {
+    const loopStart = codeOnly.indexOf('const loop =');
+    const loopEnd = codeOnly.indexOf('const startPlayback', loopStart);
+    expect(loopStart).toBeGreaterThan(-1);
+    expect(loopEnd).toBeGreaterThan(loopStart);
+    const loopBody = codeOnly.slice(loopStart, loopEnd);
+    expect(loopBody).not.toMatch(/scrollHeight/);
+    expect(loopBody).not.toMatch(/clientHeight/);
+    expect(loopBody).not.toMatch(/Math\.abs\([^)]*container\.scrollTop/);
+  });
 });

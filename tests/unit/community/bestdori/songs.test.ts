@@ -1,7 +1,7 @@
 // 票 08：官方曲库能力（能力 1–5）与官方曲的中立映射。
 // 惯例照 tests/unit/upload/bestdori/sanitizeChart.test.ts：内联 fixture + 手写假出口，全仓无 msw / vi.mock。
 import { afterEach, describe, expect, it } from 'vitest';
-import { isCommunityError } from '@/src/community/transport';
+import { CommunityError, isCommunityError } from '@/src/community/transport';
 import {
   audioFileName,
   audioLocalUrl,
@@ -165,10 +165,14 @@ describe('票 13 · 曲库筛选（乐队 / 难度 / 等级）', () => {
     expect(filterSongCandidates(all, { difficulty: 'special' }).map((s) => s.id)).toEqual([1004]);
   });
 
-  it('等级范围按左右填的数值 min/max，填反也能筛；不硬夹 1–35', () => {
+  it('等级区间：两端 = 闭区间；只最低 = ≥；只最高 = ≤；填反 = 空窗口', () => {
     expect(filterSongCandidates(all, { levelMin: 28, levelMax: 30 }).map((s) => s.id)).toEqual([1004]);
-    expect(filterSongCandidates(all, { levelMin: 30, levelMax: 28 }).map((s) => s.id)).toEqual([1004]);
+    expect(filterSongCandidates(all, { levelMin: 30, levelMax: 28 })).toEqual([]);
+    expect(filterSongCandidates(all, { levelMin: 25 }).map((s) => s.id)).toEqual([1004]);
+    expect(filterSongCandidates(all, { levelMax: 10 }).map((s) => s.id)).toEqual([1]);
     expect(filterSongCandidates(all, { levelMin: 0, levelMax: 6 }).map((s) => s.id)).toEqual([1]);
+    // NaN 与非有限值按「没填」处理（旧实现会穿透成 NaN 把结果清空）
+    expect(filterSongCandidates(all, { levelMin: NaN, levelMax: 6 }).map((s) => s.id)).toEqual([1]);
   });
 
   it('指定难度时，等级只看那一张', () => {
@@ -181,10 +185,15 @@ describe('票 13 · 曲库筛选（乐队 / 难度 / 等级）', () => {
     expect(filterSongCandidates(all, { query: 'see', difficulty: 'special' }).map((s) => s.id)).toEqual([1004]);
   });
 
-  it('乐队下拉按 id 去重、按显示名排序', () => {
-    expect(catalogBandOptions(all)).toEqual([
-      { id: 1004, name: 'IRyS' },
-      { id: 1, name: '啵啪啪' },
+  it('乐队选项按 id 去重、按显示名排序、带曲目数', () => {
+    // 同队的第二首（选曲面板浮层行尾要显示曲数，票 bestdori-integration 70）
+    const withExtra: SongCandidate[] = [
+      ...all,
+      { ...all.find((s) => s.id === 1)!, id: 2, title: 'Another Song', jacketImage: 'j2' },
+    ];
+    expect(catalogBandOptions(withExtra)).toEqual([
+      { id: 1004, name: 'IRyS', count: 1 },
+      { id: 1, name: '啵啪啪', count: 2 },
     ]);
   });
 });
@@ -570,5 +579,31 @@ describe('票 57 · 曲库取消与磁盘缓存探查', () => {
     await fetchOfficialAudio(mediaTransport, candidate(1), { bgmId: 'bgm001', lengthSeconds: 120 });
     expect(mediaTransport.requests[0].mediaKind).toBe('image');
     expect(mediaTransport.requests[1].mediaKind).toBe('audio');
+  });
+
+  it('票 66 · 背景取图不带 bypass：坏图负缓存命中时不再重拉（导入才显式绕过）', async () => {
+    let networkAttempts = 0;
+    let failed = false;
+    const transport = fakeTransport({});
+    transport.requestBinary = async (req) => {
+      // 模拟网关坏图负缓存（CommunityNetGateway.test.ts 锁）：背景请求命中后不再打网络
+      if (failed && req.bypassNegativeCache !== true) {
+        throw new CommunityError('图片响应不是合法图片', {
+          kind: 'invalid-response',
+          message: '图片响应不是合法图片',
+          fromNegativeCache: true,
+        });
+      }
+      networkAttempts += 1;
+      failed = true;
+      throw new CommunityError('图片响应不是合法图片', {
+        kind: 'invalid-response',
+        message: '图片响应不是合法图片',
+      });
+    };
+
+    await expect(ensureOfficialCoverCached(transport, candidate(1))).rejects.toMatchObject({ kind: 'invalid-response' });
+    await expect(ensureOfficialCoverCached(transport, candidate(1))).rejects.toMatchObject({ kind: 'invalid-response' });
+    expect(networkAttempts).toBe(1);
   });
 });

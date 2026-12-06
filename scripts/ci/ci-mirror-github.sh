@@ -11,12 +11,16 @@ if [[ -z "${GITHUB_TOKEN:-}" ]]; then
   exit 1
 fi
 MIRROR_REPO="${GITHUB_MIRROR_REPO:-wuqiongjin/AAO-Editor}"
+GITHUB_REMOTE="https://github.com/${MIRROR_REPO}.git"
 
-REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${MIRROR_REPO}.git"
-if git remote get-url github >/dev/null 2>&1; then
-  git remote set-url github "$REMOTE_URL"
-else
-  git remote add github "$REMOTE_URL"
+# 凭据只经 `-c http.extraheader` 传给本条命令：不进 URL、不建 remote——否则会落进工作区
+# .git/config，而 CNB 工作区可能跨构建复用。
+AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+GIT_AUTH=(-c "http.extraheader=${AUTH_HEADER}")
+
+# 清掉旧版本留在工作区里的带凭据 remote（只认 URL 带 userinfo 的，不碰开发者自己配的）
+if git remote get-url github 2>/dev/null | grep -q '@'; then
+  git remote remove github
 fi
 
 # 只取要推的两个命名空间；不带 --force、不带 +refspec。
@@ -25,11 +29,11 @@ fi
 git fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main" "refs/tags/*:refs/tags/*"
 
 echo "==> 镜像 main → github:${MIRROR_REPO}（非 force）"
-git push github "refs/remotes/origin/main:refs/heads/main"
+git "${GIT_AUTH[@]}" push "$GITHUB_REMOTE" "refs/remotes/origin/main:refs/heads/main"
 
 if [[ -n "$(git for-each-ref --format='%(refname)' refs/tags)" ]]; then
   echo "==> 镜像 tags → github:${MIRROR_REPO}（非 force，只推不删）"
-  git push github "refs/tags/*:refs/tags/*"
+  git "${GIT_AUTH[@]}" push "$GITHUB_REMOTE" "refs/tags/*:refs/tags/*"
 else
   echo "==> 无 tag，跳过"
 fi

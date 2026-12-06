@@ -10,14 +10,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { HelpCircle, ImageDown } from 'lucide-react';
 import IconButton from '../../ui/IconButton';
+import { useDismissOnOutside } from '../../ui/useDismissOnOutside';
 import { t, type MessageKey } from '../../i18n';
 import { EXPORT_FIELD_KEYS } from '../../settings/AppSettings';
 import { useConfig } from '../../app/ProviderTree';
 import type { SheetPlan } from '../../preview';
 // 面板定位与「显示」面板/视频导出共用同一份（同一块浮层壳，盒宽口径必须一致，见 issue 29）
 import { panelLayoutFor } from './PreviewDisplayPanel';
-// 浮层复用菜单壳
-import '../projects/ProjectsPage.css';
+// 浮层复用菜单壳（票 288：`.pp-menu__*` 已从 ProjectsPage.css 下沉到 ui.css）
+import '../../ui/ui.css';
 import './PreviewPage.css';
 
 /** 一行：[标签] [控件]（与 VideoExportControl / PreviewDisplayPanel 同一套行版式） */
@@ -96,24 +97,16 @@ export default function StaticExportControl({
     setPos((prev) => (prev.top === next.top && prev.left === next.left ? prev : next));
   }, []);
 
-  // 点面板外 / Esc 收起
+  // 点面板外 / Esc 收起（票 288：收敛到 useDismissOnOutside，豁免 `[data-popover-layer]`）
+  useDismissOnOutside(open, () => setOpen(false), [btnRef, panelRef]);
+
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (btnRef.current?.contains(target)) return;
-      if (panelRef.current?.contains(target)) return;
-      setOpen(false);
-    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
-    document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
+    return () => document.removeEventListener('keydown', onKeyDown);
   }, [open]);
 
   // 窗口伸缩动态跟随

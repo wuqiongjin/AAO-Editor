@@ -229,6 +229,43 @@ Opus 实测可编码：48 kHz 立体声 1 秒 → 51 个 chunk、16,691 B。
 两个包都是 0 依赖、单文件 ESM（min 后 12–14 KB gzip）——**引依赖的代价很小**，不必为了「零依赖」自己写 EBML / ISOBMFF。
 （对照：`mediabunny` 这类全能库 tarball 2.1 MB，本场景用不上。）
 
+### 5.6 离线音轨渲染的规模效应（2026-12-04 补测，票 94）
+
+> 本节填 §9 第 4 条留下的坑（「整条音轨的渲染耗时与内存留在 07 实测」）。
+> **环境与 §1 不同**：Windows + Playwright Chromium 153（`chromium-1243`，headless），48 kHz 立体声；
+> 测的是**产品代码**：探针页 `import('/src/preview/video/encode/renderAudioTrack.ts')`，不是复刻实现。
+> BGM 用等长静音 `AudioBuffer`（只测渲染，不含解码）；键音事件按 5 种 kind × 3 档循环铺满时长。
+
+| 场景 | 耗时 |
+| --- | --- |
+| 60 s / 0 键音（只有 BGM 节点） | 26 ms |
+| 60 s / 600 键音 | 2.6 s |
+| 600 s / 600 键音 | 21.5 s |
+| 600 s / 6000 键音（≈10 分钟密谱） | **471 s** |
+| 600 s / 6000 键音，分 20 块 × 30 s（纯耗时口径） | **13.5 s** |
+| 600 s / 6000 键音，单上下文 + `suspend()` 窗口化 W=15 s | **7.2 s** |
+| …同上，W=10 s | **5.8 s** |
+| …同上，W=5 s | **4.2 s** |
+| 600 s / 6000 键音，只调度不渲染 | 0.14 s |
+
+- 固定 600 节点、时长 ×10 → 2.6 s → 21.5 s（8.3×）；固定 600 s、节点 ×10 → 21.5 s → 471 s（21.9×）
+  ⇒ 成本 ≈ **渲染时长 × 图中节点数**；键音节点数 ∝ 谱面长度 ⇒ 长谱近似 **O(n²)**。
+- 窗口化那条是**单上下文实测**（含 BGM 节点）：40 窗口 → 39 次 `suspend()` 全部触发、6000 条事件全部调度、
+  尾段 5 s RMS 0.241（首段 0.237）⇒ 不是只渲染首段的假快；图里节点数被窗口压住后成本回到线性。
+- 瓶颈是 `startRendering()`，不是事件表 / 采样加载（只调度 0.14 s）；BGM 本身也可忽略（26 ms / 60 s）。
+- `OfflineAudioContext.suspend()` 的可用面：Chromium 41+ / Edge 14+ / Safari 9+；**Firefox 全系没有**
+  （MDN BCD `firefox: false`，bug 1265406），需要回落一次性调度。
+- 600 s 立体声 48 kHz 的整条 `AudioBuffer` = `600 × 48 000 × 2 × 4` ≈ **230 MB**；
+  分块那条每块独立上下文、未接 BGM 与跨块尾巴，只证明耗时口径，不代表可直接拼接的方案。
+- **2026-12-04 实现（票 94 阶段 1）**：产品代码已改为单上下文 + `suspend()` 窗口调度，
+  `AUDIO_SCHEDULE_WINDOW_SECONDS = 10`（`renderAudioTrack.ts`）；`suspend()` 不可用时回落一次性调度。
+  上表 5.8 s 是**同构探针**实测；用户真机 10 分钟谱实测「正在合成声音…」已由数分钟降至 **30 s 以内（体感提速 10–20×）**且可见进度条，探针复算仍待补录。
+- **2026-12-04 阶段 2 + 3（票 94）**：`audioEncode` 按「已交给编码器的采样 / 总采样」每约 1% 上报、`muxing` 之后新增 `saving` 阶段 —— 这两项只改进度反馈，**不改本节任何耗时数字与内存量级**。原阶段 3 的 `frames` 剩余时间估计经真机试用反馈（数字在分钟边界闪烁、挤坏一行布局）**已整块移除**，不再有 ETA 口径。
+- **2026-12-04 同一 10 分钟真机导出暴露的下游瓶颈**（不属渲染段，已分别开票）：
+  1. `AudioEncoder`（Windows Electron 下 `mp4a.40.2` AAC，帧长 1024 ≠ `audioChunkFrames` 960）因 `muxer.ts` `audioInFlight` 1:1 记账漂移，每 ~10 s 撞一次 `MAX_ENCODE_QUEUE = 32` 并触发 `STARVE_MS = 1000 ms` 假等待，10 分钟音轨拖成 **1 分钟+**（另开票 95）；
+  2. 10 分钟 1080p 成片（~0.9–1.2 GB+）在末段 `muxing` + 落盘阶段因 `fastStart: 'in-memory'` 囤包、`ArrayBufferTarget` 倍增扩容（1 GB → 2 GB）+ `.slice()` + `ipcRenderer.invoke` 整块拷贝触发渲染进程 OOM 白屏崩溃（另开票 96）。
+- **2026-12-04 票 95 实现（待真机复测）**：`muxer.ts` 音频闸门在入队等待前先按 `AudioEncoder.encodeQueueSize` 对账 —— 真实队列 `< MAX_ENCODE_QUEUE` 时把 `audioInFlight` 同步为该深度直接放行（**不再为 1024 vs 960 的记账残渣硬睡 `STARVE_MS`**），真背压或读不到队列深度才走等待 + `flush()`；视频闸门保持原 lookahead 背压不动。`addAudio` 每 256 块 `yieldToMainThread()` 保取消 / 进度重绘。本节各表数字（`audio` 渲染段）不受影响；`audioEncode` 的「1 分钟+」待真机 AAC 复测后回填（预期回到秒级）。
+
 ## 6. MediaRecorder + `captureStream` 对照（存档）
 
 本 effort 已定离线逐帧，这一节只留数字，防以后有人重新拍板时无据。以仿真场画布 `captureStream(60)` 实时录 5 秒：
@@ -291,5 +328,6 @@ URL=http://127.0.0.1:5173/ node scripts/measure-export-limits.mjs --only=env,cod
 1. **Electron 38（Chromium 140）上的同一组数字** —— 本工作区缺 GTK，跑不起来（§1）。
 2. **GPU 光栅下的单帧成本** —— 本环境是 SwiftShader 软光栅，§4 / §5.4 的 fps 是下界。
 3. **AAC（`mp4a.40.2`）在真机 / macOS / Windows 上是否为 true** —— Chromium 各平台的音频编码器不一样，本环境的 false 不能直接外推。
-4. **音频侧端到端**（`OfflineAudioContext` 渲染 BGM + 键音 → `AudioEncoder`）：本票只验了 Opus 单段可编码，
-   整条音轨的渲染耗时与内存留在 07 实测。
+4. **音频侧端到端**（`OfflineAudioContext` 渲染 BGM + 键音 → `AudioEncoder`）：本票只验了 Opus 单段可编码。
+   2026-12-04 已补测**渲染侧**的规模效应（§5.6，票 94：600 s / 6000 键音 471 s，W=10 窗口化 5.8 s，用户真机 10 分钟谱 < 30 s）；
+   `AudioEncoder`（尤其真机 AAC）与 10 分钟 1080p 末段封装/落盘的实机耗时与峰值内存已由真机反馈暴露（见 §5.6 末：AAC 假饥饿等待 >1 min、1080p 长谱 OOM 白屏）；票 95 已实现（`encodeQueueSize` 对账 + 分片让出），真机 AAC 耗时复测待补录；票 96 待修。

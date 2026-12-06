@@ -122,13 +122,17 @@ export function easing(family: EasingFamily, type: EasingType): (p: number) => n
   return f;
 }
 
-/** 型翻转（ADR-0009 §4 镜像：解析段 In↔Out 翻转 = 真镜像，族不变） */
-export function flipEasingType(type: EasingType): EasingType {
+/**
+ * 时间反转的型映射（issue 270 / ADR-0026 §4）：`in↔out`（代数互逆）、`inOut`/`outIn` **自对称**
+ * （dispatch 本身关于 p↔1-p 恒等）。族 / 精度不变。与水平镜像（`mirrorSpanParam` 保型）是两套口径，
+ * 不可复用；`inOut↔outIn` 的旧 `flipEasingType` 不是时间反转，已删除。
+ */
+export function timeReverseEasingType(type: EasingType): EasingType {
   switch (type) {
     case 'in': return 'out';
     case 'out': return 'in';
-    case 'inOut': return 'outIn';
-    case 'outIn': return 'inOut';
+    case 'inOut': return 'inOut';
+    case 'outIn': return 'outIn';
   }
 }
 

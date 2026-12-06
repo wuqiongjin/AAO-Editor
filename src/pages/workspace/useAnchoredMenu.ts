@@ -2,8 +2,20 @@
 //
 // 片段库现在有两个 ⋯（卡片动作 / 抽屉头整库动作）——定位、Esc 关闭、焦点回归
 // 只留这一份，免得两处菜单的手感各自漂。
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { useDismissOnOutside } from '../../ui/useDismissOnOutside';
+
+export interface AnchoredMenuHost {
+  isOpen: () => boolean;
+  subscribeClose: (cb: () => void) => () => void;
+}
+
+/**
+ * 保活抽屉的显隐护栏（issue 261）：
+ * 抽屉收起（hidden）时禁止新开菜单，并通知已展开的菜单同步收起，确保关闭态零 Portal / 零全局监听；
+ * 仅在菜单真正展开时订阅，不触发未打开卡片的重渲染。
+ */
+export const AnchoredMenuHostContext = createContext<AnchoredMenuHost | null>(null);
 
 export interface AnchoredMenu {
   open: boolean;
@@ -25,12 +37,18 @@ export function useAnchoredMenu(): AnchoredMenu {
   const [pos, setPos] = useState<CSSProperties | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const host = useContext(AnchoredMenuHostContext);
 
   const hide = useCallback(() => setOpen(false), []);
   const close = useCallback(() => {
     setOpen(false);
     triggerRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    if (!open || !host) return;
+    return host.subscribeClose(hide);
+  }, [open, host, hide]);
 
   // Esc 关闭：捕获阶段接，免得被画布那套全局快捷键先吃掉（同卡片菜单 / 弹窗壳口径）
   useEffect(() => {
@@ -51,13 +69,14 @@ export function useAnchoredMenu(): AnchoredMenu {
       setOpen(false);
       return;
     }
+    if (host && !host.isOpen()) return;
     const rect = triggerRef.current?.getBoundingClientRect();
     setPos({
       top: (rect?.bottom ?? 0) + 4,
       right: Math.max(8, window.innerWidth - (rect?.right ?? window.innerWidth)),
     });
     setOpen(true);
-  }, [open]);
+  }, [open, host]);
 
   return { open, pos, triggerRef, panelRef, close, hide, toggle };
 }

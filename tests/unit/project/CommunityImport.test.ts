@@ -242,6 +242,35 @@ describe('票 09 · custom 帖', () => {
     expect(result.coverImported).toBe(false);
     expect(t.disk.get('pNew1')!.coverName).toBeNull();
   });
+
+  it('票 66 · 坏图后第二次导入仍真发一次帖内封面请求（导入显式绕过网关坏图负缓存）', async () => {
+    const t = deps();
+    const failedCovers = new Set<string>();
+    const attempts: string[] = [];
+    t.transport.requestBinary = async (req) => {
+      attempts.push(req.url);
+      if (req.url === AUDIO_URL) return STAGED_AUDIO;
+      // 模拟网关（CommunityNetGateway.test.ts 锁）：背景请求 TTL 内命中坏图负缓存，导入 bypass 照常真打
+      if (failedCovers.has(req.url) && req.bypassNegativeCache !== true) {
+        throw new CommunityError('图片响应不是合法图片', {
+          kind: 'invalid-response',
+          message: '图片响应不是合法图片',
+          fromNegativeCache: true,
+        });
+      }
+      failedCovers.add(req.url);
+      throw new CommunityError('图片响应不是合法图片', {
+        kind: 'invalid-response',
+        message: '图片响应不是合法图片',
+      });
+    };
+
+    const first = await t.run(post(CUSTOM_POST), { withChart: false });
+    expect(first).toEqual(expect.objectContaining({ ok: true, coverStatus: 'failed' }));
+    const second = await t.run(post(CUSTOM_POST), { withChart: false });
+    expect(second).toEqual(expect.objectContaining({ ok: true, coverStatus: 'failed' }));
+    expect(attempts.filter((url) => url === COVER_URL)).toHaveLength(2);
+  });
 });
 
 describe('票 09 · 关掉「同步导入谱面」（2026-10-12 加的芯片）', () => {
@@ -317,6 +346,18 @@ describe('票 09 · bandori 帖', () => {
     const t = deps({ binary: { [OFFICIAL_AUDIO_URL]: STAGED_AUDIO, [OFFICIAL_JACKET_URL]: STAGED_COVER } });
     await expect(t.run(post(BANDORI_POST))).rejects.toThrow(/缺少曲库候选或歌曲元数据/);
     expect(t.writes).toHaveLength(0);
+  });
+
+  it('票 66 · bandori 帖的官方封面同样显式 bypassNegativeCache', async () => {
+    const t = deps({
+      json: { [BANDORI_DETAIL_URL]: { result: true, post: { ...BANDORI_POST, chart: COMMUNITY_CHART } } },
+      binary: { [OFFICIAL_AUDIO_URL]: STAGED_AUDIO, [OFFICIAL_JACKET_URL]: STAGED_COVER },
+    });
+
+    await t.run(post(BANDORI_POST), { song: BANDORI_SONG, detail: { bgmId: 'bgm029', lengthSeconds: 120.048 } });
+
+    const cover = t.transport.requests.find((req) => req.url === OFFICIAL_JACKET_URL);
+    expect(cover).toMatchObject({ mediaKind: 'image', bypassNegativeCache: true });
   });
 });
 

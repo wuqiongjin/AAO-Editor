@@ -5,9 +5,11 @@
 // 形态归一表（connectionFromAbsorbedNote）与排序规则由单测逐行锁表（tests/unit/chart/editing/SlideCombination.test.ts），
 // 未来变动走 ADR-0008 流程后改本表。
 import type {
-  ChartNote, SelectionItem, SlideNote, ConnectionNote,
+  ChartNote, SelectionItem, SlideNote, LongNote, ConnectionNote, SlideSpanParams, SpanParam,
   SingleNote, LDirectionalNote, RDirectionalNote,
 } from '../types';
+import { countVisibleNodes, effectiveSpanParams } from './SpanCurve';
+import { slideSpans } from './SlideSegments';
 
 /** 可被吸入组合的音符（"键型"音符）：单键（含 flick/skill 标记）与方向键 */
 export type AbsorbableNote = SingleNote | LDirectionalNote | RDirectionalNote;
@@ -56,12 +58,33 @@ export function connectionFromAbsorbedNote(note: AbsorbableNote, role: NodeRole)
   return connFromPoint(chainPointFromNote(note), role);
 }
 
+/** 组合产物中某逻辑段对应的原始宿主段身份（`notes[noteIndex]` 的第 `ordinal` 个逻辑段） */
+export interface SpanOrigin {
+  noteIndex: number;
+  ordinal: number;
+}
+
+/** 构造链路期间追踪每个连接点来自原谱面哪条滑条的哪一个下标，或本次新落子的起终点 */
+export type NodeSource =
+  | { kind: 'existing'; noteIndex: number; connIndex: number }
+  | { kind: 'new'; tag: 'start' | 'end' };
+
 /** 链结点位置点（键音符与滑条连接点的公共投影）；归一表按 role 施加 */
 interface ChainPoint {
   beat: number; lane: number; subBeat: number;
   flick: boolean; skill: boolean;
   /** 仅当来源是滑条既有连接点时携带（保持原 hidden 语义）；重合合并后 = false（可见接合点） */
   hidden?: boolean;
+  /** 来源连接点身份列表（同位去重时合并两侧来源） */
+  sources?: NodeSource[];
+}
+
+function mergeNodeSources(
+  a?: readonly NodeSource[],
+  b?: readonly NodeSource[],
+): NodeSource[] | undefined {
+  if ((!a || a.length === 0) && (!b || b.length === 0)) return undefined;
+  return [...(a ?? []), ...(b ?? [])];
 }
 
 function connFromPoint(p: ChainPoint, role: NodeRole): ConnectionNote {
@@ -99,7 +122,25 @@ export interface SlideCombineResult {
   newNotes: ChartNote[];
   /** 组合滑条在 newNotes 中的下标（push 在数组末尾；仅 shouldCombine 时有效） */
   slideIndex?: number;
+  /** 被消耗的原 `notes` 下标（键音符 + 被触碰滑条 + 级联接合的既有滑条）——curve 组合保参用 */
+  consumed: ReadonlySet<number>;
+  /** 产物各段序数 → 未被打断的原滑条段身份（issue 285 #6：避免同位端点签名碰撞） */
+  intactSpans?: ReadonlyMap<number, SpanOrigin>;
   message?: string;
+}
+
+/** 组合核心产物（执行与幽灵预览共用；不含 `newNotes`，避免热路径复制全谱） */
+interface SlideCombineCore {
+  /** 最终链接点（含与既有滑条的级联接合）；null = 组合不成立 */
+  connections: ConnectionNote[] | null;
+  /** 组合链的结点数（接合前，用于既有提示文案） */
+  nodeCount: number;
+  /** 被消耗的原 `notes` 下标（键音符 + 被触碰滑条 + 级联接合的既有滑条） */
+  consumed: Set<number>;
+  /** 产物各段序数 → 未被打断的原滑条段身份 */
+  intactSpans: Map<number, SpanOrigin>;
+  /** 按源段身份回收的未被打断既有段参数（issue 279 / 285 #6；无 → 全部自由/直线段） */
+  spanParams?: SlideSpanParams;
 }
 
 const sameConn = (
@@ -108,46 +149,103 @@ const sameConn = (
 ) => a.beat === b.beat && a.lane === b.lane && (a.subBeat || 0) === (b.subBeat || 0);
 
 /**
- * 把选区组合成一条滑条（ADR-0008 §4，2026-09-08 五轮修订 = **触碰即整条入链**）。
- * 吸入来源 = ①kind:'note' 键型音符（本体消耗）；②滑条——**任一结点入框（slideNode）或整条选中
- * 即整条入链、本体消耗**（不再区分完整/部分覆盖，也不再拆条：组合 = 往滑条里并东西，不是切东西）。
+ * 把选区组合成一条滑条（ADR-0008 §4，2026-09-08 五轮修订 = **触碰即整条入链**；
+ * issue 279 起 `slideRegion` 同样是触碰来源）。
+ * 吸入来源 = ①kind:'note' 键型音符（本体消耗）；②滑条——**任一结点入框（slideNode）、
+ * 逻辑段入选（slideRegion）或整条选中即整条入链、本体消耗**（不再区分完整/部分覆盖，
+ * 也不再拆条：组合 = 往滑条里并东西，不是切东西）。
  * 排序 = **K 路保序归并**：每个被触碰滑条的结点序列是一整块（块内保原顺序，不重排宿主形状），
  * 键音符各为单例块，块间按 §4 排序规则（beat→subBeat→lane）取最小头 —— 于是"框 A + 中间的新音符"
  * → `A→新音符→B`（宿主残段不再被拆成孤立音符）。
- * slideRegion、BPM/System 不参与不消耗。来源对象（键音符 + 被触碰滑条）<2 → 无事发生。
+ * BPM/System 不参与不消耗。来源对象（键音符 + 被触碰滑条）<2 → 无事发生。
  * 同位结点重合 → 合并单结点（hidden:false 可见接合点）；与未被触碰的既有滑条仍走 §3 接合。
- * 结果 type：任一被吸入/消耗/接合滑条为 Long → Long。
+ * 结果 type：任一被吸入/消耗/接合滑条为 Long → Long（现实现固定 Slide，见 mergeChainWithSlides）。
+ * 既有段的 `spanParams` 按**源段身份（`resolveIntactSpans`）**回收（issue 279 / 285 #6）：未被打断的既有段保留原配方，
+ * 被插入结点切开的旧段自动拆为新段（无参数）。
  * 无就地变异：未受影响音符复用原引用（ADR-0001 §4 结构共享约束）。
  */
 export function combineSelectionIntoSlide(
   notes: ChartNote[],
   items: SelectionItem[],
 ): SlideCombineResult {
+  const core = computeSlideCombine(notes, items);
+  if (!core.connections) {
+    return { shouldCombine: false, newNotes: notes, consumed: new Set(), message: '组合来源不足 2 个' };
+  }
+  const newNotes: ChartNote[] = [];
+  for (let i = 0; i < notes.length; i++) {
+    if (!core.consumed.has(i)) newNotes.push(notes[i]!);
+  }
+  newNotes.push({
+    type: 'Slide',
+    connections: core.connections,
+    ...(core.spanParams ? { spanParams: core.spanParams } : {}),
+  } as SlideNote);
+  return {
+    shouldCombine: true,
+    newNotes,
+    slideIndex: newNotes.length - 1,
+    consumed: core.consumed,
+    intactSpans: core.intactSpans,
+    message: `框选组合 ${core.nodeCount} 个来源成滑条`,
+  };
+}
+
+/**
+ * issue 276：组合的**幽灵预览**（与 `combineSelectionIntoSlide` 同一核心；
+ * issue 279 / 285 起同样携带按源段身份回收的既有段参数，不再依赖 `beatDisplay`）。
+ * 只产出组合后的滑条本身 + 被消耗的下标，不重建 `newNotes`（渲染热路径避免全谱数组复制）；
+ * `consumed` 让 curve 幽灵跳过已被组合吸收的旧滑条，防止同一目标既画旧形态又画新形态。
+ */
+export function combineSelectionGhost(
+  notes: readonly ChartNote[],
+  items: readonly SelectionItem[],
+): { slide: SlideNote; consumed: ReadonlySet<number>; intactSpans: ReadonlyMap<number, SpanOrigin> } | null {
+  const core = computeSlideCombine(notes, items);
+  return core.connections
+    ? {
+        slide: {
+          type: 'Slide',
+          connections: core.connections,
+          ...(core.spanParams ? { spanParams: core.spanParams } : {}),
+        } as SlideNote,
+        consumed: core.consumed,
+        intactSpans: core.intactSpans,
+      }
+    : null;
+}
+
+/** 组合链核心：来源收集 → K 路保序归并 → 去重 → 与既有滑条级联接合 → 按源段身份回收既有段参数 */
+function computeSlideCombine(
+  notes: readonly ChartNote[],
+  items: readonly SelectionItem[],
+): SlideCombineCore {
   const keyIdxs = new Set<number>();
   const slideIdxs = new Set<number>();
   for (const it of items) {
     if (it.kind === 'note') {
       if (isAbsorbable(notes[it.noteIndex])) keyIdxs.add(it.noteIndex);
       else if (isSlideLike(notes[it.noteIndex])) slideIdxs.add(it.noteIndex);
-    } else if (it.kind === 'slideNode' && isSlideLike(notes[it.noteIndex])) {
-      slideIdxs.add(it.noteIndex); // 触碰即整条入链（五轮修订）
+    } else if ((it.kind === 'slideNode' || it.kind === 'slideRegion') && isSlideLike(notes[it.noteIndex])) {
+      // 触碰即整条入链（issue 279：连接带 slideRegion 与结点等价）
+      slideIdxs.add(it.noteIndex);
     }
-    // slideRegion：不参与不消耗
   }
   // 来源计数（§4）：键音符 + 被触碰滑条 ≥2
   if (keyIdxs.size + slideIdxs.size < 2) {
-    return { shouldCombine: false, newNotes: notes, message: '组合来源不足 2 个' };
+    return { connections: null, consumed: new Set(), nodeCount: 0, intactSpans: new Map() };
   }
 
-  // 成链块：键音符 = 单例块；被触碰滑条 = 保序块（宿主形状不被重排）
+  // 成链块：键音符 = 单例块；被触碰滑条 = 保序块（宿主形状不被重排，携带源结点标签）
   const blocks: ChainPoint[][] = [];
   for (const i of keyIdxs) {
     blocks.push([chainPointFromNote(notes[i] as AbsorbableNote)]);
   }
   for (const i of slideIdxs) {
-    blocks.push((notes[i] as SlideNote).connections.map(c => ({
+    blocks.push((notes[i] as SlideNote).connections.map((c, ci) => ({
       beat: c.beat, lane: c.lane, subBeat: c.subBeat || 0,
       flick: !!c.flick, skill: !!c.skill, hidden: c.hidden,
+      sources: [{ kind: 'existing', noteIndex: i, connIndex: ci }],
     })));
   }
   // K 路归并：块内保序，块间按 §4 排序规则（compareAbsorbable，与 sortAbsorbable 同一份）取最小头
@@ -162,7 +260,7 @@ export function combineSelectionIntoSlide(
     if (best < 0) break;
     ordered.push(blocks[best][cursor[best]++]);
   }
-  // 同位置重合 → 合并单结点（标记 OR 汇集，接合点可见）
+  // 同位置重合 → 合并单结点（标记 OR 汇集，接合点可见，源身份列表一并归并）
   const dedup: ChainPoint[] = [];
   for (const p of ordered) {
     const prev = dedup[dedup.length - 1];
@@ -170,37 +268,124 @@ export function combineSelectionIntoSlide(
       prev.flick = prev.flick || p.flick;
       prev.skill = prev.skill || p.skill;
       prev.hidden = false;
+      prev.sources = mergeNodeSources(prev.sources, p.sources);
     } else {
-      dedup.push({ ...p });
+      dedup.push({ ...p, ...(p.sources ? { sources: [...p.sources] } : {}) });
     }
   }
   if (dedup.length < 2) {
-    return { shouldCombine: false, newNotes: notes, message: '组合来源不足 2 个' };
+    return { connections: null, consumed: new Set(), nodeCount: 0, intactSpans: new Map() };
   }
   const last = dedup.length - 1;
   const conns = dedup.map((p, k) => connFromPoint(p, k === 0 ? 'start' : k === last ? 'end' : 'middle'));
+  const chainSources = dedup.map((p) => p.sources);
 
-  // 残留重建（五轮修订 = 无拆条）：来源（键音符 + 被触碰滑条）本体消耗，其余原样保留（结构共享）
-  const consumedNow = new Set<number>([...keyIdxs, ...slideIdxs]);
-  const rest: ChartNote[] = [];
-  for (let i = 0; i < notes.length; i++) {
-    if (consumedNow.has(i)) continue;
-    rest.push(notes[i]);
-  }
-  // 与未被触碰的既有滑条仍走 §3 接合（链端点重合 → 级联合并）
-  const merged = mergeChainWithSlides(rest, conns);
-  const mergedSet = new Set(merged.consumed);
-  const type = 'Slide' as const;
-  const newNotes = [
-    ...rest.filter((_, k) => !mergedSet.has(k)),
-    { type, connections: merged.connections } as SlideNote,
-  ];
+  // 与未被触碰的既有滑条仍走 §3 接合（链端点重合 → 级联合并）。
+  const consumedSources = [...keyIdxs, ...slideIdxs];
+  const merged = mergeChainWithSources(notes, conns, chainSources, consumedSources);
+  const consumed = new Set([...consumedSources, ...merged.consumed]);
+  const intactSpans = resolveIntactSpans(notes, merged.connections, merged.sources);
   return {
-    shouldCombine: true,
-    newNotes,
-    slideIndex: newNotes.length - 1,
-    message: `框选组合 ${conns.length} 个来源成滑条`,
+    connections: merged.connections,
+    consumed,
+    nodeCount: conns.length,
+    intactSpans,
+    spanParams: carryIntactSpanParams(notes, merged.connections, intactSpans),
   };
+}
+
+/**
+ * 解析产物滑条中每个**未被打断**的既有段（issue 285 #6）：
+ * 仅当结果段两可见端点及其间全部 hidden 逐一对应同一条原滑条的连续逻辑段 `origSpan` 时才认定为 intact，
+ * 彻底消除同位端点重合滑条的坐标签名碰撞。
+ */
+export function resolveIntactSpans(
+  notes: readonly ChartNote[],
+  connections: ConnectionNote[],
+  connSources: readonly (readonly NodeSource[] | undefined)[],
+): Map<number, SpanOrigin> {
+  const origByNote = new Map<number, {
+    byStart: Map<number, { end: number; ordinal: number }>;
+    bySpan: Record<number, SpanParam>;
+  }>();
+  const getOrig = (noteIndex: number) => {
+    let entry = origByNote.get(noteIndex);
+    if (entry) return entry;
+    const n = notes[noteIndex];
+    if (!isSlideLike(n)) return undefined;
+    const byStart = new Map<number, { end: number; ordinal: number }>();
+    slideSpans((n as SlideNote | LongNote).connections).forEach((sp, ordinal) => {
+      byStart.set(sp.start, { end: sp.end, ordinal });
+    });
+    entry = { byStart, bySpan: effectiveSpanParams(n as SlideNote | LongNote) };
+    origByNote.set(noteIndex, entry);
+    return entry;
+  };
+
+  const intact = new Map<number, SpanOrigin>();
+  const spans = slideSpans(connections);
+  for (let resOrd = 0; resOrd < spans.length; resOrd++) {
+    const sp = spans[resOrd]!;
+    const sSrc = connSources[sp.start];
+    const eSrc = connSources[sp.end];
+    if (!sSrc?.length || !eSrc?.length) continue;
+    let chosen: SpanOrigin | null = null;
+    let chosenHasParam = false;
+    for (const s of sSrc) {
+      if (s.kind !== 'existing') continue;
+      const info = getOrig(s.noteIndex);
+      const orig = info?.byStart.get(s.connIndex);
+      if (!info || !orig) continue;
+      const len = orig.end - s.connIndex;
+      if (sp.end - sp.start !== len) continue;
+      if (!eSrc.some((e) => e.kind === 'existing' && e.noteIndex === s.noteIndex && e.connIndex === orig.end)) continue;
+      let middlesIntact = true;
+      for (let offset = 1; offset < len; offset++) {
+        const midSrc = connSources[sp.start + offset];
+        if (!midSrc?.some((m) => m.kind === 'existing' && m.noteIndex === s.noteIndex && m.connIndex === s.connIndex + offset)) {
+          middlesIntact = false;
+          break;
+        }
+      }
+      if (!middlesIntact) continue;
+      const hasParam = !!info.bySpan[orig.ordinal];
+      if (!chosen || (!chosenHasParam && hasParam)) {
+        chosen = { noteIndex: s.noteIndex, ordinal: orig.ordinal };
+        chosenHasParam = hasParam;
+      }
+    }
+    if (chosen) intact.set(resOrd, chosen);
+  }
+  return intact;
+}
+
+/** 按源段身份回收未被打断的既有段参数映射（供 `SlideCombination` 与 `CurveTool` 共用） */
+export function carriedSpanParams(
+  notes: readonly ChartNote[],
+  intactSpans: ReadonlyMap<number, SpanOrigin>,
+): Record<number, SpanParam> {
+  const bySpan: Record<number, SpanParam> = {};
+  for (const [resOrd, origin] of intactSpans) {
+    const s = notes[origin.noteIndex];
+    if (!isSlideLike(s)) continue;
+    const p = effectiveSpanParams(s as SlideNote | LongNote)[origin.ordinal];
+    if (p) bySpan[resOrd] = p;
+  }
+  return bySpan;
+}
+
+/**
+ * issue 279 / 285 #6 组合保参：按源段身份将未被打断的既有段原参数回收到组合产物上。
+ */
+function carryIntactSpanParams(
+  notes: readonly ChartNote[],
+  connections: ConnectionNote[],
+  intactSpans: ReadonlyMap<number, SpanOrigin>,
+): SlideSpanParams | undefined {
+  if (intactSpans.size === 0) return undefined;
+  const bySpan = carriedSpanParams(notes, intactSpans);
+  if (Object.keys(bySpan).length === 0) return undefined;
+  return { visibleCount: countVisibleNodes(connections), bySpan };
 }
 
 /**
@@ -213,21 +398,59 @@ export function combineSelectionIntoSlide(
  * @param exclude 不参与合并的 notes 下标（拖拽接合时排除被拖滑条自身，防自合并）
  */
 export function mergeChainWithSlides(
-  notes: ChartNote[],
+  notes: readonly ChartNote[],
   chain: ConnectionNote[],
   exclude: readonly number[] = [],
 ): { connections: ConnectionNote[]; type: 'Slide' | 'Long'; consumed: number[] } {
+  const { connections, type, consumed } = mergeChainCore(notes, chain, undefined, exclude);
+  return { connections, type, consumed };
+}
+
+/** 带源结点身份追踪的接合入口（供组合保参 / `CurveTool` 精准定位原段与新段） */
+export function mergeChainWithSources(
+  notes: readonly ChartNote[],
+  chain: ConnectionNote[],
+  chainSources: (readonly NodeSource[] | undefined)[],
+  exclude: readonly number[] = [],
+): {
+  connections: ConnectionNote[];
+  sources: (readonly NodeSource[] | undefined)[];
+  type: 'Slide' | 'Long';
+  consumed: number[];
+} {
+  return mergeChainCore(notes, chain, chainSources, exclude);
+}
+
+function mergeChainCore(
+  notes: readonly ChartNote[],
+  chain: ConnectionNote[],
+  chainSources: (readonly NodeSource[] | undefined)[] | undefined,
+  exclude: readonly number[],
+): {
+  connections: ConnectionNote[];
+  sources: (readonly NodeSource[] | undefined)[];
+  type: 'Slide' | 'Long';
+  consumed: number[];
+} {
   const skip = new Set(exclude);
   let out = [...chain];
-  let type: 'Slide' | 'Long' = 'Slide';
-  const pool = notes.map((n, i) => ({ n, idx: i })); // 工作副本（仅 splice；idx=在 notes 中的原下标）
+  let outSources: (readonly NodeSource[] | undefined)[] | undefined = chainSources ? [...chainSources] : undefined;
+  const type: 'Slide' | 'Long' = 'Slide';
+  // 工作副本只收候选滑条（含原下标；idx=在 notes 中的原下标）——纯滑条扫描，
+  // 不为整谱建索引对象（issue 276：幽灵预览每帧走本函数，别让它变成全谱分配热点）
+  const pool: { n: ChartNote; idx: number }[] = [];
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i]!;
+    if (n.type === 'Slide' || n.type === 'Long') pool.push({ n, idx: i });
+  }
   const consumed: number[] = [];
   let merged = true;
   while (merged) {
     merged = false;
     for (let i = 0; i < pool.length; i++) {
-      if (skip.has(pool[i].idx)) continue;
-      const n = pool[i].n;
+      const cand = pool[i]!;
+      if (skip.has(cand.idx)) continue;
+      const n = cand.n;
       if (n.type !== 'Slide' && n.type !== 'Long') continue;
       const cs = n.connections;
       if (cs.length < 2) continue;
@@ -236,7 +459,12 @@ export function mergeChainWithSlides(
       if (sameConn(tail, out[0])) {
         const pathway: ConnectionNote = { beat: tail.beat, lane: tail.lane, subBeat: tail.subBeat || 0, hidden: false };
         out = [...cs.slice(0, -1), pathway, ...out.slice(1)];
-        consumed.push(pool[i].idx);
+        if (outSources) {
+          const headSources: NodeSource[][] = cs.slice(0, -1).map((_, ci) => [{ kind: 'existing', noteIndex: cand.idx, connIndex: ci }]);
+          const junction = mergeNodeSources([{ kind: 'existing', noteIndex: cand.idx, connIndex: cs.length - 1 }], outSources[0]);
+          outSources = [...headSources, junction, ...outSources.slice(1)];
+        }
+        consumed.push(cand.idx);
         pool.splice(i, 1);
         merged = true;
         break;
@@ -244,12 +472,17 @@ export function mergeChainWithSlides(
       if (sameConn(head, out[out.length - 1])) {
         const pathway: ConnectionNote = { beat: head.beat, lane: head.lane, subBeat: head.subBeat || 0, hidden: false };
         out = [...out.slice(0, -1), pathway, ...cs.slice(1)];
-        consumed.push(pool[i].idx);
+        if (outSources) {
+          const tailSources: NodeSource[][] = cs.slice(1).map((_, offset) => [{ kind: 'existing', noteIndex: cand.idx, connIndex: offset + 1 }]);
+          const junction = mergeNodeSources(outSources[outSources.length - 1], [{ kind: 'existing', noteIndex: cand.idx, connIndex: 0 }]);
+          outSources = [...outSources.slice(0, -1), junction, ...tailSources];
+        }
+        consumed.push(cand.idx);
         pool.splice(i, 1);
         merged = true;
         break;
       }
     }
   }
-  return { connections: out, type, consumed };
+  return { connections: out, sources: outSources ?? [], type, consumed };
 }

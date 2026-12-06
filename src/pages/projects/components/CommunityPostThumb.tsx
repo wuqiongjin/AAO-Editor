@@ -2,8 +2,10 @@
 //
 //   custom：① 本机缩略图（导入过 / 后台收过缓存：零网络）→ ② 直链原图 → ③ 图标
 //           同时 ④ 后台经网关收进素材缓存（同一帖并发只发一次，见 posts.ts）
+//           ③ 只在「帖子确实没给封面」时走；取图失败留在 ②（直链也失败才出断图图标，票 64）
 //   bandori：直接用 OfficialSongThumb（官方 jacket 的「本机缩略图 → 直链 → 图标 + 后台缓存」
-//           与 custom 完全同构，不另写一份）；曲库候选没到手（曲库还没拉到 / 曲已下架）退图标。
+//           与 custom 同构，不另写一份；差别只在「平台没图」的判定留在官方那条 ensure 里）。
+//           曲库候选没到手（曲库还没拉到 / 曲已下架）退图标。
 //
 // 懒加载口径照票 15：提前一屏开始取；没有 IntersectionObserver 的环境（jsdom）直出。
 import { useEffect, useRef, useState } from 'react';
@@ -24,7 +26,6 @@ function CustomCoverThumb({ post, transport }: { post: PostCandidate; transport:
   const [visible, setVisible] = useState(false);
   const [useDirect, setUseDirect] = useState(false);
   const [broken, setBroken] = useState(false);
-  const [noMaterial, setNoMaterial] = useState(false);
   const [fadedIn, setFadedIn] = useState(false);
   const thumbUrl = customCoverThumbUrl(post);
   const hasCover = thumbUrl !== '';
@@ -49,19 +50,15 @@ function CustomCoverThumb({ post, transport }: { post: PostCandidate; transport:
     return () => observer.disconnect();
   }, []);
 
-  // 后台把帖内封面收进素材缓存（同一帖并发只发一次）：预览大图与导入都吃这条缓存
+  // 后台把帖内封面收进素材缓存（同一帖并发只发一次）：预览大图与导入都吃这条缓存。
+  // 票 64：失败只静默这一轮（下次挂载再取），**不改显示** —— 显示走的是下面 <img> 的本机 → 直链。
   useEffect(() => {
     if (!visible || !hasCover) return;
-    let cancelled = false;
-    void ensureCustomCoverCached(transport, post).then((staged) => {
-      if (!cancelled && staged == null) setNoMaterial(true);
-    }).catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+    void ensureCustomCoverCached(transport, post).catch(() => undefined);
   }, [visible, hasCover, transport, post]);
 
-  const showIcon = !hasCover || noMaterial;
+  // 票 24：无封面 = 裸音符图标；取图失败 = 保留 <img>，直链也不成才落 ImageOff
+  const showIcon = !hasCover;
   const showBroken = !showIcon && broken;
   const slow = useSlowLoading(fadedIn || broken || showIcon || !visible, `${thumbUrl}:${visible}`);
 

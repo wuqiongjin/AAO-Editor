@@ -37,20 +37,22 @@ import {
   promoteIdMatches,
   refreshSongCatalog,
   songCatalogInflight,
-  SONG_LEVEL_FILTER_DEFAULT,
   SONG_SORT_KEYS,
   SONG_SORT_NATURAL_DIR,
   sortSongCandidates,
 } from '../../../community/bestdori/songs';
 import { createCommunityTransport } from '../../../community/electronTransport';
 import { isCommunityError, isJsonFromCache, type CommunityTransport } from '../../../community/transport';
+import { formatLevelWindow } from '../../../community/levelWindow';
 import { DIFF_COLORS, DIFF_SHORT } from '../../../project/projectCatalog';
 import { t } from '../../../i18n';
 import CompactAudio from '../../../ui/CompactAudio';
 import LoadingShimmer, { useSlowLoading } from '../../../ui/LoadingShimmer';
+import SearchPicker, { type SearchPickerOption } from '../../../ui/SearchPicker';
 import { showToast } from '../../../ui/Toast';
 import { officialErrorText } from '../officialImport';
 import OfficialSongThumb from './OfficialSongThumb';
+import { LevelRangeFilter, type LevelRange } from './LevelRangeFilter';
 import { useCancelCacheProbe } from './useCancelCacheProbe';
 
 /** 选曲面板交给页面的东西：一首歌 + 它的详情 + 两个选项（A 素材默认做，B 谱面内容默认关） */
@@ -105,8 +107,8 @@ export function OfficialSongPanel({
   const [query, setQuery] = useState('');
   const [bandId, setBandId] = useState<number | null>(null);
   const [needDiff, setNeedDiff] = useState<OfficialDifficulty | null>(null);
-  const [lvMin, setLvMin] = useState<number>(SONG_LEVEL_FILTER_DEFAULT.min);
-  const [lvMax, setLvMax] = useState<number>(SONG_LEVEL_FILTER_DEFAULT.max);
+  // 等级区间（票 69）：两端可空；null = 不限。联动在 LevelRangeFilter 里，min > max 构造不出来。
+  const [levelRange, setLevelRange] = useState<LevelRange>({ min: null, max: null });
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [selected, setSelected] = useState<SongCandidate | null>(null);
@@ -311,25 +313,56 @@ export function OfficialSongPanel({
   // 顺序不能反：id 置顶是「搜索语境」的排序覆盖，不能被用户选的排序键打散。
   const filtered = useMemo(() => {
     if (catalog == null) return [];
-    const matched = filterSongCandidates(catalog, { query, bandId, difficulty: needDiff, levelMin: lvMin, levelMax: lvMax });
+    const matched = filterSongCandidates(catalog, {
+      query, bandId, difficulty: needDiff, levelMin: levelRange.min, levelMax: levelRange.max,
+    });
     return promoteIdMatches(sortSongCandidates(matched, songSort, songSortDir), query);
-  }, [catalog, query, bandId, needDiff, lvMin, lvMax, songSort, songSortDir]);
+  }, [catalog, query, bandId, needDiff, levelRange, songSort, songSortDir]);
 
   const clearFilters = () => {
     setBandId(null);
     setNeedDiff(null);
-    setLvMin(SONG_LEVEL_FILTER_DEFAULT.min);
-    setLvMax(SONG_LEVEL_FILTER_DEFAULT.max);
+    setLevelRange({ min: null, max: null });
   };
+
+  // 票 70：乐队筛选从 115 项原生 <select> 换成可搜索浮层。行尾计数是纯客户端统计
+  // （catalog 已在内存）：首行给曲库总数，其余给该乐队的曲数。
+  const bandLabel = bandId == null
+    ? t('projects.official.filterBandAll')
+    : (bands.find((b) => b.id === bandId)?.name || String(bandId));
 
   const filterSummary = useMemo(() => {
     const parts: string[] = [];
-    if (bandId != null) parts.push(bands.find((b) => b.id === bandId)?.name || String(bandId));
+    if (bandId != null) parts.push(bandLabel);
     if (needDiff) parts.push(DIFF_SHORT[officialDiffIndex(needDiff)]);
-    if (lvMin !== SONG_LEVEL_FILTER_DEFAULT.min || lvMax !== SONG_LEVEL_FILTER_DEFAULT.max) parts.push(`${lvMin}–${lvMax}`);
+    const levelText = formatLevelWindow({ lo: levelRange.min, hi: levelRange.max });
+    if (levelText) parts.push(levelText);
     return parts.join(' · ');
-  }, [bandId, bands, needDiff, lvMin, lvMax]);
+  }, [bandId, bandLabel, needDiff, levelRange]);
   const filterActive = filterSummary !== '';
+
+  // 曲库刷新后原乐队可能已不在索引里：留着 bandId 会让触发钮显示「全部乐队」却仍在筛，
+  // 触发钮的 aria-label 还会写成「乐队：5」——状态与显示对不上（票 70 评审回修）
+  useEffect(() => {
+    if (catalog == null || bandId == null) return;
+    if (!bands.some((band) => band.id === bandId)) setBandId(null);
+  }, [catalog, bands, bandId]);
+
+  const bandOptions: SearchPickerOption[] = [
+    {
+      id: '',
+      label: t('projects.official.filterBandAll'),
+      // 曲库还在路上时不报 0 首（那会被读成「一首都没有」）
+      meta: catalog == null
+        ? undefined
+        : t('projects.official.filterBandCount', { n: catalog.length }),
+    },
+    ...bands.map((band) => ({
+      id: String(band.id),
+      label: band.name || `#${band.id}`,
+      meta: t('projects.official.filterBandCount', { n: band.count }),
+    })),
+  ];
 
   if (net.kind === 'none') {
     return <p className="off-status">{t('projects.official.err.desktopOnly')}</p>;
@@ -419,19 +452,19 @@ export function OfficialSongPanel({
 
       {filterOpen && (
         <div className="off-filters">
-          <label>
-            {t('projects.official.filterBand')}
-            <select
-              value={bandId ?? ''}
-              aria-label={t('projects.official.filterBand')}
-              onChange={(e) => setBandId(e.target.value === '' ? null : Number(e.target.value))}
-            >
-              <option value="">{t('projects.official.filterBandAll')}</option>
-              {bands.map((band) => (
-                <option key={band.id} value={band.id}>{band.name || `#${band.id}`}</option>
-              ))}
-            </select>
-          </label>
+          <div className="off-filters__band">
+            {/* 可见标签只做对齐；名字进触发钮的 aria-label，读屏能同时听到"乐队"和当前值 */}
+            <span aria-hidden>{t('projects.official.filterBand')}</span>
+            <SearchPicker
+              value={bandId == null ? '' : String(bandId)}
+              options={bandOptions}
+              onPick={(id) => setBandId(id === '' ? null : Number(id))}
+              triggerLabel={t('projects.official.filterBandValue', { name: bandLabel })}
+              panelLabel={t('projects.official.filterBandList')}
+              searchPlaceholder={t('projects.official.filterBandSearch')}
+              emptyText={t('projects.official.filterBandEmpty')}
+            />
+          </div>
           <div className="off-filters__diffs" role="group" aria-label={t('projects.official.filterDiff')}>
             {OFFICIAL_DIFFICULTIES.map((id) => (
               <button
@@ -445,12 +478,11 @@ export function OfficialSongPanel({
               </button>
             ))}
           </div>
-          <label className="off-filters__lv">
-            {t('projects.official.filterLevel')}
-            <input type="number" value={lvMin} aria-label={t('projects.official.filterLevelMin')} onChange={(e) => setLvMin(Number(e.target.value))} />
-            <span>–</span>
-            <input type="number" value={lvMax} aria-label={t('projects.official.filterLevelMax')} onChange={(e) => setLvMax(Number(e.target.value))} />
-          </label>
+          <LevelRangeFilter
+            min={levelRange.min}
+            max={levelRange.max}
+            onChange={setLevelRange}
+          />
           {filterActive && (
             <button type="button" className="off-filters__clear" onClick={clearFilters}>
               {t('projects.official.filterClear')}

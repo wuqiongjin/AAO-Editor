@@ -17,6 +17,7 @@ import { useVideoExport, type UseVideoExportArgs } from '@/src/pages/preview/use
 import { OPENING_SECONDS } from '@/src/preview';
 import type { VideoExportOutcome, VideoExportRequest, VideoExportSupport } from '@/src/preview';
 import type { VideoExportSpec } from '@/src/pages/preview/useVideoExport';
+import { optionLabels, pickOption } from '@/tests/support/select';
 
 const outcome = (patch: Partial<VideoExportOutcome>): VideoExportOutcome => ({
   ok: true,
@@ -54,6 +55,7 @@ const spec = { tier: '1080p', container: 'auto', muted: false } as const;
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('导出进度卡 · 按帧数走 + 可取消', () => {
@@ -87,6 +89,58 @@ describe('导出进度卡 · 按帧数走 + 可取消', () => {
     );
     expect(screen.getByText(t('preview.video.export.phase.audioEncode'))).toBeInTheDocument();
     // 进度条只属于 frames 阶段（音轨/封装阶段别装作有帧数进度）
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
+  it('94 · 合成声音阶段画自己的进度条（已渲染秒 / 总秒，不只有一行静态文案）', () => {
+    render(
+      <VideoExportControl
+        spec={spec}
+        onSpecChange={() => undefined}
+        onStart={() => undefined}
+        onCancel={() => undefined}
+        progress={{ phase: 'audio', frame: 0, totalFrames: 1800, done: 30, total: 600 }}
+        notice={null}
+      />,
+    );
+    const bar = screen.getByRole('progressbar');
+    expect(bar).toHaveAttribute('max', '600');
+    expect(bar).toHaveAttribute('value', '30');
+    expect(screen.getByText(t('preview.video.export.phase.audio'))).toBeInTheDocument();
+    // 其它阶段的文案不被帧数污染
+    expect(screen.queryByText(t('preview.video.export.phase.frames', { frame: 0, total: 1800 }))).toBeNull();
+  });
+
+  it('94 · 编码音轨阶段画自己的进度条（已编码采样 / 总采样），保存阶段有自己的文案', () => {
+    const { unmount } = render(
+      <VideoExportControl
+        spec={spec}
+        onSpecChange={() => undefined}
+        onStart={() => undefined}
+        onCancel={() => undefined}
+        progress={{ phase: 'audioEncode', frame: 0, totalFrames: 2100, done: 480_000, total: 960_000 }}
+        notice={null}
+      />,
+    );
+    const bar = screen.getByRole('progressbar');
+    expect(bar).toHaveAttribute('max', '960000');
+    expect(bar).toHaveAttribute('value', '480000');
+    expect(screen.getByText(t('preview.video.export.phase.audioEncode'))).toBeInTheDocument();
+    unmount();
+
+    // 票 94 阶段 2：字节已生成、正在叫保存框 / 写盘，不再停在「正在生成视频文件…」
+    render(
+      <VideoExportControl
+        spec={spec}
+        onSpecChange={() => undefined}
+        onStart={() => undefined}
+        onCancel={() => undefined}
+        progress={{ phase: 'saving', frame: 2100, totalFrames: 2100 }}
+        notice={null}
+      />,
+    );
+    expect(screen.getByText(t('preview.video.export.phase.saving'))).toBeInTheDocument();
+    expect(screen.queryByText(t('preview.video.export.phase.muxing'))).toBeNull();
     expect(screen.queryByRole('progressbar')).toBeNull();
   });
 
@@ -174,8 +228,8 @@ describe('导出进度卡 · 按帧数走 + 可取消', () => {
     expect(document.querySelector('.pp-menu__scrim')).toBeNull();
   });
 
-  it('准备 / 音轨 / 封装那三段也给得出阶段文案（不卡在"没动静"上）', () => {
-    for (const phase of ['assets', 'audio', 'muxing'] as const) {
+  it('准备 / 音轨 / 封装 / 保存那四段也给得出阶段文案（不卡在"没动静"上）', () => {
+    for (const phase of ['assets', 'audio', 'muxing', 'saving'] as const) {
       const { unmount } = render(
         <VideoExportControl
           spec={spec}
@@ -221,13 +275,24 @@ describe('规格弹层 · 点里面不关、点外面才关', () => {
 
   it('点面板里的下拉也不关（清晰度 / 文件格式）', () => {
     openPanel(() => undefined);
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: t('preview.video.export.tier') }));
+    fireEvent.pointerDown(screen.getByRole('combobox', { name: t('preview.video.export.tier') }));
+    expect(screen.getByRole('dialog', { name: t('preview.video.export.title') })).toBeInTheDocument();
+  });
+
+  it('下拉选项 portal 到 body：点选项时宿主面板不自关，值已写入（票 288 P0-1）', () => {
+    const onSpecChange = vi.fn();
+    openPanel(onSpecChange);
+    pickOption(
+      screen.getByRole('combobox', { name: t('preview.video.export.tier') }),
+      t('preview.video.export.tier.720p'),
+    );
+    expect(onSpecChange).toHaveBeenCalledWith({ tier: '720p' });
     expect(screen.getByRole('dialog', { name: t('preview.video.export.title') })).toBeInTheDocument();
   });
 
   it('点面板**外**才关（这条没退化成"点哪都关"）', () => {
     openPanel(() => undefined);
-    fireEvent.mouseDown(document.body);
+    fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('dialog', { name: t('preview.video.export.title') })).toBeNull();
   });
 });
@@ -368,8 +433,8 @@ describe('本机编码能力 · 说明跟着探测结论走（不写死"AAC 不�
   it('文件格式是一个下拉：默认「自动（推荐）」，三档（自动 / MP4 / WebM）', () => {
     withSupport({ ok: true, container: 'mp4', videoCodec: 'avc1.640033', audioCodec: 'mp4a.40.2' });
     const select = screen.getByRole('combobox', { name: t('preview.video.export.format') });
-    expect(select).toHaveValue('auto');
-    expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+    expect(select).toHaveTextContent(t('preview.video.export.format.auto'));
+    expect(optionLabels(select)).toEqual([
       t('preview.video.export.format.auto'),
       t('preview.video.export.format.mp4'),
       t('preview.video.export.format.webm'),
@@ -381,9 +446,10 @@ describe('本机编码能力 · 说明跟着探测结论走（不写死"AAC 不�
   it('手选 WebM 就写进规格（不静默）', () => {
     const onSpecChange = vi.fn();
     withSupport(null, {}, onSpecChange);
-    fireEvent.change(screen.getByRole('combobox', { name: t('preview.video.export.format') }), {
-      target: { value: 'webm' },
-    });
+    pickOption(
+      screen.getByRole('combobox', { name: t('preview.video.export.format') }),
+      t('preview.video.export.format.webm'),
+    );
     expect(onSpecChange).toHaveBeenCalledWith({ container: 'webm' });
   });
 
@@ -416,8 +482,8 @@ describe('本机编码能力 · 说明跟着探测结论走（不写死"AAC 不�
   it('清晰度默认 1080p，两档只有档位名', () => {
     withSupport(null);
     const select = screen.getByRole('combobox', { name: t('preview.video.export.tier') });
-    expect(select).toHaveValue('1080p');
-    expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+    expect(select).toHaveTextContent(t('preview.video.export.tier.1080p'));
+    expect(optionLabels(select)).toEqual([
       t('preview.video.export.tier.1080p'),
       t('preview.video.export.tier.720p'),
     ]);
@@ -545,24 +611,42 @@ describe('失败态 · 明确文案，不静默', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it('issue 34 #1：notice 在 5 秒后自动消失', async () => {
+  it('issue 34 #1：取消提示 5 秒自动消失；失败提示留到用户处理（票 96 真机复盘）', async () => {
     vi.useFakeTimers();
     try {
-      const run = vi.fn(async () => outcome({ ok: false, failure: 'unknown' }));
-      const { result } = renderHook(() => useVideoExport(args, run));
+      // 取消 = warn，用户主动动作 → 自动收
+      const cancelledRun = vi.fn(async () => outcome({ ok: true, cancelled: true }));
+      const { result: cancelled } = renderHook(() => useVideoExport(args, cancelledRun));
       let startPromise: Promise<void> | undefined;
       act(() => {
-        startPromise = result.current.start();
+        startPromise = cancelled.current.start();
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(100);
         await startPromise;
       });
-      expect(result.current.notice).not.toBeNull();
+      expect(cancelled.current.notice).not.toBeNull();
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(result.current.notice).toBeNull();
+      expect(cancelled.current.notice).toBeNull();
+
+      // 失败 = danger，几十分钟的长谱导出用户不一定在看 → 必须留到手动关闭 / 再导一次
+      const failedRun = vi.fn(async () => outcome({ ok: false, failure: 'unknown' }));
+      const { result: failed } = renderHook(() => useVideoExport(args, failedRun));
+      let failedPromise: Promise<void> | undefined;
+      act(() => {
+        failedPromise = failed.current.start();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        await failedPromise;
+      });
+      expect(failed.current.notice?.tone).toBe('danger');
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(failed.current.notice?.tone).toBe('danger');
     } finally {
       vi.useRealTimers();
     }
@@ -572,7 +656,7 @@ describe('失败态 · 明确文案，不静默', () => {
     render(
       <VideoExportControl
         spec={spec}
-        opening={{ enabled: true, items: { difficulty: true, title: true, artist: true } }}
+        opening={{ enabled: true, items: { difficulty: true, title: true, artist: true }, sfx: true }}
         onOpeningChange={() => undefined}
         onSpecChange={() => undefined}
         onStart={() => undefined}
@@ -609,7 +693,7 @@ describe('失败态 · 明确文案，不静默', () => {
     const view = (over: Partial<{ enabled: boolean; stamp: 'ap' | 'fc' | 'clear' }> = {}) => (
       <VideoExportControl
         spec={spec}
-        ending={{ enabled: true, stamp: 'ap', ...over }}
+        ending={{ enabled: true, stamp: 'ap', sfx: true, ...over }}
         onEndingChange={onEndingChange}
         onSpecChange={() => undefined}
         onStart={() => undefined}
@@ -633,10 +717,10 @@ describe('失败态 · 明确文案，不静默', () => {
     // 形态三档都可改（2026-11-09 用户验收：CLEAR 正式支持）
     const stampSelect = screen.getByLabelText(t('preview.video.export.ending.stamp'));
     expect(stampSelect).toBeInTheDocument();
-    expect([...stampSelect.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
-      'ap',
-      'fc',
-      'clear',
+    expect(optionLabels(stampSelect)).toEqual([
+      t('preview.video.export.ending.stamp.ap'),
+      t('preview.video.export.ending.stamp.fc'),
+      t('preview.video.export.ending.stamp.clear'),
     ]);
 
     // 关掉后子项置灰（与开场那组同一套行为）
@@ -648,15 +732,145 @@ describe('失败态 · 明确文案，不静默', () => {
 
     // 选 FC 写回 stamp
     rerender(view());
-    fireEvent.change(screen.getByLabelText(t('preview.video.export.ending.stamp')), {
-      target: { value: 'fc' },
-    });
+    pickOption(
+      screen.getByLabelText(t('preview.video.export.ending.stamp')),
+      t('preview.video.export.ending.stamp.fc'),
+    );
     expect(onEndingChange).toHaveBeenCalledWith({ stamp: 'fc' });
 
     // 选 CLEAR 也写回 stamp（无章形态，渲染层已支持）
-    fireEvent.change(screen.getByLabelText(t('preview.video.export.ending.stamp')), {
-      target: { value: 'clear' },
-    });
+    pickOption(
+      screen.getByLabelText(t('preview.video.export.ending.stamp')),
+      t('preview.video.export.ending.stamp.clear'),
+    );
     expect(onEndingChange).toHaveBeenCalledWith({ stamp: 'clear' });
+  });
+
+  // 93：两组各多一枚音效开关（默认开；段总开关关掉时置灰、值保留）
+  it('93 · 开场人潮音效 / 结尾音效开关：默认开、写回 sfx、关段置灰', () => {
+    const onOpeningChange = vi.fn();
+    const onEndingChange = vi.fn();
+    const view = (over: { openingEnabled?: boolean; endingEnabled?: boolean } = {}) => (
+      <VideoExportControl
+        spec={spec}
+        opening={{
+          enabled: over.openingEnabled ?? true,
+          items: {
+            difficulty: true, title: true, artist: true,
+            lyricist: true, composer: true, arranger: true, charter: true,
+          },
+          sfx: true,
+        }}
+        onOpeningChange={onOpeningChange}
+        ending={{ enabled: over.endingEnabled ?? true, stamp: 'ap', sfx: true }}
+        onEndingChange={onEndingChange}
+        onSpecChange={() => undefined}
+        onStart={() => undefined}
+        onCancel={() => undefined}
+        progress={null}
+        notice={null}
+      />
+    );
+    const { rerender } = render(view());
+    fireEvent.click(screen.getByRole('button', { name: t('preview.video.export.open') }));
+
+    const openingSfx = screen.getByRole('switch', { name: t('preview.video.export.opening.sfx') });
+    expect(openingSfx).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(openingSfx);
+    expect(onOpeningChange).toHaveBeenCalledWith({ sfx: false });
+
+    const endingSfx = screen.getByRole('switch', { name: t('preview.video.export.ending.sfx') });
+    expect(endingSfx).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(endingSfx);
+    expect(onEndingChange).toHaveBeenCalledWith({ sfx: false });
+
+    // 段总开关关掉 ⇒ 两枚音效开关置灰（值保留在视图里，重新开段沿用）
+    rerender(view({ openingEnabled: false, endingEnabled: false }));
+    expect(screen.getByRole('switch', { name: t('preview.video.export.opening.sfx') })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: t('preview.video.export.ending.sfx') })).toBeDisabled();
+  });
+});
+
+// 97：自定义表演背景的位图所有权从页面移到导出 —— 点击开始即克隆，导出结束只释放一次。
+// 真实位图「close 源图后仍可画」归 Electron 真机验收（jsdom 没有 GPU 关闭语义）。
+describe('97 · 自定义表演背景快照归导出所有', () => {
+  const fakeBitmap = (width = 64, height = 32) => ({
+    width,
+    height,
+    close: vi.fn(),
+  });
+
+  /** 记录型 OffscreenCanvas：`transferToImageBitmap` 交出给定快照 */
+  function stubOffscreen(snapshot: { width: number; height: number; close: ReturnType<typeof vi.fn> }) {
+    class FakeOffscreenCanvas {
+      width: number;
+      height: number;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+      }
+      getContext() {
+        return { drawImage: () => undefined };
+      }
+      transferToImageBitmap() {
+        return snapshot;
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+  }
+
+  const withLiveBg = (source: ImageBitmap): UseVideoExportArgs => ({
+    ...args,
+    scene: { ...args.scene!, customLiveBg: source },
+  });
+
+  it('点击开始即克隆（域层拿到的不是页面位图），导出结束只 close 一次', async () => {
+    const snapshot = fakeBitmap();
+    stubOffscreen(snapshot);
+    const source = { width: 64, height: 32, close: vi.fn() } as unknown as ImageBitmap;
+    let captured: VideoExportRequest | undefined;
+    const run = vi.fn((req: VideoExportRequest) => {
+      captured = req;
+      return Promise.resolve(outcome({ ok: true, bytes: 8 }));
+    });
+    const { result } = renderHook(() => useVideoExport(withLiveBg(source), run));
+    await act(async () => { await result.current.start(); });
+
+    expect(captured?.scene.customLiveBg).toBe(snapshot);
+    expect(captured?.scene.customLiveBg).not.toBe(source);
+    expect(captured?.releaseLiveBg).toBeTypeOf('function');
+    // 测试替身没主动释放 ⇒ finally 兜底；只关一次
+    expect(snapshot.close).toHaveBeenCalledTimes(1);
+    // 页面位图的生命周期仍归页面：导出不 close 它
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('域层按约定先释放，页面 finally 不二次 close', async () => {
+    const snapshot = fakeBitmap();
+    stubOffscreen(snapshot);
+    const source = { width: 64, height: 32, close: vi.fn() } as unknown as ImageBitmap;
+    const run = vi.fn((req: VideoExportRequest) => {
+      req.releaseLiveBg?.(); // 出帧结束就释放
+      return Promise.resolve(outcome({ ok: true, cancelled: true }));
+    });
+    const { result } = renderHook(() => useVideoExport(withLiveBg(source), run));
+    await act(async () => { await result.current.start(); });
+    expect(snapshot.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('快照不可用 ⇒ 回落原 scene（现状行为），不 close 页面位图', async () => {
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    vi.stubGlobal('createImageBitmap', undefined);
+    const source = { width: 64, height: 32, close: vi.fn() } as unknown as ImageBitmap;
+    let captured: VideoExportRequest | undefined;
+    const run = vi.fn((req: VideoExportRequest) => {
+      captured = req;
+      return Promise.resolve(outcome({ ok: true, bytes: 8 }));
+    });
+    const { result } = renderHook(() => useVideoExport(withLiveBg(source), run));
+    await act(async () => { await result.current.start(); });
+    expect(captured?.scene.customLiveBg).toBe(source);
+    expect(captured?.releaseLiveBg).toBeUndefined();
+    expect(source.close).not.toHaveBeenCalled();
   });
 });

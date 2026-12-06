@@ -1,7 +1,7 @@
 // chart-preview 08 · Combo 标记（照 Bestdori `chartCombo`：每 50 combo 在**右沟槽**写数字）。
 //
 // 两条口径各锁一条：
-//   1. 计数单位与 `countNotesUpToBeat` **同枚举**（单键/方向键各 1、滑条逐非 hidden 结点、BPM/System 不计），
+//   1. 计数单位与 `countNotesUpToPos` **同枚举**（单键/方向键各 1、滑条逐非 hidden 结点、BPM/System 不计），
 //      落点用精确拍（含 subBeat）；
 //   2. 刻度画在轨道右侧沟槽、越出画布右缘时左移（**窄档**预览面板沟槽只有 ~30px 就贴着边界；
 //      默认档 289px 宽沟槽 66px 放得下，所以这条用窄档锁 —— 导出档加大不改本用例，见 issue 13 复核）。
@@ -27,7 +27,7 @@ const single = (beat: number): ChartNote => ({ type: 'Single', lane: 0, beat });
 /** 1..n 拍各一个单键（120bpm → 1 拍 = 0.5 秒） */
 const singles = (n: number): ChartNote[] => Array.from({ length: n }, (_, i) => single(i + 1));
 
-describe('chart-preview 08 · combo 计数单位（与 countNotesUpToBeat 同枚举）', () => {
+describe('chart-preview 08 · combo 计数单位（与 countNotesUpToPos 同枚举）', () => {
   it('单键/方向键各 1；滑条逐非 hidden 结点；BPM / System 不计；按拍升序', () => {
     const notes: ChartNote[] = [
       { type: 'BPM', beat: 0, bpm: 120 },

@@ -425,3 +425,117 @@ describe('滑条吸入（ADR-0008 §4 修订 2026-09-07 · 验收反馈 #2）', 
     expect(s.connections[3]).toEqual({ beat: 9, lane: 9, subBeat: 0, flick: true }); // 末尾保留 flick
   });
 });
+
+// ══════════════════ issue 279：slideRegion 触碰来源 + 组合按签名保参 ══════════════════
+describe('issue 279 · slideRegion 触碰来源与组合保参', () => {
+  const region = (noteIndex: number, connIndex: number): SelectionItem =>
+    ({ kind: 'slideRegion', noteIndex, connIndex });
+
+  it('仅选单条滑条的 1 个或多个 slideRegion → 来源=1，不组合', () => {
+    const notes: ChartNote[] = [slide(1, 1, 2, 2, 3, 3)];
+    expect(combineSelectionIntoSlide(notes, [region(0, 0)]).shouldCombine).toBe(false);
+    expect(combineSelectionIntoSlide(notes, [region(0, 0), region(0, 1)]).shouldCombine).toBe(false);
+  });
+
+  it('slideRegion + 另一来源（单键）→ 触碰即整条入链', () => {
+    const notes: ChartNote[] = [slide(1, 1, 2, 2), single(3, 3)];
+    const r = combineSelectionIntoSlide(notes, [region(0, 0), { kind: 'note', noteIndex: 1 }]);
+    expect(r.shouldCombine).toBe(true);
+    expect(((r.newNotes[r.slideIndex!] as SlideNote).connections).map(c => [c.beat, c.lane]))
+      .toEqual([[1, 1], [2, 2], [3, 3]]);
+  });
+
+  it('既有段参数按 spanSig 回收：未被打断的既有段带参，被插入结点切开的旧段无参', () => {
+    const p0 = { kind: 'easing', family: 'sine', type: 'inOut', precision: 32 } as const;
+    const p1 = { kind: 'easing', family: 'quad', type: 'out', precision: 16 } as const;
+    const host: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1, subBeat: 0 },
+        { beat: 1.5, lane: 2, subBeat: 0, hidden: true },
+        { beat: 2, lane: 3, subBeat: 0 },
+        { beat: 2.5, lane: 2, subBeat: 0, hidden: true },
+        { beat: 3, lane: 1, subBeat: 0 },
+      ],
+      spanParams: { visibleCount: 3, bySpan: { 0: p0, 1: p1 } },
+    } as ChartNote;
+    // 单键 (2.25,5) 落在第二段中间把它切开
+    const notes: ChartNote[] = [host, single(2.25, 5)];
+    const r = combineSelectionIntoSlide(notes, [
+      { kind: 'slideNode', noteIndex: 0, connIndex: 0 },
+      { kind: 'note', noteIndex: 1 },
+    ]);
+    const s = r.newNotes[r.slideIndex!] as SlideNote;
+    // A→B 未动 → 保参；B→C 被切开 → 旧签名消失，两侧新段无参
+    expect(s.spanParams?.bySpan[0]).toEqual(p0);
+    const params = s.spanParams?.bySpan ?? {};
+    expect(Object.keys(params)).toEqual(['0']);
+  });
+
+  it('结果按段签名携带所有被消耗滑条的既有段参数（含级联接合进来的滑条）', () => {
+    const pB = { kind: 'template', templateId: 's-curve', precision: 16 } as const;
+    const notes: ChartNote[] = [
+      slide(1, 1, 2, 2),                    // 0：A→B（无参数）
+      single(4, 4),                         // 1
+      { ...slide(5, 5, 6, 6), spanParams: { visibleCount: 2, bySpan: { 0: pB } } } as ChartNote, // 2：既有段 5→6
+    ];
+    const r = combineSelectionIntoSlide(notes, [
+      { kind: 'slideNode', noteIndex: 0, connIndex: 0 },
+      { kind: 'note', noteIndex: 1 },
+      { kind: 'slideNode', noteIndex: 2, connIndex: 0 },
+    ]);
+    expect(r.shouldCombine).toBe(true);
+    expect(r.consumed.size).toBe(3);
+    const s = r.newNotes[r.slideIndex!] as SlideNote;
+    // 链按拍序为 1→2→4→5→6：末段 5→6 是既有段 → 保参；其余为新连段（无参）
+    expect(s.spanParams?.bySpan[3]).toEqual(pB);
+    expect(Object.keys(s.spanParams?.bySpan ?? {}).sort()).toEqual(['3']);
+  });
+
+  it('级联滑条的未选中既有段保留参数（组合来源仅为两条单键时）', () => {
+    const pC = { kind: 'easing', family: 'cubic', type: 'out', precision: 64 } as const;
+    const cascade = { ...slide(2, 2, 3, 3), spanParams: { visibleCount: 2, bySpan: { 0: pC } } } as ChartNote;
+    const notes: ChartNote[] = [single(1, 1), single(2, 2), cascade];
+    const r = combineSelectionIntoSlide(notes, [
+      { kind: 'note', noteIndex: 0 },
+      { kind: 'note', noteIndex: 1 },
+    ]);
+    expect(r.shouldCombine).toBe(true);
+    expect(r.consumed.size).toBe(3); // 两条单键 + 级联接合的滑条
+    const s = r.newNotes[r.slideIndex!] as SlideNote;
+    expect(s.connections.map(c => [c.beat, c.lane])).toEqual([[1, 1], [2, 2], [3, 3]]);
+    expect(s.spanParams?.bySpan[1]).toEqual(pC);
+  });
+
+  it('issue 285 #6：重合端点滑条段按源段身份回收参数，不因 spanSignature 碰撞串用参数', () => {
+    const p0 = { kind: 'easing', family: 'sine', type: 'inOut', precision: 32 } as const;
+    // s1 含 1→2(p0)；级联滑条 s2 含 2→1→2（末段同位 1→2 但无参数）
+    const s1: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 1, lane: 1, subBeat: 0 },
+        { beat: 1.5, lane: 2, subBeat: 0, hidden: true },
+        { beat: 2, lane: 3, subBeat: 0 },
+      ],
+      spanParams: { visibleCount: 2, bySpan: { 0: p0 } },
+    } as ChartNote;
+    const s2: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 2, lane: 3, subBeat: 0 },
+        { beat: 1, lane: 1, subBeat: 0 },
+        { beat: 2, lane: 3, subBeat: 0 },
+      ],
+    } as ChartNote;
+    const notes: ChartNote[] = [single(0, 0), s1, s2];
+    const r = combineSelectionIntoSlide(notes, [
+      { kind: 'note', noteIndex: 0 },
+      { kind: 'slideNode', noteIndex: 1, connIndex: 0 },
+    ]);
+    expect(r.shouldCombine).toBe(true);
+    const made = r.newNotes[r.slideIndex!] as SlideNote;
+    // span 0: 0→1（新）；span 1: s1 的 1→2（保 p0）；span 2: s2 的 2→1（无）；span 3: s2 的 1→2（必须保持无参）
+    expect(made.spanParams?.bySpan[1]).toEqual(p0);
+    expect(made.spanParams?.bySpan[3]).toBeUndefined();
+  });
+});

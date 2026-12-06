@@ -1,5 +1,6 @@
 // 视频导出的编码侧（chart-preview 07）：规格 / 逐帧出帧 / 离线音轨 / 编码封装 / 编排。
-// 落盘走 03 建的 `saveBinaryAs`（`src/preview/static/saveBinary`），本目录不另开通道。
+// 落盘：内存兜底走 03 建的 `saveBinaryAs`（`src/preview/static/saveBinary`）；
+// 票 96 起长谱另走 `videoFileWriter.ts` 的流式临时文件 / OPFS 通道。
 export {
   CONTAINER_FALLBACK_ORDER,
   CONTAINER_SPECS,
@@ -62,6 +63,7 @@ export {
   type VideoSink,
   type VideoSinkOptions,
 } from './muxer';
+export { snapshotLiveBg } from './snapshotLiveBg';
 export {
   probeVideoExportSupport,
   runVideoExport,

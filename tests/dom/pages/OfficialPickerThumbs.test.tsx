@@ -9,7 +9,7 @@
 //   - 行结构不破：曲名 / 乐队 / 难度芯片还在原位。
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { ConfigProvider } from '@/src/app/providers/ConfigProvider';
 import { AppNavProvider, type PageId } from '@/src/layouts/AppNav';
 import ProjectsPage from '@/src/pages/projects/ProjectsPage';
@@ -243,6 +243,56 @@ describe('票 15 + 17 · 选曲目录的行内缩略图', () => {
     fireEvent.error(row.querySelector('img')!);
     expect(row.querySelector('img')!.getAttribute('src')).toBe(JACKET_URL);
     await waitFor(() => expect(row.querySelector('svg')).toBeNull());
+  });
+
+  it('没有封面名（jacketImage === \'\'）：虚线音符图标，不请求网络（与「取图失败」两档）', async () => {
+    const dialog = await openOfficialTab();
+    const row = within(dialog).getByRole('option', { name: new RegExp(NO_JACKET_TITLE) });
+
+    expect(row.querySelector('.off-row__thumb')?.classList.contains('is-empty')).toBe(true);
+    expect(row.querySelector('img')).toBeNull();
+    expect(row.querySelector('svg')).not.toBeNull();
+    expect(binaryUrls(request)).toEqual([]);
+  });
+
+  it('已 onLoad 的图不被「平台没图」的判定压掉（回退页负缓存期间平台已恢复）', async () => {
+    // 后台取图挂起到直链先出图，再回「回退页」（ensure → null）
+    let resolveBinary: ((value: unknown) => void) | null = null;
+    request.mockImplementation((payload: RequestPayload) => {
+      if (payload.responseType === 'binary') {
+        return new Promise((resolve) => {
+          resolveBinary = resolve;
+        });
+      }
+      if (payload.url.endsWith('/api/songs/all.5.json')) return Promise.resolve({ ok: true, responseType: 'json', status: 200, data: SONGS_INDEX });
+      if (payload.url.endsWith('/api/bands/all.1.json')) return Promise.resolve({ ok: true, responseType: 'json', status: 200, data: BANDS_INDEX });
+      return Promise.resolve({ ok: false, error: { kind: 'request-rejected', message: `未打桩: ${payload.url}` } });
+    });
+    const dialog = await openOfficialTab();
+    const row = within(dialog).getByRole('option', { name: new RegExp(SONG_TITLE) });
+
+    await io.scrollIntoView();
+    await waitFor(() => expect(row.querySelector('img')).not.toBeNull());
+    // 本机没有 → 直链，直链出图
+    fireEvent.error(row.querySelector('img')!);
+    fireEvent.load(row.querySelector('img')!);
+    expect(row.querySelector('img')!.classList.contains('is-in')).toBe(true);
+
+    // 后台回「回退页」→ 票 64 不变量：不得把已经显示的图换成音符图标
+    await act(async () => {
+      resolveBinary!({
+        ok: true,
+        responseType: 'binary',
+        status: 200,
+        path: '/data/cache/community/bbb-fallback.html',
+        byteLength: 14_000,
+        contentType: 'text/html',
+      });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+    expect(row.querySelector('.off-row__thumb')?.classList.contains('is-empty')).toBe(false);
+    expect(row.querySelector('img')).not.toBeNull();
+    expect(row.querySelector('img')!.getAttribute('src')).toBe(JACKET_URL);
   });
 
   it('没有 IntersectionObserver 的环境直出（宁可多取一张，不留空框）', async () => {

@@ -26,7 +26,7 @@ import {
 import { isChartReadonly } from '../../project/chartReadonlyGate';
 import { chartStatus, pickCurrentChart } from '../../project/workspaceProject';
 import { formatValidationError, type ValidationError } from '../../chart/editing/ChartConverter';
-import { useWorkspacePrewarmEnabled } from './WorkspacePrewarmContext';
+import { useOncePrewarmLayout, useWorkspacePrewarmEnabled, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
 import { statusLabel } from '../projects/projectFormat';
 import { t } from '../../i18n';
 import { showToast } from '../../ui/Toast';
@@ -38,7 +38,8 @@ import {
   ProjectMenuItem,
   untitledProjectLabel,
 } from '../../project/ui/projectUi';
-import '../projects/ProjectsPage.css';
+// 菜单壳（票 288：已从 ProjectsPage.css 下沉到 ui.css）
+import '../../ui/ui.css';
 import './ChartSwitcher.css';
 
 export default memo(function ChartSwitcher() {
@@ -53,6 +54,16 @@ export default memo(function ChartSwitcher() {
   const btnRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ top: 0, left: 0 });
+  const { shouldMount, prewarmMounted } = useWorkspacePrewarmMount(openMenu);
+
+  const computePos = useCallback(() => {
+    if (!btnRef.current) return;
+    const r = btnRef.current.getBoundingClientRect();
+    const next = { top: r.bottom + 4, left: r.left };
+    setPos((prev) => (prev.top === next.top && prev.left === next.left ? prev : next));
+  }, []);
+
+  useOncePrewarmLayout(prewarmMounted, panelRef, openMenu, computePos, Boolean(project));
 
   useEffect(() => {
     setOpenMenu(false);
@@ -131,10 +142,7 @@ export default memo(function ChartSwitcher() {
   const crumbTitle = `${displayProjectName(project)} · ${t('workspace.switcher.crumbTitle')}`;
 
   const toggle = () => {
-    if (!openMenu && btnRef.current) {
-      const r = btnRef.current.getBoundingClientRect();
-      setPos({ top: r.bottom + 4, left: r.left });
-    }
+    if (!openMenu) computePos();
     setOpenMenu((v) => !v);
   };
 
@@ -155,9 +163,13 @@ export default memo(function ChartSwitcher() {
         {readonly && <Lock size={12} className="chart-switcher__lock" aria-hidden />}
         <ChevronDown size={14} className={`chart-switcher__caret${openMenu ? ' is-open' : ''}`} aria-hidden />
       </button>
-      {openMenu && createPortal(
-        <>
-          <div ref={panelRef} className="pp-menu__panel is-portaled chart-switcher__panel" style={{ top: pos.top, left: pos.left }}>
+      {shouldMount && createPortal(
+        <div
+          ref={panelRef}
+          className="pp-menu__panel is-portaled chart-switcher__panel"
+          style={{ top: pos.top, left: pos.left }}
+          hidden={!openMenu}
+        >
             <div className="chart-switcher__label">{t('workspace.switcher.listLabel', { count: project.charts.length })}</div>
             {project.charts.map((c) => (
               <button
@@ -206,8 +218,7 @@ export default memo(function ChartSwitcher() {
               }}
             />
             <ProjectMenuItem icon={<FolderOpen size={14} />} label={t('workspace.switcher.back')} onClick={() => { setOpenMenu(false); setActivePage('projects'); }} />
-          </div>
-        </>,
+          </div>,
         document.body,
       )}
       {chartInfo && (

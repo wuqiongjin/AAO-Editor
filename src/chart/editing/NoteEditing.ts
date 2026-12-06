@@ -1,5 +1,8 @@
 import type { ChartNote, ConnectionNote } from '../types';
 import { effectiveSpanParams, mirrorSpanParam } from './SpanCurve';
+import { stripDirectionalSourceDirection } from './ChartConverter';
+import { trueBeat } from './ChartEndBounds';
+import { visibleConnections } from './SlideSegments';
 
 
 /**
@@ -20,10 +23,11 @@ export const TOTAL_LANES = 7;
  * `A→B` = 2、`A→B→C` = 3、`A→H→C` = 2（H = hidden，不可击打）。
  * 其余**可击打**音符（单键 / 方向键）各计 1；
  * **BPM / System 不计入**（issue 84：它们不是音符，只是谱面标线/元信息）——
- * 与下方 `countNotesUpToBeat` 同口径。
+ * 与下方 `countNotesUpToPos` 同一枚举（读数按精确时间，issue 269）。
  */
-/** 滑条/长条的**可击打结点**（hidden 结点不可击打，不计数）——两处计数共用同一判据（issue 84） */
-const hittableConnections = (n: ChartNote): { beat: number }[] => {
+/** 滑条/长条的**可击打结点**（hidden 结点不可击打，不计数）——两处计数共用同一判据（issue 84）。
+ *  `subBeat` 一并带出：时间域计数要先折成精确拍再映射到布局坐标（issue 269）。 */
+const hittableConnections = (n: ChartNote): { beat: number; subBeat?: number }[] => {
   if (n.type !== "Slide" && n.type !== "Long") return [];
   return n.connections.filter(c => !c.hidden);
 };
@@ -44,33 +48,48 @@ export const countChartNotes = (notes: readonly ChartNote[]): number => {
   return count;
 };
 
-// 音符的"起始拍"（判定线处判读：音符起手节拍是否已到达/越过判定线）。
+// 单键/方向键的"起始**精确拍**"（subBeat 已折算，issue 269）。
 // 只服务单键/方向键 —— 滑条/长条在 issue 84 后改按**逐结点**判过线（不再用首结点代表整条）。
-const noteStartBeat = (n: ChartNote): number => (n as { beat: number }).beat;
+const noteStartBeat = (n: ChartNote, beatDisplay: number): number =>
+  trueBeat((n as { beat: number }).beat, (n as { subBeat?: number }).subBeat, beatDisplay);
+
+/** 布局坐标比较的容差（虚拟 px，issue 269）：秒 ↔ px 折算后，"恰好在线上的音符"仍要算已过线 */
+const NOTE_PASSED_EPS_POS = 1e-6;
 
 /**
  * 已到达/越过判定线的可打击音符数（issue 22 画布右下角实时统计 / 实时显示线右沟槽读数）。
- * 口径（issue 84 修订）：**滑条/长条按"已过线的非 hidden 结点数"逐结点计** ——
- * 与 `countChartNotes`（总数按结点计）同口径，`A→B` 全过线时算 2 而非 1；
- * 单键/方向键按自身起始拍；BPM/System 无击打语义不计入；hidden 结点不可击打不计入。
- * 起始拍 ≤ playheadBeat（含边界）视为"已过判定线"。
+ * **时间域口径（issue 269）**：可击打结点的**精确时间** ≤ 当前播放时间（含恰好在线上的音符）。
+ * 实现比较**布局坐标 pos**（= 秒 × `virtualPxPerSecond`，与时间等价）：倒流区里 beat → 时间非单调，
+ * 按拍阈值会把折返带里还没到的层提前计入、真正经过时又不动；按 pos 比较才等于「时间轴上已走过」。
+ *
+ * 枚举与 `countChartNotes` 同集（issue 84）：滑条/长条按**非 hidden 结点**逐点（`A→B` 全过线算 2），
+ * 单键/方向键各 1；BPM/System/Opaque 无击打语义不计入。
+ *
+ * @param positionOfBeat 拍 → 布局坐标的映射，由调用方注入 `geometry.timeline.positionOfBeat`。
+ *        不在函数内构造时间线：HUD 每 tick / hover 每帧都调用（O(n·log BPM段)，BPM 段为小常数，
+ *        实际与旧 O(n) 相当）。
  */
-export const countNotesUpToBeat = (
+export const countNotesUpToPos = (
   notes: readonly ChartNote[],
-  playheadBeat: number,
+  playheadPos: number,
+  beatDisplay: number,
+  positionOfBeat: (preciseBeat: number) => number,
 ): number => {
+  const limit = playheadPos + NOTE_PASSED_EPS_POS;
   let count = 0;
   for (const n of notes) {
     switch (n.type) {
       case "Single":
       case "LDirectional":
       case "RDirectional":
-        if (noteStartBeat(n) <= playheadBeat) count++;
+        if (positionOfBeat(noteStartBeat(n, beatDisplay)) <= limit) count++;
         break;
       case "Slide":
       case "Long":
-        // issue 84：每个结点各自是一击，各自按自己的拍位判"是否已过线"
-        for (const c of hittableConnections(n)) if (c.beat <= playheadBeat) count++;
+        // issue 84：每个结点各自是一击，各自按自己的**精确时间**判"是否已过线"
+        for (const c of hittableConnections(n)) {
+          if (positionOfBeat(trueBeat(c.beat, c.subBeat, beatDisplay)) <= limit) count++;
+        }
         break;
       case "BPM":
       case "System":
@@ -85,26 +104,26 @@ export const countNotesUpToBeat = (
 export const mirrorLane = (lane: number) => TOTAL_LANES - 1 - lane;
 
 /**
- * combo 计数单位的**有序落点**（chart-preview 08 的「Combo 标记」用）：与 `countNotesUpToBeat`
+ * combo 计数单位的**有序落点**（chart-preview 08 的「Combo 标记」用）：与 `countNotesUpToPos`
  * 同一枚举（单键/方向键各 1；滑条/长条按**每个非 hidden 结点**各 1；BPM/System/Opaque 不计），
- * 返回按拍升序的**精确拍**（含 subBeat 折算，用于刻度落点 —— 读数按起始拍、刻度按音符实际位置）。
+ * 返回按拍升序的**精确拍**（含 subBeat 折算）。刻度是**拍域显示**，与读数的时域计数是两套域——
+ * issue 269 只改读数，不动刻度落点。
  */
 export const comboNodePreciseBeats = (
   notes: readonly ChartNote[],
   beatDisplay: number,
 ): number[] => {
-  const sub = (b: number, sb?: number) => b + (sb && sb > 0 ? sb / beatDisplay : 0);
   const out: number[] = [];
   for (const n of notes) {
     switch (n.type) {
       case "Single":
       case "LDirectional":
       case "RDirectional":
-        out.push(sub(noteStartBeat(n), (n as { subBeat?: number }).subBeat));
+        out.push(noteStartBeat(n, beatDisplay));
         break;
       case "Slide":
       case "Long":
-        for (const c of hittableConnections(n)) out.push(sub(c.beat, (c as { subBeat?: number }).subBeat));
+        for (const c of hittableConnections(n)) out.push(trueBeat(c.beat, c.subBeat, beatDisplay));
         break;
       default:
         break;
@@ -122,9 +141,18 @@ export const mirrorNote = (n: ChartNote): ChartNote => {
     case "Single":
       return { ...n, lane: mirrorLane(n.lane) };
     case "LDirectional":
-      return { ...n, lane: mirrorLane(n.lane), type: "RDirectional" };
-    case "RDirectional":
-      return { ...n, lane: mirrorLane(n.lane), type: "LDirectional" };
+    case "RDirectional": {
+      // issue 266 / ADR-0014 §4：镜像直接编辑了方向 → 剥掉 source.direction（无未知扩展字段则整个 source 作废），
+      // 否则旧源方向会反向覆盖新 type（画布 LDirectional、谱面代码却写 "Right"）。
+      const { source, ...rest } = n;
+      const nextSource = stripDirectionalSourceDirection(source);
+      return {
+        ...rest,
+        lane: mirrorLane(n.lane),
+        type: n.type === "LDirectional" ? "RDirectional" : "LDirectional",
+        ...(nextSource ? { source: nextSource } : {}),
+      };
+    }
     case "Slide":
     case "Long": {
       const effective = effectiveSpanParams(n);
@@ -155,13 +183,14 @@ export const mirrorNotes = (notes: ChartNote[], selected: number[]): ChartNote[]
  * 它们只随最终的 beat 位移平移（见 shiftNote）。
  */
 const isLaned = (n: ChartNote) => n.type !== "BPM" && n.type !== "System" && n.type !== "Opaque";
-/** 真实拍位：subBeat 单位是 1/beatDisplay（与 ChartGeometry.noteVirtualY 同口径） */
-const trueBeat = (beat: number, subBeat: number | undefined, beatDisplay: number) =>
-  beat + ((subBeat || 0) > 0 ? (subBeat as number) / beatDisplay : 0);
-const noteMinBeat = (n: ChartNote, beatDisplay: number) =>
-  (n.type === "Slide" || n.type === "Long")
-    ? Math.min(...n.connections.map(c => trueBeat(c.beat, c.subBeat, beatDisplay)))
-    : trueBeat(n.beat, (n as { subBeat?: number }).subBeat, beatDisplay);
+/** 真实拍位（subBeat 单位 1/beatDisplay）：唯一实现在 `ChartEndBounds.trueBeat`（与 ChartGeometry.noteVirtualY 同口径） */
+const noteMinBeat = (n: ChartNote, beatDisplay: number) => {
+  if (n.type === "Slide" || n.type === "Long") {
+    // issue 271：锚点与画布显示投影同口径 —— 首尾悬空 hidden 已被掐掉，不把组左缘拽到它上面
+    return Math.min(...visibleConnections(n.connections).map(c => trueBeat(c.beat, c.subBeat, beatDisplay)));
+  }
+  return trueBeat(n.beat, (n as { subBeat?: number }).subBeat, beatDisplay);
+};
 const noteMinLane = (n: ChartNote) => {
   if (n.type !== "Slide" && n.type !== "Long") return (n as { lane: number }).lane;
   const vis = n.connections.filter(c => !isCanvasHiddenConn(c));

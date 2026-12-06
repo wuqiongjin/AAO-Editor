@@ -159,20 +159,17 @@
   align-items: center;
 }
 
-.cycle-custom-input-row input {
-  flex: 1;
-  height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--bg-inset);
-  color: var(--text);
-  font-size: var(--text-xs);
-  outline: none;
-  transition: border-color 120ms var(--ease);
+/* 自定义细分：步进组吃掉输入行的剩余宽度，中间值框跟着拉长（大目标、适合弹窗） */
+.cycle-custom-input-row > .ui-stepper {
+  flex: 1 1 auto;
 }
 
-.cycle-custom-input-row input:focus {
-  border-color: var(--accent);
+.cycle-custom-input-row > .ui-stepper > .ui-stepper__value {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
 }
 

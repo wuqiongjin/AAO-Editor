@@ -244,10 +244,12 @@ describe('issue 223 · 形状模板库与自适应采样（方案 B：响应精�
     const step = shapeTemplateById('step')!;
     expect(templateMappingMode(step)).toBe('endpoint-interp');
 
-    // 同轨退化为直线（0 个 hidden 点）
-    expect(bakeTemplateParam({ lane: 3 }, { lane: 3 }, 0, 2, {
-      kind: 'template', templateId: 'step', densityScale: 1,
-    })).toEqual([]);
+    // 同轨按 precision 铺设同轨 hidden 点，保持 SP 曲线形态（与缓动同口径，不退化回普通滑条）
+    const sameLane = bakeTemplateParam({ lane: 3 }, { lane: 3 }, 0, 2, {
+      kind: 'template', templateId: 'step', precision: 16, densityScale: 1,
+    });
+    expect(sameLane).toHaveLength(31);
+    expect(sameLane.every((p) => p.hidden && p.lane === 3)).toBe(true);
 
     // 1 → 5（2 拍）：6 级台阶，严格竖直踏板，单调递增不折回，不受 mirrored/amplitudeScale 干扰
     const asc = bakeTemplateParam({ lane: 1 }, { lane: 5 }, 0, 2, {

@@ -105,11 +105,19 @@
   z-index: 50;
 }
 
-.wtr__btn:hover .wtr__tip,
-.wtr__btn:focus-visible .wtr__tip {
+:where(.wtr__btn:hover) .wtr__tip,
+:where(.wtr__btn:focus-visible) .wtr__tip {
   opacity: 1;
   transform: translate(0, -50%);
   transition-delay: 250ms;
+}
+
+/* issue 268：工具被切走后旧按钮的 tooltip 失效，直到 pointerenter / 再点击解除。
+   两条触发用 :where() 归零特异性，这里三个 class 的压制规则真正更高，不靠源码顺序；焦点环不受影响 */
+.wtr__btn.is-tip-suppressed .wtr__tip {
+  opacity: 0;
+  transform: translate(-4px, -50%);
+  transition-delay: 0s;
 }
 
 .wtr__tip-keys {

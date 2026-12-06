@@ -31,6 +31,16 @@ interface Opts {
   selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
   /** issue 74：右键按住未松手（右键 = 删除光标下的对象）→ hover 转 danger */
   rightButtonHeld?: boolean;
+  /** issue 278：拖拽手势进行中 → 屏蔽单件 hover（含 BPM） */
+  dragging?: boolean;
+  /** issue 283：曲线工具无锚点悬停段的浅黄描边（有锚点 / 画笔激活时让位） */
+  slideBuffer?: { beat: number; lane: number; subBeat?: number } | null;
+  curveDraft?: { points: { beat: number; lane: number; subBeat?: number }[] } | null;
+  penActive?: boolean;
+  penPending?: boolean;
+  penPendingPos?: { lane: number; preciseBeat: number } | null;
+  penPendingRegion?: SelectionItem | null;
+  curveClickHeld?: boolean;
 }
 
 /** 收集本次描边（视口 scale=1 / scrollY=0，传入的全部音符都视为可见） */
@@ -47,13 +57,20 @@ function outlinesOf(o: Opts): SelectionOutline[] {
     notes: o.notes,
     selectedItems: o.select ?? [],
     selectionBox: o.selectionBox ?? null,
-    slideBuffer: null,
+    slideBuffer: o.slideBuffer ?? null,
+    curveDraft: o.curveDraft ?? null,
+    penActive: o.penActive ?? false,
+    penPending: o.penPending ?? false,
+    penPendingPos: o.penPendingPos ?? null,
+    ...(o.penPendingRegion !== undefined ? { penPendingRegion: o.penPendingRegion } : {}),
+    curveClickHeld: o.curveClickHeld ?? false,
     hoverPos: null,
     hoverItem: o.hover ?? null,
     clipboard: [],
     markerSeconds: null,
     armedTool: o.armedTool ?? null,
     rightButtonHeld: o.rightButtonHeld ?? false, // issue 74
+    dragging: o.dragging ?? false, // issue 278
     spriteIcon: { render: () => undefined, renderDecorator: () => undefined },
     noteIcons: ICONS,
     display: {
@@ -273,7 +290,7 @@ describe('hover 描边层级（issue 56 c）', () => {
     expect(out.map(o => o.mode)).toEqual(['selected', 'hover']);
   });
 
-  it('hover 滑条：结点任何工具态都画；段只在删除工具下画（用户 2026-09-09）', () => {
+  it('hover 滑条：结点任何工具态都画；段只在删除 / 音符代码 / 复制 / 剪切 / 曲线工具下画（issue 56 / 276 / 283）', () => {
     const notes = [slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }, { lane: 6, beat: 14 }])];
     const nodeHover: SelectionItem = { kind: 'slideNode', noteIndex: 0, connIndex: 1 };
     const regionHover: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
@@ -284,14 +301,118 @@ describe('hover 描边层级（issue 56 c）', () => {
       expect(out).toHaveLength(1);
       expect(out[0]!.shape).toBe('rect');
     }
-    // 段（连接带）不是可点对象 → 除删除工具外一律无 hover
-    for (const tool of [null, 'single', 'mirror', 'slide', 'bpm']) {
-      expect(outlinesOf({ notes, hover: regionHover, armedTool: tool })).toHaveLength(0);
+    // 段（连接带）不是"所有工具都点得动" → 只有会对它表态的工具给 hover。
+    // 镜像靠结果幽灵表达；指针态浏览谱面经过绿条不闪框（issue 276 A2 定案）。
+    for (const tool of [null, 'single', 'mirror', 'slide', 'bpm', 'paste']) {
+      expect(outlinesOf({ notes, hover: regionHover, armedTool: tool }), `工具 ${String(tool)}`).toHaveLength(0);
     }
+    // issue 256 / 276：复制 / 剪切无幽灵预览，段上必须补浅黄 hover（否则零反馈盲区）
+    for (const tool of ['copy', 'cut']) {
+      const out = outlinesOf({ notes, hover: regionHover, armedTool: tool });
+      expect(out).toHaveLength(1);
+      expect(out[0]!.shape).toBe('quad');
+      expect(out[0]!.mode).toBe('hover');
+    }
+    // issue 283：曲线工具无锚点悬停既有段 → 取消重烘焙幽灵，改由同一道浅黄段描边承担反馈
+    const curve = outlinesOf({ notes, hover: regionHover, armedTool: 'curve' });
+    expect(curve).toHaveLength(1);
+    expect(curve[0]!.shape).toBe('quad');
+    expect(curve[0]!.mode).toBe('hover');
     const danger = outlinesOf({ notes, hover: regionHover, armedTool: 'delete' });
     expect(danger).toHaveLength(1);
     expect(danger[0]!.shape).toBe('quad');
     expect(danger[0]!.mode).toBe('danger');
+  });
+
+  // issue 283：曲线段 hover 描边只在「段悬停 = 单击就地重烘焙」语义成立时出现；
+  // 一旦有锚点 / 画笔轨迹接管，描边必须让位，避免双反馈打架。
+  it('issue 283：curve 段 hover 描边的门控（锚点 / 画笔 / penPending）', () => {
+    const notes = [slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }, { lane: 6, beat: 14 }])];
+    const regionHover: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
+
+    // 无锚点 → 画
+    expect(outlinesOf({ notes, hover: regionHover, armedTool: 'curve' }).map(o => o.mode)).toEqual(['hover']);
+    // 已选中 + hover → 两圈
+    const both = outlinesOf({
+      notes, select: [regionHover], hover: regionHover, armedTool: 'curve',
+    });
+    expect(both.map(o => o.mode)).toEqual(['selected', 'hover']);
+    // 右键按住 → danger（与 issue 74 同口径）
+    const danger = outlinesOf({ notes, hover: regionHover, armedTool: 'curve', rightButtonHeld: true });
+    expect(danger.map(o => o.mode)).toEqual(['danger']);
+
+    // 已挂首击锚点（curveDraft / 跨工具 slideBuffer）/ 画笔激活 / 空白按下 pending 拖到段上 → 不画段描边
+    const gated: Opts[] = [
+      { notes, hover: regionHover, armedTool: 'curve', curveDraft: { points: [{ beat: 10, lane: 0, subBeat: 0 }] } },
+      { notes, hover: regionHover, armedTool: 'curve', slideBuffer: { beat: 10, lane: 0, subBeat: 0 } },
+      { notes, hover: regionHover, armedTool: 'curve', penActive: true },
+      { notes, hover: regionHover, armedTool: 'curve', penPending: true, penPendingPos: { lane: 2, preciseBeat: 4 } },
+    ];
+    for (const o of gated) expect(outlinesOf(o), JSON.stringify(o)).toHaveLength(0);
+
+    // 直接按在段上（penPendingPos == null）→ 描边保持连续不闪灭（直到起笔转 penActive）
+    const pressedOnRegion = outlinesOf({
+      notes, hover: regionHover, armedTool: 'curve', penPending: true, penPendingPos: null,
+    });
+    expect(pressedOnRegion.map(o => o.mode)).toEqual(['hover']);
+  });
+
+  it('issue 284 #3 + B1：penPending 按在段 A 时锁亮 A、不亮邻段 B/单键；空白 pending / curveClickHeld / penActive / 视口作废均屏蔽 live hover', () => {
+    const notes = [
+      slide([{ lane: 0, beat: 10 }, { lane: 0, beat: 14 }]),
+      slide([{ lane: 3, beat: 10 }, { lane: 3, beat: 14 }]),
+      single(12, 5),
+    ];
+    const segA: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
+    const segB: SelectionItem = { kind: 'slideRegion', noteIndex: 1, connIndex: 0 };
+    const noteC: SelectionItem = { kind: 'note', noteIndex: 2 };
+
+    // 1. 按在段 A 进入 penPending 后拖擦到邻段 B 或单键 C → 只亮 A（不熄灭、也不漂移亮 B/C）
+    for (const driftHover of [segB, noteC, null]) {
+      const out = outlinesOf({
+        notes, hover: driftHover, armedTool: 'curve',
+        penPending: true, penPendingPos: null, penPendingRegion: segA,
+      });
+      expect(out).toHaveLength(1);
+      expect(out[0]!.shape).toBe('quad');
+      expect(out[0]!.mode).toBe('hover');
+    }
+
+    // 2. 视口变化作废后（penPendingRegion: null, penPendingPos: null）→ 不画段描边也不画 live hover
+    expect(outlinesOf({
+      notes, hover: segB, armedTool: 'curve',
+      penPending: true, penPendingPos: null, penPendingRegion: null,
+    })).toHaveLength(0);
+
+    // 3. 空白 penPending / penActive / curveClickHeld → 无论 hover 指向单键还是段，均不画 hover 描边
+    for (const h of [noteC, segA]) {
+      expect(outlinesOf({
+        notes, hover: h, armedTool: 'curve',
+        penPending: true, penPendingPos: { lane: 2, preciseBeat: 8 }, penPendingRegion: null,
+      })).toHaveLength(0);
+      expect(outlinesOf({
+        notes, hover: h, armedTool: 'curve', penActive: true,
+      })).toHaveLength(0);
+      expect(outlinesOf({
+        notes, hover: h, armedTool: 'curve', curveClickHeld: true,
+        curveDraft: { points: [{ beat: 8, lane: 2, subBeat: 0 }] },
+      })).toHaveLength(0);
+    }
+  });
+
+  it('issue 276：复制 / 剪切悬停已选中的段 → selected + hover 两圈；右键按住仍优先 danger', () => {
+    const notes = [slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }])];
+    const regionHover: SelectionItem = { kind: 'slideRegion', noteIndex: 0, connIndex: 0 };
+    const select = [regionHover];
+    for (const tool of ['copy', 'cut']) {
+      const out = outlinesOf({ notes, select, hover: regionHover, armedTool: tool });
+      expect(out.map(o => o.mode), tool).toEqual(['selected', 'hover']);
+    }
+    for (const tool of ['copy', 'cut']) {
+      const out = outlinesOf({ notes, select, hover: regionHover, armedTool: tool, rightButtonHeld: true });
+      expect(out).toHaveLength(1); // 两圈同转 danger → 去重成一圈
+      expect(out[0]!.mode).toBe('danger');
+    }
   });
 
   it('段被框选入选后照常按选中态绘制（不受"段无 hover"影响）', () => {
@@ -693,5 +814,142 @@ describe('删除持工具态下选区整体转 danger（issue 89）', () => {
     const out = collectSelectionOutlines(c, rc, notes.map((note, index) => ({ note, index })));
     // notes[0]、notes[1] 全部跳过；notes[2] 只保留 beat 6 结点（rect）与跨原点段（quad）
     expect(out.map(o => o.shape)).toEqual(['rect', 'quad']);
+  });
+});
+
+// ---------------- issue 274：右键按住命中选区内音符 → 整片选区转 danger ----------------
+// 执行侧 commitRightUp → resolveActionTargets 在命中属于选区时删**整片选区**（issue 88），
+// 渲染侧必须同源预告：右键按住未起框、且 hover 命中选区内对象（含 `{kind:'note'}` 覆盖的滑条子件）
+// 时，选区条目全部转 danger；一旦拉出右键框（selectionBox），整片选区语义让位给框删（issue 158）。
+describe('右键按住命中选区内音符 → 整片选区转 danger（issue 274）', () => {
+  const GEO = new ChartGeometry(bpm120, { endBeat: 100 }, SURFACE);
+  const VP = { scrollX: 0, scrollY: 0, scale: 1 };
+  const at = (lane: number, beat: number) =>
+    GEO.virtualToCanvas(GEO.noteVirtualX(lane), GEO.noteVirtualY(beat, 0, VP.scale, BEAT_DISPLAY), VP);
+  const boxTight = (lane: number, beat: number) => {
+    const p = at(lane, beat);
+    return { x1: p.x - 20, y1: p.y - 20, x2: p.x + 20, y2: p.y + 20 };
+  };
+
+  it('右键按住 + hover 选区内音符 → 选区全部 danger（不是只红脚下那一颗）', () => {
+    const out = outlinesOf({
+      notes: [single(50), single(51)],
+      select: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      hover: { kind: 'note', noteIndex: 0 },
+      rightButtonHeld: true,
+    });
+    expect(out).toHaveLength(2);
+    expect(out.every(o => o.mode === 'danger')).toBe(true);
+  });
+
+  it('右键按住 + 整条滑条入选 + hover 命中其结点/段 → 滑条全部子件与另一单键都 danger', () => {
+    const notes = [
+      slide([{ lane: 0, beat: 10 }, { lane: 3, beat: 12 }, { lane: 6, beat: 14 }]),
+      single(50),
+    ];
+    const select = [{ kind: 'note' as const, noteIndex: 0 }, { kind: 'note' as const, noteIndex: 1 }];
+    for (const hover of [
+      { kind: 'slideNode' as const, noteIndex: 0, connIndex: 1 },
+      { kind: 'slideRegion' as const, noteIndex: 0, connIndex: 0 },
+    ]) {
+      const out = outlinesOf({ notes, select, hover, rightButtonHeld: true });
+      expect(out).toHaveLength(6); // 3 结点 rect + 2 段 quad + 1 单键
+      expect(out.every(o => o.mode === 'danger'), `hover=${hover.kind}`).toBe(true);
+    }
+  });
+
+  it('右键按住并已拉出框删 → 框外原选区退回 selected（对齐 issue 158 执行语义）', () => {
+    const out = outlinesOf({
+      notes: [single(50), single(51)],
+      select: [{ kind: 'note', noteIndex: 0 }, { kind: 'note', noteIndex: 1 }],
+      hover: { kind: 'note', noteIndex: 0 },
+      rightButtonHeld: true,
+      selectionBox: boxTight(3, 50), // 只框住 0
+    });
+    expect(out).toHaveLength(2);
+    expect(out[0]!.mode).toBe('danger');   // 框内 0
+    expect(out[1]!.mode).toBe('selected'); // 框外 1（松手只删框内）
+  });
+
+  it('右键按住 + hover 选区外音符 / BPM 线 → 选区保持 selected，仅命中项 danger', () => {
+    const outSingle = outlinesOf({
+      notes: [single(50), single(51)],
+      select: [{ kind: 'note', noteIndex: 0 }],
+      hover: { kind: 'note', noteIndex: 1 },
+      rightButtonHeld: true,
+    });
+    expect(outSingle).toHaveLength(2);
+    expect(outSingle[0]!.mode).toBe('selected'); // 选区外命中 → 只删单件
+    expect(outSingle[1]!.mode).toBe('danger');
+
+    // BPM 永不进选区 → 右键按在 BPM 线上同样只红那一条线
+    const bpm = { type: 'BPM', beat: 40, bpm: 120 } as ChartNote;
+    const outBpm = outlinesOf({
+      notes: [single(50), bpm],
+      select: [{ kind: 'note', noteIndex: 0 }],
+      hover: { kind: 'note', noteIndex: 1 },
+      rightButtonHeld: true,
+    });
+    expect(outBpm).toHaveLength(2);
+    expect(outBpm[0]!.mode).toBe('selected');
+    expect(outBpm[1]!.shape).toBe('line');
+    expect(outBpm[1]!.mode).toBe('danger');
+  });
+});
+
+// issue 278：一旦拉出选框 / 进入拖拽手势，"谁被选中 / 删除"只由选框矩形与既有选区决定，
+// 光标擦到的框外对象不能再亮单件 hover / danger。
+describe('框选 / 拖拽手势期间屏蔽单件 hover（issue 278）', () => {
+  const GEO = new ChartGeometry(bpm120, { endBeat: 100 } , SURFACE);
+  const VP = { scrollX: 0, scrollY: 0, scale: 1 };
+  const at = (lane: number, beat: number) =>
+    GEO.virtualToCanvas(GEO.noteVirtualX(lane), GEO.noteVirtualY(beat, 0, VP.scale, BEAT_DISPLAY), VP);
+
+  it('窄框经过 BPM 线（未横跨全轨）→ BPM 不亮 danger（右键框 / 删除框）', () => {
+    const bpm = { type: 'BPM', beat: 40, bpm: 120 } as ChartNote;
+    const y = at(3, 40).y;
+    const narrowBox = { x1: at(2, 40).x - 40, y1: y - 5, x2: at(4, 40).x + 40, y2: y + 5 };
+    const hover = { kind: 'note' as const, noteIndex: 0 };
+    expect(outlinesOf({ notes: [bpm], hover, selectionBox: narrowBox, rightButtonHeld: true })).toHaveLength(0);
+    expect(outlinesOf({ notes: [bpm], hover, selectionBox: narrowBox, armedTool: 'delete' })).toHaveLength(0);
+  });
+
+  it('选框只覆盖滑条段的一半 → 框外段不亮 hover / danger（左键与右键）', () => {
+    const s = slide([{ lane: 0, beat: 10 }, { lane: 6, beat: 20 }]);
+    const mid = at(3, 15);
+    const box = { x1: mid.x - 5, y1: mid.y - 5, x2: mid.x + 5, y2: mid.y + 5 };
+    const hover = { kind: 'slideRegion' as const, noteIndex: 0, connIndex: 0 };
+    // 左键：copy 态下段本来会亮 hover；右键 / 删除态本来会亮 danger
+    expect(outlinesOf({ notes: [s], hover, selectionBox: box, armedTool: 'copy' })).toHaveLength(0);
+    expect(outlinesOf({ notes: [s], hover, selectionBox: box, armedTool: 'delete' })).toHaveLength(0);
+    expect(outlinesOf({ notes: [s], hover, selectionBox: box, rightButtonHeld: true })).toHaveLength(0);
+  });
+
+  it('选框未包住单键中心（只擦到放大后的命中边缘）→ 框外单键不亮 hover', () => {
+    const note = single(50, 3);
+    const p = at(3, 50);
+    const box = { x1: p.x - 40, y1: p.y - 60, x2: p.x + 40, y2: p.y - 20 };
+    const hover = { kind: 'note' as const, noteIndex: 0 };
+    expect(outlinesOf({ notes: [note], hover, selectionBox: box })).toHaveLength(0);
+    expect(outlinesOf({ notes: [note], hover, selectionBox: box, rightButtonHeld: true })).toHaveLength(0);
+  });
+
+  it('dragging → 途经未选中音符 / BPM 不闪 hover / danger', () => {
+    const hover = { kind: 'note' as const, noteIndex: 0 };
+    const bpm = { type: 'BPM', beat: 40, bpm: 120 } as ChartNote;
+    expect(outlinesOf({ notes: [single(50)], hover, dragging: true })).toHaveLength(0);
+    expect(outlinesOf({ notes: [single(50)], hover, dragging: true, armedTool: 'delete' })).toHaveLength(0);
+    expect(outlinesOf({ notes: [bpm], hover, dragging: true, armedTool: 'delete' })).toHaveLength(0);
+  });
+
+  it('dragging → 既有选区照常绘制（selected / 删除态 danger）', () => {
+    const hover = { kind: 'note' as const, noteIndex: 0 };
+    const select = [{ kind: 'note' as const, noteIndex: 0 }];
+    const selected = outlinesOf({ notes: [single(50)], select, hover, dragging: true });
+    expect(selected).toHaveLength(1);
+    expect(selected[0]!.mode).toBe('selected');
+    const danger = outlinesOf({ notes: [single(50)], select, dragging: true, armedTool: 'delete' });
+    expect(danger).toHaveLength(1);
+    expect(danger[0]!.mode).toBe('danger');
   });
 });

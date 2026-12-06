@@ -12,7 +12,8 @@ import { describe, expect, it } from 'vitest';
 import { cssRuleBody, readStripped } from '@/tests/support/source';
 
 const PANEL_CSS = 'src/pages/preview/PreviewPage.css';
-const SHELL_CSS = 'src/pages/projects/ProjectsPage.css';
+// 票 288：菜单壳从 ProjectsPage.css 下沉到 ui.css —— 盒宽口径仍由壳的 border + 面板 padding 决定
+const SHELL_CSS = 'src/ui/ui.css';
 const APP_SHELL_CSS = 'src/layouts/AppShell.css';
 const SRC = 'src/pages/preview/PreviewDisplayPanel.tsx';
 
@@ -73,7 +74,7 @@ describe('chart-preview 29 · 「设置」面板按盒宽贴右缘（不偏 14px
     expect(px(declared(cssRuleBody(readStripped(PANEL_CSS), '.pdp__panel'), 'padding'))).not.toBe(shellPad);
 
     const src = readStripped(SRC);
-    const shellImport = src.indexOf("import '../projects/ProjectsPage.css';");
+    const shellImport = src.indexOf("import '../../ui/ui.css';");
     const panelImport = src.indexOf("import './PreviewPage.css';");
     expect(shellImport).toBeGreaterThanOrEqual(0);
     expect(panelImport).toBeGreaterThan(shellImport);

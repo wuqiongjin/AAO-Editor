@@ -32,7 +32,9 @@ describe('issue 231 · 三条链路共用一份发声计划表', () => {
   });
 
   it('离线渲染只消费传入的事件表，不自己建表 / 归并', () => {
-    expect(renderAudio).toMatch(/for \(const evt of req\.keyEvents\)/);
+    // 票 94：窗口调度按索引推进同一张传入的表（`const events = req.keyEvents`），不自建事件表
+    expect(renderAudio).toMatch(/const events = req\.keyEvents/);
+    expect(renderAudio).toMatch(/events\[eventIndex\]/);
     expect(renderAudio).not.toMatch(/buildKeyEvents\(|sampleEquivalenceKey|new Set|new Map/);
   });
 

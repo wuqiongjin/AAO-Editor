@@ -55,10 +55,10 @@ import {
   jacketPreviewUrl,
   loadSongCatalogFromCache,
   peekSongCatalog,
-  SONG_LEVEL_FILTER_DEFAULT,
 } from '../../../community/bestdori/songs';
 import { createCommunityTransport } from '../../../community/electronTransport';
 import { isCommunityError, isJsonFromCache, type CommunityTransport } from '../../../community/transport';
+import { formatLevelWindow } from '../../../community/levelWindow';
 import { DIFF_COLORS, DIFF_SHORT } from '../../../project/projectCatalog';
 import { t } from '../../../i18n';
 import CompactAudio from '../../../ui/CompactAudio';
@@ -66,6 +66,7 @@ import LoadingShimmer, { useSlowLoading } from '../../../ui/LoadingShimmer';
 import { showToast } from '../../../ui/Toast';
 import { communityErrorText } from '../communityImport';
 import CommunityPostThumb from './CommunityPostThumb';
+import { LevelRangeFilter, type LevelRange } from './LevelRangeFilter';
 import { useCancelCacheProbe } from './useCancelCacheProbe';
 
 /** 面板交给页面的东西：帖子 + （bandori 帖）选中的曲库候选与歌曲元数据 + 是否带谱面 */
@@ -132,8 +133,8 @@ export function CommunityPostPanel({
   const charterUsername = charterFilter?.username ?? '';
   // 等级 / 难度：客户端过滤（§2.2），只作用于已加载的条目（不自动补扫）
   const [needDiff, setNeedDiff] = useState<number | null>(null);
-  const [lvMin, setLvMin] = useState<number>(SONG_LEVEL_FILTER_DEFAULT.min);
-  const [lvMax, setLvMax] = useState<number>(SONG_LEVEL_FILTER_DEFAULT.max);
+  // 等级区间（票 69）：两端可空；null = 不限。联动在 LevelRangeFilter 里，min > max 构造不出来。
+  const [levelRange, setLevelRange] = useState<LevelRange>({ min: null, max: null });
   const [filterOpen, setFilterOpen] = useState(false);
 
   // bandori 帖要用的曲库（会话缓存，切 tab 回来不重拉）
@@ -394,30 +395,32 @@ export function CommunityPostPanel({
 
   // 客户端筛选：只作用于已加载的条目（**不自动补扫** —— 首次扫描成本太高，见文件头；
   // 范围与命中数由列表尾那行明说，用户自己决定要不要继续上拉或加关键字）
-  const levelFilterActive = lvMin !== SONG_LEVEL_FILTER_DEFAULT.min
-    || lvMax !== SONG_LEVEL_FILTER_DEFAULT.max;
+  const levelText = formatLevelWindow({ lo: levelRange.min, hi: levelRange.max });
+  const levelFilterActive = levelText != null;
   const filterActive = needDiff != null || levelFilterActive;
   const clearFilters = () => {
     setNeedDiff(null);
-    setLvMin(SONG_LEVEL_FILTER_DEFAULT.min);
-    setLvMax(SONG_LEVEL_FILTER_DEFAULT.max);
+    setLevelRange({ min: null, max: null });
   };
   const filterSummary = useMemo(() => {
     const parts: string[] = [];
     if (needDiff != null) parts.push(DIFF_SHORT[needDiff]);
-    if (levelFilterActive) parts.push(`${lvMin}–${lvMax}`);
+    if (levelText) {
+      // 摘要（折叠态也可见）与列表尾都说明「无等级不计」，别让人把 1–35 读成「全部」
+      parts.push(levelText, t('projects.community.levelNoLevelShort'));
+    }
     return parts.join(' · ');
-  }, [needDiff, levelFilterActive, lvMin, lvMax]);
+  }, [needDiff, levelText]);
 
   const filtered = useMemo(
     () => (posts == null
       ? []
       : filterPostCandidates(posts, {
           diff: needDiff,
-          levelMin: levelFilterActive ? lvMin : undefined,
-          levelMax: levelFilterActive ? lvMax : undefined,
+          levelMin: levelRange.min,
+          levelMax: levelRange.max,
         })),
-    [posts, needDiff, levelFilterActive, lvMin, lvMax],
+    [posts, needDiff, levelRange],
   );
 
   const catalogById = useMemo(() => {
@@ -542,6 +545,7 @@ export function CommunityPostPanel({
       return (
         <li className="off-status off-status--list">
           {t('projects.community.filterScope', { loaded: posts.length, hits: filtered.length })}
+          {levelFilterActive ? ` ${t('projects.community.levelNoLevelNote')}` : ''}
         </li>
       );
     }
@@ -673,12 +677,11 @@ export function CommunityPostPanel({
               );
             })}
           </div>
-          <label className="off-filters__lv">
-            {t('projects.official.filterLevel')}
-            <input type="number" value={lvMin} aria-label={t('projects.official.filterLevelMin')} onChange={(e) => setLvMin(Number(e.target.value))} />
-            <span>–</span>
-            <input type="number" value={lvMax} aria-label={t('projects.official.filterLevelMax')} onChange={(e) => setLvMax(Number(e.target.value))} />
-          </label>
+          <LevelRangeFilter
+            min={levelRange.min}
+            max={levelRange.max}
+            onChange={setLevelRange}
+          />
           {filterActive && (
             <button type="button" className="off-filters__clear" onClick={clearFilters}>
               {t('projects.official.filterClear')}

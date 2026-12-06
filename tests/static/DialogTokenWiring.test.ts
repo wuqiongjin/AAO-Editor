@@ -15,6 +15,7 @@ const uiCss = readStripped('src/ui/ui.css');
 const confirmDialog = readStripped('src/ui/ConfirmDialog.tsx');
 const projectsPage = readStripped('src/pages/projects/ProjectsPage.tsx');
 const projectDialogs = readStripped('src/pages/projects/components/ProjectDialogs.tsx');
+const projectSourcePicker = readStripped('src/pages/projects/components/ProjectSourcePicker.tsx');
 const projectBits = readStripped('src/pages/projects/components/ProjectBits.tsx');
 const publishDialog = readStripped('src/pages/projects/components/PublishDialog.tsx');
 const publishDialogCss = readStripped('src/pages/projects/components/PublishDialog.css');
@@ -34,8 +35,8 @@ const HARD_CODED_COLOR = /#[0-9a-fA-F]{3,8}\b|rgba?\(/;
  * 参与「零硬编码色值」的文件：弹窗壳 + 壳的样式 + 五个弹窗的内容 + 轻提示（issue 17，同一族）。
  * 不含 ProjectsPage.css —— 弹窗规则已从它搬进 ui.css，它剩下的硬编码色值
  * （启动台封面角标之类的 #fff）是另一笔历史账，不在本票范围。
- * 弹窗内容随 architecture-refactor 01 拆解分住三处：页面（编排）/ ProjectDialogs（两个表单弹窗）/
- * ProjectBits（卡片菜单与难度徽标浮层 —— 原也在 ProjectsPage 里，一并纳入扫描）。
+ * 弹窗内容随 architecture-refactor 01 拆解分住四处：页面（编排）/ ProjectDialogs（两个表单弹窗）/
+ * ProjectSourcePicker（复制选源列表）/ ProjectBits（卡片菜单与难度徽标浮层 —— 原也在 ProjectsPage 里，一并纳入扫描）。
  * 票 11 的发布弹窗（PublishDialog）同族：同一个壳、同一套 token。
  * 票 189 的导入确认弹层（PatternImportDialog.css）同族：新增内容也要进这份清单。
  */
@@ -46,6 +47,7 @@ const DIALOG_SOURCES: [string, string][] = [
   ['ui/Toast.tsx', toast],
   ['pages/projects/ProjectsPage.tsx', projectsPage],
   ['pages/projects/components/ProjectDialogs.tsx', projectDialogs],
+  ['pages/projects/components/ProjectSourcePicker.tsx', projectSourcePicker],
   ['pages/projects/components/ProjectBits.tsx', projectBits],
   ['pages/projects/components/PublishDialog.tsx', publishDialog],
   ['pages/projects/components/PublishDialog.css', publishDialogCss],
@@ -83,10 +85,11 @@ describe('issue 16 · 弹窗样式一律走 token', () => {
     expect(uiCss).toMatch(/\.action-btn--danger-solid\s*\{[^}]*var\(--danger-btn\)/);
   });
 
-  it('弹窗有入场动效，且给 reduce-motion 留了退路', () => {
+  it('弹窗有入场动效，且给 reduce-motion 与工作台播放态留了退路', () => {
     expect(uiCss).toMatch(/animation:\s*dialog-in/);
     expect(uiCss).toMatch(/animation:\s*dialog-scrim-in/);
     expect(uiCss).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
+    expect(uiCss).toMatch(/\[data-ws-playing="true"\]\s+\.dialog,\s*:root\[data-ws-playing="true"\]\s+\.dialog__scrim\s*\{[^}]*animation:\s*none/);
   });
 
   it('头尾色带（--bg-inset）被面板圆角裁掉：壳必须 overflow: hidden', () => {

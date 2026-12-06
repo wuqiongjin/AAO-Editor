@@ -1,6 +1,6 @@
 /* 工作台画布显示浮层面板（issue 170）
-   交互与版式对齐 PreviewDisplayPanel，复用菜单壳（.pp-menu__panel.is-portaled） */
-@import '../projects/ProjectsPage.css';
+   交互与版式对齐 PreviewDisplayPanel，复用菜单壳（.pp-menu__panel.is-portaled）。
+   壳与下列控件词汇都住在 ui.css（票 288 把菜单壳从 ProjectsPage.css 下沉过去）。 */
 
 .wdp {
   display: inline-flex;
@@ -57,6 +57,10 @@
   overflow-x: hidden;
   padding: 6px;
   background-color: var(--bg-elevated);
+}
+
+.wdp__panel[hidden] {
+  display: none;
 }
 
 .wdp__group {
@@ -133,12 +137,6 @@
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   text-align: right;
-}
-
-.wdp__panel .select-control {
-  min-height: 28px;
-  max-width: 132px;
-  font-size: var(--text-xs);
 }
 
 /* 恢复默认底部行：固定稳定高度，二次确认切换 0 抖动 0 收缩 */

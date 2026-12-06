@@ -12,9 +12,12 @@ import { usePatternLibrary } from '@/src/patterns/usePatternLibrary';
 import type { ChartNote, SelectionItem } from '@/src/chart/types';
 import { PageSlot } from '@/src/pages/PageRegistry';
 import PatternLibraryDrawer, { PatternCard } from '@/src/pages/workspace/PatternLibraryDrawer';
-import PatternThumbnail from '@/src/pages/workspace/PatternThumbnail';
+import PatternThumbnail, { THUMBNAIL_MAX_PER_FRAME } from '@/src/pages/workspace/PatternThumbnail';
+import { WorkspacePrewarmContext } from '@/src/pages/workspace/WorkspacePrewarmContext';
 import { useSaveSelectionPattern } from '@/src/pages/workspace/useSaveSelectionPattern';
 import { stubPageShellEnv } from '@/tests/support/domEnv';
+import { makeNoopCtx } from '@/tests/support/canvas';
+import { installIntersectionObserverStub } from '@/tests/support/intersection';
 import { makeMemoryPatternStore, makePattern } from '@/tests/support/patterns';
 import { SETTINGS_KEY, seedZhSettings } from '@/tests/support/storage';
 
@@ -965,7 +968,10 @@ describe('issue 207 · 渲染隔离与 memo 保护', () => {
     try {
       setup({ seed: [makePattern({ id: 'p1', name: '片段 1' }), makePattern({ id: 'p2', name: '片段 2' })] });
       await waitFor(() => expect(screen.getByText('片段 1')).toBeInTheDocument());
-      expect(observedElements.length).toBe(2);
+      // 挂观察发生在 effect 里：「卡片 DOM 出现」≠「effect 已 flush」。
+      // 列表是异步落库后渲染的，提交后 RTL 的 MutationObserver 微任务就可能先于 React 的
+      // 被动 effect 跑完 —— 机器一忙（CI）读到的就是 0。断言自身也要 waitFor。
+      await waitFor(() => expect(observedElements.length).toBe(2));
     } finally {
       (window as unknown as { IntersectionObserver?: unknown }).IntersectionObserver = originalIO;
     }
@@ -1011,6 +1017,142 @@ describe('issue 207 · 渲染隔离与 memo 保护', () => {
       expect(inactivePageRenders).toBe(initialRenders);
     } finally {
       PAGE_REGISTRY.projects = originalPage;
+    }
+  });
+});
+
+describe('issue 261 · 抽屉空闲预热、hidden 保活与缩略图分帧预算', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('未允许预热时不抢跑挂载；空闲预热后以 hidden 保活且对读屏不可见，展开复用同一节点', async () => {
+    vi.useFakeTimers();
+    const memory = makeMemoryPatternStore(seedLibrary());
+    function PrewarmHarness({ open, prewarm }: { open: boolean; prewarm: boolean }) {
+      const library = usePatternLibrary(memory.store);
+      return (
+        <WorkspacePrewarmContext.Provider value={prewarm}>
+          <ConfigProvider>
+            <EditingProvider>
+              <PatternLibraryDrawer
+                open={open}
+                library={library}
+                canSaveSelection={false}
+                readOnly={false}
+                onSaveSelection={() => {}}
+                onPastePattern={() => {}}
+              />
+            </EditingProvider>
+          </ConfigProvider>
+        </WorkspacePrewarmContext.Provider>
+      );
+    }
+
+    try {
+      seedZhSettings({ layout: { patternDrawer: { open: false, width: 300 } } });
+      const { rerender } = render(<PrewarmHarness open={false} prewarm={false} />);
+
+      // 冷启动停在非工作台页（prewarm = false）时不抢跑挂载
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(document.querySelector('.pld')).toBeNull();
+
+      // 进入工作台空闲窗口后预热挂载，并以 hidden 收起保活
+      rerender(<PrewarmHarness open={false} prewarm={true} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+
+      const prewarmed = document.querySelector('.pld') as HTMLElement | null;
+      expect(prewarmed).not.toBeNull();
+      expect(prewarmed).toHaveAttribute('hidden');
+      expect(screen.queryByRole('complementary', { name: '片段库' })).toBeNull();
+      expect(document.querySelector('.pld-menu')).toBeNull();
+
+      // 首次展开直接复用同一保活节点，且完整保留卡片/排序/选择交互
+      rerender(<PrewarmHarness open={true} prewarm={true} />);
+      expect(drawer()).toBe(prewarmed);
+      expect(prewarmed).not.toHaveAttribute('hidden');
+      expect(screen.getByText('折返花活')).toBeInTheDocument();
+
+      // 展开状态下打开排序菜单并进入选择模式，随后收起抽屉
+      fireEvent.click(screen.getByRole('button', { name: '排序片段' }));
+      expect(screen.getByRole('menu', { name: '排序片段' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '片段库操作' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '选择片段' }));
+      expect(screen.getByRole('toolbar')).toBeInTheDocument();
+
+      rerender(<PrewarmHarness open={false} prewarm={true} />);
+      expect(prewarmed).toHaveAttribute('hidden');
+      expect(document.querySelector('.pld-menu')).toBeNull();
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(screen.queryByRole('toolbar')).toBeNull();
+
+      // 收起保活态下不残留全局 Escape 监听
+      const seen: KeyboardEvent[] = [];
+      const onKey = (e: KeyboardEvent) => seen.push(e);
+      window.addEventListener('keydown', onKey);
+      const notPrevented = fireEvent.keyDown(window, { key: 'Escape' });
+      window.removeEventListener('keydown', onKey);
+      expect(notPrevented).toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.cancelBubble).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('多张可见卡片同时进入视口时，缩略图按单帧预算分批绘制而非同一 rAF 齐绘', async () => {
+    const io = installIntersectionObserverStub();
+    const rafQueue: FrameRequestCallback[] = [];
+    let rafId = 1;
+    const origRaf = window.requestAnimationFrame;
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'clientWidth');
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'clientHeight');
+    const paintedCanvases: HTMLCanvasElement[] = [];
+
+    Object.defineProperty(HTMLCanvasElement.prototype, 'clientWidth', { value: 88, configurable: true });
+    Object.defineProperty(HTMLCanvasElement.prototype, 'clientHeight', { value: 56, configurable: true });
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafId++;
+    }) as typeof window.requestAnimationFrame;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      paintedCanvases.push(this);
+      return makeNoopCtx();
+    } as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    try {
+      const many = Array.from({ length: 10 }, (_, i) =>
+        makePattern({ id: `p${i}`, name: `片段 ${i}`, createdAt: 100 + i }),
+      );
+      setup({ seed: many });
+      await waitFor(() => expect(io.observed).toBe(10));
+
+      // 模拟抽屉从 hidden 切换为可见：10 张可见卡片在同一帧内全部报告 isIntersecting
+      await io.scrollIntoView();
+
+      // 第 1 个 rAF 至多绘制 THUMBNAIL_MAX_PER_FRAME 张，不一次全部上屏
+      expect(rafQueue.length).toBeGreaterThan(0);
+      act(() => { rafQueue.shift()!(16); });
+      const afterFrame1 = paintedCanvases.length;
+      expect(afterFrame1).toBeGreaterThan(0);
+      expect(afterFrame1).toBeLessThanOrEqual(THUMBNAIL_MAX_PER_FRAME);
+
+      // 后续帧分批补齐其余缩略图
+      while (rafQueue.length > 0) {
+        const before = paintedCanvases.length;
+        act(() => { rafQueue.shift()!(32); });
+        expect(paintedCanvases.length - before).toBeLessThanOrEqual(THUMBNAIL_MAX_PER_FRAME);
+      }
+      expect(paintedCanvases.length).toBe(10);
+    } finally {
+      io.restore();
+      window.requestAnimationFrame = origRaf;
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      if (origClientWidth) Object.defineProperty(HTMLCanvasElement.prototype, 'clientWidth', origClientWidth);
+      else delete (HTMLCanvasElement.prototype as { clientWidth?: number }).clientWidth;
+      if (origClientHeight) Object.defineProperty(HTMLCanvasElement.prototype, 'clientHeight', origClientHeight);
+      else delete (HTMLCanvasElement.prototype as { clientHeight?: number }).clientHeight;
     }
   });
 });

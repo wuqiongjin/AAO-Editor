@@ -413,6 +413,32 @@ describe('票 12 · 新建入口四项归类', () => {
     expect(await within(dialog).findByRole('option', { name: /All You Wanted/ })).toBeInTheDocument();
   });
 
+  it('社区等级筛选：单边 ≥24 命中，尾行说明未写等级不计；改最高越低时最低联动（票 69）', async () => {
+    renderPage();
+    let dialog = await openNewDialog();
+    dialog = await switchSource(dialog, '从社区谱面导入');
+    await within(dialog).findByText('All You Wanted (GBP Edit)');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    const min = within(dialog).getByLabelText('最低等级');
+    const max = within(dialog).getByLabelText('最高等级');
+    fireEvent.change(min, { target: { value: '24' } });
+    fireEvent.blur(min);
+    expect(await within(dialog).findByRole('option', { name: /All You Wanted/ })).toBeInTheDocument();
+    expect(within(dialog).getByText(/Lv ≥24/)).toBeInTheDocument();
+    // 摘要（折叠态也可见）与列表尾各自说明「无等级不计」
+    expect(within(dialog).getByText(/无等级不计/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/未写等级的帖子不计入/)).toBeInTheDocument();
+
+    fireEvent.change(max, { target: { value: '23' } });
+    fireEvent.blur(max);
+    // 最高低于已知最低 → 清掉最低（新改的这端说了算）
+    expect(min).toHaveValue('');
+    expect(max).toHaveValue('23');
+    expect(within(dialog).getByText(/Lv ≤23/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/已加载的 1 首里没有符合条件的/)).toBeInTheDocument();
+  });
+
   it('票 32：帖 id 只放列表行（预览栏不再重复一遍）', async () => {
     renderPage();
     let dialog = await openNewDialog();
@@ -724,23 +750,161 @@ describe('票 08 · 从官方谱面导入', () => {
     expect(catalogHits()).toBe(2);
   });
 
-  it('筛选按乐队，折叠后仍生效；清除才放开（票 13 #9 / #11）', async () => {
+  it('筛选按乐队，折叠后仍生效；清除才放开（票 13 #9 / #11 + bestdori-integration 70）', async () => {
     renderPage();
     const dialog = await openNewDialog();
     switchSource(dialog, '从官方谱面导入');
     await within(dialog).findByText(SONG_TITLE);
 
     fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
-    fireEvent.change(within(dialog).getByLabelText('乐队'), { target: { value: '5' } });
+    // 票 70：乐队不再是原生 select，而是可搜索浮层（面板 portal 到 body，不在 dialog 里）
+    fireEvent.click(within(dialog).getByRole('button', { name: '乐队：全部乐队' }));
+    const listbox = screen.getByRole('listbox', { name: '乐队列表' });
+    // 行尾曲数：首行 = 曲库总数（2 首），各乐队 = 本队曲数（fixture 里各 1 首）
+    expect(within(listbox).getByRole('option', { name: /^全部乐队/ })).toHaveTextContent('2 首');
+    const roselia = within(listbox).getByRole('option', { name: /^Roselia/ });
+    expect(roselia).toHaveTextContent('1 首');
+    fireEvent.click(roselia);
+
     expect(within(dialog).getByText(SONG_TITLE)).toBeInTheDocument();
     expect(within(dialog).queryByText('Yes! BanG_Dream!')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: '乐队：Roselia' })).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
-    expect(within(dialog).queryByLabelText('乐队')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /^乐队：/ })).toBeNull();
+    expect(screen.queryByRole('listbox', { name: '乐队列表' })).toBeNull();
     expect(within(dialog).queryByText('Yes! BanG_Dream!')).toBeNull();
 
     fireEvent.click(within(dialog).getByRole('button', { name: '清除筛选' }));
     expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+  });
+
+  it('乐队浮层：搜索过滤 / 空态 / Esc 只收浮层不关窗（bestdori-integration 70）', async () => {
+    renderPage();
+    const dialog = await openNewDialog();
+    switchSource(dialog, '从官方谱面导入');
+    await within(dialog).findByText(SONG_TITLE);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '乐队：全部乐队' }));
+    const search = screen.getByLabelText('搜索乐队…');
+    const listbox = screen.getByRole('listbox', { name: '乐队列表' });
+
+    fireEvent.change(search, { target: { value: 'rose' } });
+    expect(within(listbox).getAllByRole('option')).toHaveLength(1);
+    expect(within(listbox).getByRole('option', { name: /Roselia/ })).toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: 'zzz' } });
+    expect(within(listbox).getByText('没有匹配的乐队')).toBeInTheDocument();
+    expect(within(listbox).queryAllByRole('option')).toHaveLength(0);
+
+    // Esc 只收浮层：弹窗外壳在 window 捕获阶段接管 Esc，浮层靠 data-esc-layer 让位
+    fireEvent.keyDown(search, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: '乐队列表' })).toBeNull());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '乐队：全部乐队' })).toBeInTheDocument();
+  });
+
+  it('曲库刷新后原乐队消失：筛选自动放开，不留下「显示全部、实际仍在筛」（票 70 评审）', async () => {
+    // 刷新后曲库只剩 bandId 1 那首：Roselia(5) 从乐队索引里消失
+    let shrunk = false;
+    installFakeBridge((payload) => {
+      if (shrunk && payload.url.endsWith('/api/songs/all.5.json')) {
+        return { ok: true, responseType: 'json', status: 200, data: { '1': SONGS_INDEX['1'] } };
+      }
+      return undefined;
+    });
+
+    renderPage();
+    const dialog = await openNewDialog();
+    switchSource(dialog, '从官方谱面导入');
+    await within(dialog).findByText(SONG_TITLE);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '乐队：全部乐队' }));
+    fireEvent.click(screen.getByRole('option', { name: /^Roselia/ }));
+    expect(within(dialog).queryByText('Yes! BanG_Dream!')).toBeNull();
+
+    shrunk = true;
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新歌曲列表' }));
+
+    await waitFor(() => expect(
+      within(dialog).getByRole('button', { name: '乐队：全部乐队' }),
+    ).toBeInTheDocument());
+    // 筛选真的放开了：清除入口消失、另一支的歌回到列表
+    expect(within(dialog).queryByRole('button', { name: '清除筛选' })).toBeNull();
+    expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+  });
+
+  it('等级区间：两端不限 = 不筛；单边 / 两端 / 联动 / 清除（票 69）', async () => {
+    renderPage();
+    const dialog = await openNewDialog();
+    switchSource(dialog, '从官方谱面导入');
+    await within(dialog).findByText(SONG_TITLE);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    const min = within(dialog).getByLabelText('最低等级') as HTMLInputElement;
+    const max = within(dialog).getByLabelText('最高等级') as HTMLInputElement;
+    expect(min.value).toBe('');
+    expect(max.value).toBe('');
+    expect(min.placeholder).toBe('不限');
+    expect(within(dialog).getByText(SONG_TITLE)).toBeInTheDocument();
+    expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+
+    // 只最低 = ≥25：BLACK SHOUT 的 Expert 25 命中；Yes! 最高 22 出局（失焦才提交）
+    fireEvent.change(min, { target: { value: '25' } });
+    fireEvent.blur(min);
+    expect(within(dialog).getByText(SONG_TITLE)).toBeInTheDocument();
+    expect(within(dialog).queryByText('Yes! BanG_Dream!')).toBeNull();
+    expect(within(dialog).getByText('Lv ≥25')).toBeInTheDocument();
+
+    // 只最高 = ≤22：Yes! 命中；BLACK SHOUT 最低 6 也命中
+    fireEvent.change(min, { target: { value: '' } });
+    fireEvent.blur(min);
+    fireEvent.change(max, { target: { value: '22' } });
+    fireEvent.blur(max);
+    expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+    expect(within(dialog).getByText('Lv ≤22')).toBeInTheDocument();
+
+    // 改最高低于最低 → 清掉最低（新改的这端说了算），不产生 min > max 的空窗口
+    fireEvent.change(min, { target: { value: '26' } });
+    fireEvent.blur(min);
+    fireEvent.change(max, { target: { value: '20' } });
+    fireEvent.blur(max);
+    expect(min.value).toBe('');
+    expect(max.value).toBe('20');
+    expect(within(dialog).getByText('Lv ≤20')).toBeInTheDocument();
+
+    // 清除：两端回到「不限」，两首都回来
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除筛选' }));
+    expect(min.value).toBe('');
+    expect(max.value).toBe('');
+    expect(within(dialog).getByText(SONG_TITLE)).toBeInTheDocument();
+    expect(within(dialog).getByText('Yes! BanG_Dream!')).toBeInTheDocument();
+
+    // 等级不封顶 35（实曲有 36+）：36 能输入、能进摘要
+    fireEvent.change(min, { target: { value: '36' } });
+    fireEvent.blur(min);
+    expect(within(dialog).getByText('Lv ≥36')).toBeInTheDocument();
+  });
+
+  it('等级框 Esc 只回退本格草稿，不关掉新建工程弹窗（票 69 回修）', async () => {
+    renderPage();
+    const dialog = await openNewDialog();
+    switchSource(dialog, '从官方谱面导入');
+    await within(dialog).findByText(SONG_TITLE);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '筛选' }));
+    const min = within(dialog).getByLabelText('最低等级') as HTMLInputElement;
+    fireEvent.focus(min);
+    fireEvent.change(min, { target: { value: '28' } });
+    expect(min.value).toBe('28');
+
+    // Dialog 在 window 捕获阶段处理 Esc；data-esc-layer 让它让位给输入框的回退逻辑
+    fireEvent.keyDown(min, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(min.value).toBe('');
+    expect(within(screen.getByRole('dialog')).queryByText('Lv ≥28')).toBeNull();
   });
 
   it('票 28 · 同步导入谱面开关状态官方与社区共用且持久保持', async () => {
