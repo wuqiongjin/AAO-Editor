@@ -64,6 +64,8 @@ export interface RenderCtx {
   previewSlideBands?: boolean;
   /** 本帧由用户交互式滚动或拖拽进度条触发。 */
   manualScroll?: boolean;
+  /** issue 292：交互滚动的输入方式；`'wheel'` 走即时不打断的异步分片与双向预取，`'drag'`（默认）走 issue 249 停稳门控。 */
+  manualScrollMode?: 'drag' | 'wheel';
   beatDisplay: number;
   chartEndBeat: number;
   notes: ChartNote[];

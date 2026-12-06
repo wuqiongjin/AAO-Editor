@@ -17,7 +17,7 @@ import { computeItemsInBox, computeBpmLinesInBox, findItemAt } from './hitTest/h
 import { slideUsesSpBand, displayConnections, visibleEnds, projectedSlideSpans, regionIdentity } from '../chart/editing/SlideSegments';
 import { selectionCoversHit } from '../chart/editing/SelectionPredicates';
 import { freezeGestureCursor } from '../chart/editing/CanvasGesture';
-import { bandPolygonAt, rasterBandRuns, splitBandAtFolds, type BandRasterClipCss } from './slideBandGeometry';
+import { bandPolygonAt, createSharedBandBuffer, rasterBandRuns, rasterBandRunsIntoBuffer, resetSharedBandBuffer, sharedBandDirtyRect, splitBandAtFolds, type BandPoint, type BandRasterClipCss, type SharedBandBuffer } from './slideBandGeometry';
 import { previewSpanConnections } from '../chart/editing/SpanCurve';
 import { curveBoxGhostNotes, spanParamFromCurveConfig } from '../chart/editing/CurveTool';
 import { combineSelectionGhost } from '../chart/editing/SlideCombination';
@@ -845,9 +845,13 @@ function renderNotesBody(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx
 /** 与 renderNotes 同一带体遍历；瓦片预取先收集光栅输入，完成后按原顺序绘制。 */
 export function renderNoteBands(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, visibleNotes: { note: ChartNote; index: number }[]) {
   const slideAlpha = rc.display?.slideOpacity ?? 1;
+  // issue 292（路 2）：快拖兜底直绘时，全帧 SP 带体合批写入同一张 50% 低分共享缓冲，整帧仅 1 次回写
+  // （有意取舍：为守住 issue 249 单次上传护栏，快拖瞬态下 SP 带体统一在普通带体之后贴回；两者同色且均在结点图标之下，松手即由正式瓦片恢复严格放置序）。
+  const previewBatch = rc.previewSlideBands ? beginPreviewSpBatch(ctx) : null;
   visibleNotes.forEach(({ note }) => {
-    if (isDrawableSlide(note)) renderSpanBands(ctx, c, rc, note.connections, slideAlpha);
+    if (isDrawableSlide(note)) renderSpanBands(ctx, c, rc, note.connections, slideAlpha, previewBatch);
   });
+  if (previewBatch) flushPreviewSpBatch(ctx, previewBatch);
 }
 
 /** 分步版 `renderNotes`：每画完一条滑条连接带让出一次，供后台瓦片光栅按帧预算切片执行。 */
@@ -1066,6 +1070,7 @@ export function renderSpanBands(
   rc: RenderCtx,
   connections: SlideNote['connections'],
   alpha?: number,
+  previewBatch?: PreviewSpBatch | null,
 ) {
   const half = (LANE_WIDTH * rc.viewport.scale * (rc.display?.noteSize ?? 1)) / 2;
   // issue 106：画布按实机口径做**显示投影**（稳定排序 + 掐首尾 hidden，数据一字不动）——
@@ -1078,19 +1083,7 @@ export function renderSpanBands(
   const drawPointRun = (pts: { x: number; y: number }[]) => {
     if (pts.length > 2) {
       if (rc.previewSlideBands) {
-        const style = bandStripStyle(band);
-        ctx.save();
-        ctx.globalAlpha = (alpha ?? 1) * style.profile.reduce((sum, value) => sum + value, 0) / style.profile.length;
-        ctx.fillStyle = style.color;
-        for (const run of splitBandAtFolds(pts)) {
-          const polygon = bandPolygonAt(run, half);
-          ctx.beginPath();
-          ctx.moveTo(polygon[0]![0], polygon[0]![1]);
-          for (const [x, y] of polygon.slice(1)) ctx.lineTo(x, y);
-          ctx.closePath();
-          ctx.fill();
-        }
-        ctx.restore();
+        drawPreviewSpBand(ctx, pts, half, band, alpha, previewBatch);
       } else {
         renderBandStrip(ctx, pts, half, band, alpha, rc.rasterizeBand);
       }
@@ -1207,6 +1200,122 @@ export function warmupBandStripStyles(
 ): void {
   bandStripStyle(icons.slideBand, createCanvas);
   bandStripStyle(icons.slideBandSp, createCanvas);
+}
+
+/** 快拖兜底低分光栅倍率（0.5× CSS px，面积相对 dpr=1.25 缩小 6.25×，双线性放大后保留真实 17 点平滑渐变） */
+const PREVIEW_SP_RASTER_SCALE = 0.5;
+
+interface PreviewSpScratch {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  imgData: ImageData;
+  buffer: SharedBandBuffer;
+}
+
+interface PreviewSpBatch {
+  scratch: PreviewSpScratch;
+  originXCss: number;
+  originYCss: number;
+  scale: number;
+}
+
+let previewSpScratch: PreviewSpScratch | null = null;
+
+function ensurePreviewSpScratch(
+  bw: number,
+  bh: number,
+  bxDev: number,
+  byDev: number,
+  scale: number,
+): PreviewSpScratch | null {
+  if (typeof document === 'undefined' || typeof ImageData !== 'function') return null;
+  if (previewSpScratch && previewSpScratch.buffer.bw === bw && previewSpScratch.buffer.bh === bh) {
+    resetSharedBandBuffer(previewSpScratch.buffer, bxDev, byDev, scale, scale);
+    return previewSpScratch;
+  }
+  const canvas = previewSpScratch?.canvas ?? document.createElement('canvas');
+  canvas.width = bw;
+  canvas.height = bh;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const imgData = new ImageData(bw, bh);
+  const buffer = createSharedBandBuffer(imgData.data, bw, bh, bxDev, byDev, scale, scale);
+  previewSpScratch = { canvas, ctx, imgData, buffer };
+  return previewSpScratch;
+}
+
+/**
+ * issue 292（路 2）：为当前帧建立共享 50% 低分辨率 SP 兜底光栅缓冲。
+ * 无 DOM / 无真实画布尺寸（Node 单测环境）时返回 null，调用方自动回退到单层平涂多边形。
+ */
+function beginPreviewSpBatch(ctx: CanvasRenderingContext2D): PreviewSpBatch | null {
+  if (typeof document === 'undefined' || typeof ImageData !== 'function' || typeof ctx.getTransform !== 'function') {
+    return null;
+  }
+  const t = ctx.getTransform();
+  if (!t || !t.a || !t.d) return null;
+  const clip = canvasClipCss(ctx, t.a, t.d, t.e, t.f);
+  if (!clip) return null;
+  const scale = PREVIEW_SP_RASTER_SCALE;
+  const bxDev = Math.floor(clip.minX * scale);
+  const byDev = Math.floor(clip.minY * scale);
+  const bw = Math.max(1, Math.ceil(clip.maxX * scale) - bxDev);
+  const bh = Math.max(1, Math.ceil(clip.maxY * scale) - byDev);
+  const scratch = ensurePreviewSpScratch(bw, bh, bxDev, byDev, scale);
+  if (!scratch) return null;
+  return { scratch, originXCss: bxDev / scale, originYCss: byDev / scale, scale };
+}
+
+function flushPreviewSpBatch(ctx: CanvasRenderingContext2D, batch: PreviewSpBatch) {
+  const { scratch, originXCss, originYCss, scale } = batch;
+  const dirty = sharedBandDirtyRect(scratch.buffer, 1);
+  if (!dirty) return;
+
+  scratch.ctx.putImageData(scratch.imgData, 0, 0, dirty.x, dirty.y, dirty.w, dirty.h);
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
+  ctx.drawImage(
+    scratch.canvas,
+    dirty.x, dirty.y, dirty.w, dirty.h,
+    originXCss + dirty.x / scale, originYCss + dirty.y / scale, dirty.w / scale, dirty.h / scale,
+  );
+  ctx.restore();
+}
+
+function drawPreviewSpBand(
+  ctx: CanvasRenderingContext2D,
+  pts: readonly BandPoint[],
+  half: number,
+  band: SpriteIconConfig,
+  alpha?: number,
+  batch?: PreviewSpBatch | null,
+) {
+  const style = bandStripStyle(band);
+  const baseAlpha = Math.max(0, Math.min(1, alpha ?? 1));
+  if (baseAlpha <= 0 || half <= 0) return;
+
+  const activeBatch = batch === undefined ? beginPreviewSpBatch(ctx) : batch;
+  if (activeBatch) {
+    rasterBandRunsIntoBuffer(activeBatch.scratch.buffer, splitBandAtFolds(pts), half, style.profile, style.rgb, baseAlpha);
+    if (batch === undefined) flushPreviewSpBatch(ctx, activeBatch);
+    return;
+  }
+
+  // 无 DOM / 无真实画布尺寸（单测环境）回退为简洁单层平涂多边形
+  ctx.save();
+  ctx.globalAlpha = baseAlpha * style.profile.reduce((sum, value) => sum + value, 0) / style.profile.length;
+  ctx.fillStyle = style.color;
+  for (const run of splitBandAtFolds(pts)) {
+    const polygon = bandPolygonAt(run, half);
+    ctx.beginPath();
+    ctx.moveTo(polygon[0]![0], polygon[0]![1]);
+    for (let i = 1; i < polygon.length; i++) ctx.lineTo(polygon[i]![0], polygon[i]![1]);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 /** 当前画布在 CSS 空间的可见矩形（逆变换；无位图尺寸则不裁，走整条 bbox）。issue 138 */

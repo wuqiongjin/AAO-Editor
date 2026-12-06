@@ -439,19 +439,22 @@ export interface PrefetchPlanInput {
   dpr: number;
   /** 与 `draw` 同口径：`(chartEndVirtualY − scrollY)·es + surface.h` */
   anchorY: number;
+  /** issue 292：滚动方向（1 = 向上/播放方向，-1 = 向下回滚）；缺省为 1。 */
+  scrollDir?: 1 | -1;
 }
 
 /**
- * 静止/播放帧的预取计划（issue 195）：**先保证视口覆盖块**，再按预算塞入
- * 「向上 2 块 → padding → 首音符窗口」；超出预算的远端预热（尤其高倍下的
- * `firstTile..+4`）直接让位，避免 `evictOverBudget` 在预取和视口块之间来回互杀。
+ * 静止/播放帧的预取计划（issue 195 / issue 292）：**先保证视口覆盖块**，再按预算塞入
+ * 「滚动方向前瞻 2 块 → padding → 反方向近邻 1 块 → 首音符窗口」；超出预算的远端预热
+ * （尤其高倍下的 `firstTile..+4`）直接让位，避免 `evictOverBudget` 在预取和视口块之间来回互杀。
  *
- * 顺序即队列顺序：视口缺块最先补；预算不足时优先保住播放方向的 `hi+1/hi+2`，
+ * 顺序即队列顺序：视口缺块最先补；预算不足时优先保住当前滚动/播放方向的前瞻块，
  * 而不是把容量花在看不见的远端首音符窗口。视口块即使数量超过预算也全部保留
  * （`evictOverBudget` 另有视口保护，正确性优先于 64MiB 软上限）。
  */
 export function planPrefetchTiles(input: PrefetchPlanInput): number[] {
   const { lo, hi, firstTile, surfaceW, surfaceH, es, dpr, anchorY } = input;
+  const dir = input.scrollDir ?? 1;
   const max = maxTilesForBudget(surfaceW, es, dpr);
   const out: number[] = [];
   const add = (id: number) => {
@@ -462,11 +465,18 @@ export function planPrefetchTiles(input: PrefetchPlanInput): number[] {
   for (let id = lo; id <= hi; id++) {
     if (tileIntersectsViewport(id, es, anchorY, surfaceH) && !out.includes(id)) out.push(id);
   }
-  // 2) 播放滚动方向的前瞻：视口上方 2 块
-  for (let id = hi + 1; id <= hi + 2; id++) add(id);
-  // 3) 视口 padding 内剩余块（近处，优先于远端首音符）
+  // 2) 滚动方向的前瞻 2 块（向上/播放 = hi+1/hi+2；向下回滚 = lo-1/lo-2）
+  if (dir >= 0) {
+    for (let id = hi + 1; id <= hi + 2; id++) add(id);
+  } else {
+    for (let id = lo - 1; id >= lo - 2; id--) add(id);
+  }
+  // 3) 视口 padding 内剩余块（近处，优先于反方向与远端首音符）
   for (let id = lo; id <= hi; id++) add(id);
-  // 4) 全谱首个实体音符窗口（issue 167/179/188）：预算够才加
+  // 4) 另一侧近邻 1 块（预算充足时顺带预热，反向微调即刻命中）
+  if (dir >= 0) add(lo - 1);
+  else add(hi + 1);
+  // 5) 全谱首个实体音符窗口（issue 167/179/188）：预算够才加
   if (firstTile !== null) {
     for (let id = firstTile; id <= firstTile + 4; id++) add(id);
   }
@@ -522,6 +532,7 @@ export function createNoteLayerCache(options: {
   let createTileCanvas: () => any = createTileCanvasDefault;
   const tiles = new Map<number, Tile>();
   let prefetchAfter = 0;
+  let lastScrollDir: 1 | -1 = 1;
   const deferredScrollTiles = new Set<number>();
 
   /** 播放帧 miss / 拖拽未命中 / 预取下一格：paint 后再建，避免同步光栅打进 present。 */
@@ -607,7 +618,10 @@ export function createNoteLayerCache(options: {
       notifyScrollTileReady(id);
       return;
     }
-    const budgetMs = Math.min(2, frameInterval * 0.25);
+    // 播放态严守 2ms/25% 帧预算；暂停态（滚轮/空闲预取）适度放宽至 4ms/35%，减少 setTimeout(0) 跨帧空等（issue 292）。
+    const budgetMs = snap.rc.playing
+      ? Math.min(2, frameInterval * 0.25)
+      : Math.min(4, frameInterval * 0.35);
     void rasterizeBands(inputs, {
       budgetMs,
       isCancelled: () => job.cancelled,
@@ -683,8 +697,11 @@ export function createNoteLayerCache(options: {
   }
 
   function enqueuePlayingTiles(ids: number[], rc: RenderCtx, es: number, delayPrefetch: boolean) {
-    if (delayPrefetch || (rc.playing && prefetchAfter > 0)) {
-      prefetchAfter = delayPrefetch ? performance.now() + PAUSED_PREFETCH_SETTLE_MS : 0;
+    if (delayPrefetch) {
+      prefetchAfter = performance.now() + PAUSED_PREFETCH_SETTLE_MS;
+      cancelPlayTileSchedule();
+    } else if (prefetchAfter > 0 && (rc.playing || (rc.manualScroll === true && rc.manualScrollMode === 'wheel'))) {
+      prefetchAfter = 0;
       cancelPlayTileSchedule();
     }
     if (!rc.playing) {
@@ -718,6 +735,7 @@ export function createNoteLayerCache(options: {
     }
     tiles.clear();
     prefetchAfter = 0;
+    lastScrollDir = 1;
     deferredScrollTiles.clear();
     playingGeometryFallbackPending = false;
     basis = null;
@@ -990,9 +1008,18 @@ export function createNoteLayerCache(options: {
     const { fullInvalidated, geometryFallbackApplied } = reconcileBasisAndNotes(rc, viewIds);
 
     const sameScale = previous?.viewport.scale === es;
+    if (rc.playing) {
+      lastScrollDir = 1;
+    } else if (previous && sameScale && previous.viewport.scrollY !== rc.viewport.scrollY) {
+      // scrollY 减小 = 往谱面后方（高 tileId）滚动；scrollY 增大 = 往开头（低 tileId）回滚
+      lastScrollDir = rc.viewport.scrollY < previous.viewport.scrollY ? 1 : -1;
+    }
     const movedWhilePaused = sameScale && !previous.playing && !rc.playing &&
       previous.viewport.scrollY !== rc.viewport.scrollY;
     const manualScroll = movedWhilePaused && rc.manualScroll === true && !!options.onScrollTileReady;
+    // issue 292：仅拖拽滚动条 / PlayBar（默认 'drag'）走 80ms + 双 rAF 停稳门控；
+    // 常规滚轮（'wheel'）不打断进行中的有效构建，且立即按滚动方向异步分片预取。
+    const isDragScroll = manualScroll && rc.manualScrollMode !== 'wheel';
     // 用户滚动/拖拽才创建冷区预览；pos 几何失效在播放态也启用同款预览。进入播放后持续覆盖未就绪块直到正式瓦片接替。
     const keepPlayingFallback = rc.playing === true && deferredScrollTiles.size > 0 && !fullInvalidated;
     if (!geometryFallbackApplied) {
@@ -1154,7 +1181,8 @@ export function createNoteLayerCache(options: {
       firstTile: rc.playing ? null : firstNonEmptyTileIdOf(rc),
       surfaceW: rc.surface.w, surfaceH: rc.surface.h,
       es, dpr: rc.dpr, anchorY,
-    }), rc, es, manualScroll);
+      scrollDir: lastScrollDir,
+    }), rc, es, isDragScroll);
     // F1：选中/hover 叠加层（瓦片不含选中态，O(选中∩可见) 逐帧绘制，与瓦片 blit 逐像素对齐）
     // issue 67：`|| rc.selectionBox` —— 框选手势期间 selectedItems 还是空的（选区要等 mouseup）、
     // hoverItem 也常为 null，漏了这一项会让"框选实时预览"整个不画（首版就栽在这里）。

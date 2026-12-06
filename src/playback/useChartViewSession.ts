@@ -251,6 +251,31 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [judgeLineOffsetPx]);
 
+  // issue 292：区分普通滚轮滚动（'wheel'）与原生滚动条滑块/轨道拖动（'scrollbar'）。
+  // 在滚动宿主捕获阶段记录非 Ctrl 的 wheel 时间戳，pointerdown / mousedown 时立即清零
+  // （Chromium 点击原生滚动条常只派发 mousedown 而非 pointerdown），
+  // 使后续 300ms 内的滚轮惯性/平滑滚帧走 'wheel'，拖动滑块 100% 走 'scrollbar'（保留 issue 249 停稳门控）。
+  const WHEEL_SCROLL_WINDOW_MS = 300;
+  const lastWheelAtRef = useRef(0);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheelCapture = (ev: WheelEvent) => {
+      if (!ev.ctrlKey) lastWheelAtRef.current = performance.now();
+    };
+    const clearWheelWindow = () => {
+      lastWheelAtRef.current = 0;
+    };
+    el.addEventListener('wheel', onWheelCapture, { passive: true, capture: true });
+    el.addEventListener('pointerdown', clearWheelWindow, { passive: true, capture: true });
+    el.addEventListener('mousedown', clearWheelWindow, { passive: true, capture: true });
+    return () => {
+      el.removeEventListener('wheel', onWheelCapture, { capture: true });
+      el.removeEventListener('pointerdown', clearWheelWindow, { capture: true });
+      el.removeEventListener('mousedown', clearWheelWindow, { capture: true });
+    };
+  }, [containerRef]);
+
   // 滚动条 onScroll：唯一滚动来源；播放中锁定避免双向反馈自锁（ADR-0004 §1 修订）
   const onScrollbarScroll = (e: UIEvent<HTMLDivElement>) => {
     const target = e.target as HTMLDivElement;
@@ -261,7 +286,8 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
     if (maxScroll <= 0 || !canvasRef.current) return;
     if (playback.isPlaying) return;
     const canvasScrollY = scrollModel.scrollTopToCanvasScrollY(scrollTop, maxScroll);
-    canvasRef.current.setScrollY(canvasScrollY, 'scrollbar');
+    const isWheel = lastWheelAtRef.current > 0 && (performance.now() - lastWheelAtRef.current) <= WHEEL_SCROLL_WINDOW_MS;
+    canvasRef.current.setScrollY(canvasScrollY, isWheel ? 'wheel' : 'scrollbar');
     const seconds = scrollModel.secondsForScrollY(canvasScrollY);
     scrollModel.noteScrollObserved(canvasScrollY);
     engine?.seek(seconds);

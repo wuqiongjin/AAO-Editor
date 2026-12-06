@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartGeometry } from '@/src/chart/geometry/ChartGeometry';
 import { PlaybackScrollModel } from '@/src/playback/PlaybackScrollModel';
-import { createNoteLayerCache, TILE_PX, type NoteLayerCache } from '@/src/rendering/pipeline/noteLayerCache';
+import { createNoteLayerCache, planPrefetchTiles, TILE_PX, type NoteLayerCache } from '@/src/rendering/pipeline/noteLayerCache';
 import { renderNotes, renderNotesSteps } from '@/src/rendering/render';
 import { makeCoords } from '@/src/rendering/coords';
 import * as bandGeometry from '@/src/rendering/slideBandGeometry';
@@ -397,5 +397,49 @@ describe('issue 234 · 真实瓦片排水的分片与过期结果隔离', () => 
       while (!gen.next().done) { /* step */ }
     });
     expect(stepRes).toEqual(syncRes);
+  });
+
+  it('issue 292 · 常规滚轮（manualScrollMode: wheel）不等 80ms/双 rAF 且连续滚动不打断进行中的视口构建', async () => {
+    const redraw = vi.fn();
+    cache = createNoteLayerCache({ rasterizeBands: rasterize, onScrollTileReady: redraw });
+    cache.__setCanvasFactoryForTests(canvas);
+    const rc = { ...frame(), playing: false };
+    const model = new PlaybackScrollModel(rc.geometry, 3);
+    const ctx = canvas().getContext();
+    // 先停在 45s 处（tile 0 为冷区）
+    cache.draw(ctx, { ...rc, viewport: { ...rc.viewport, scrollY: model.scrollYForSeconds(45) } });
+
+    // 1) 滚轮进入冷区：不挂 80ms/双 rAF 门控，0ms 即启动异步光栅
+    const scrollY0 = rc.viewport.scrollY;
+    cache.draw(ctx, { ...rc, manualScroll: true, manualScrollMode: 'wheel', viewport: { ...rc.viewport, scrollY: scrollY0 } });
+    vi.advanceTimersByTime(0);
+    expect(rasterize).toHaveBeenCalledOnce();
+    expect(cancelled()).toBe(false);
+
+    // 2) 在光栅未完成时继续滚轮微移（tile 0 仍在视口内）：不取消正在进行的构建
+    cache.draw(ctx, { ...rc, manualScroll: true, manualScrollMode: 'wheel', viewport: { ...rc.viewport, scrollY: scrollY0 - 20 } });
+    expect(cancelled()).toBe(false);
+    await finish();
+    expect(redraw).toHaveBeenCalledOnce();
+    expect(cache.__getTilesForTests().get(0)?.empty).toBe(false);
+  });
+
+  it('issue 292 · planPrefetchTiles 按滚动方向前瞻（向下滚动优先预取 lo-1 / lo-2）', () => {
+    const down = planPrefetchTiles({
+      lo: 5, hi: 6, firstTile: 0,
+      surfaceW: 1367, surfaceH: 694, es: 3, dpr: 1.25,
+      anchorY: 6 * TILE_PX * 3 + 350,
+      scrollDir: -1,
+    });
+    const up = planPrefetchTiles({
+      lo: 5, hi: 6, firstTile: 0,
+      surfaceW: 1367, surfaceH: 694, es: 3, dpr: 1.25,
+      anchorY: 6 * TILE_PX * 3 + 350,
+      scrollDir: 1,
+    });
+    expect(down).toContain(4); // lo - 1
+    expect(down).toContain(3); // lo - 2
+    expect(up).toContain(7);   // hi + 1
+    expect(up).toContain(8);   // hi + 2
   });
 });

@@ -284,6 +284,7 @@
 - **289 原生数字输入统一为两侧 −/+ 步进**（[289](./issues/289-原生数字输入统一为两侧步进.md)，`Type: feature`，resolved / 2026-12-05 实现并锁测，待人工验收视觉与长按手感）—— **改成什么** = `NumberField` 增 `stepper` 变体（32px、− [值] +、隐藏 UA 步进器但保留 `spinbutton` 语义、长按 400ms 后 60ms 连加），替换设置 / 音频 / BeatSnap / SeekStep 四处；预览速度与倍速已有 ± 按钮，只换中间输入、不加第二对。BeatSnap 步进口径下沉 `stepCustomBeatSnapText`，设置行宽度覆写改为三件套自身 136px。
 - **290 崩溃页原生复选框改自绘**（[290](./issues/290-崩溃页原生复选框自绘.md)，`Type: feature`，resolved / 2026-12-05 实现并锁测，待人工验收视觉与真实 Space 切换）—— **改成什么** = 全站唯一 checkbox（崩溃页诊断包附带谱面）改 18px 自绘方块 + 白勾，原生 input 视觉隐藏但保留语义与可访问名。
 - **291 原生 title 提示统一为自绘气泡**（[291](./issues/291-原生title提示统一为自绘气泡.md)，`Type: feature`，open）—— **改成什么** = 新增 `ui/TooltipLayer` 接管现有 `[title]`（悬停先摘 title 防 OS 灰框、300ms 自绘气泡、离开恢复；不改 ~100 处源码、不动 `getByTitle` 测试）；HelpHint / 工具轨只对齐视觉 token，不改各自交互。
+- **292 非播放滚动时 SP 滑条带体材质瞬态跳变**（[292](./issues/292-非播放滚动时SP滑条带体材质瞬态跳变.md)，`Type: bug`，resolved / 2026-12-06 用户验收通过）—— **改成什么** = C 压低 SP 扫描线光栅（`clipCss` 收紧 bbox + `O(H+N)` 单调双指针 + 256 级 LUT + `Uint32Array` 内侧快路径）；A 区分 `'wheel'` 与 `'scrollbar'`/`'playbar'`（滚轮取消停稳门控与打断 + 双向方向前瞻，拖拽保 issue 249 护栏）；B 路 2 将快拖冷区兜底改为全帧共享 50% 低分真 17 点剖面光栅（整帧 1 次脏矩形回写）。
 
 ## Not yet specified
 

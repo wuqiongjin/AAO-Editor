@@ -110,9 +110,11 @@ interface FinalVirtualCanvasProps {
  * 只暴露 Editor 需要让画布【跟随/代执行】的动作与起点标记状态；
  * 秒↔scrollY↔滚动条 的数学全部收敛到 PlaybackScrollModel，不再经此 ref 协议跨组件调用。
  */
+export type ScrollSource = 'scrollbar' | 'wheel' | 'playbar' | 'playback';
+
 export interface FinalVirtualCanvasHandle {
   /** 应用目标 scrollY（画布跟随）：值由 PlaybackScrollModel 计算，画布内部钳制到可滚范围。 */
-  setScrollY: (scrollY: number, source?: 'scrollbar' | 'playbar' | 'playback') => void;
+  setScrollY: (scrollY: number, source?: ScrollSource) => void;
   /** issue 101：播放 RAF 启动/停止时同步打标，避免首帧仍走无预算的静止重建。 */
   setPlaybackActive?: (active: boolean) => void;
   /** issue 213：由外部 rAF 循环或测试注入当前屏幕帧间隔（ms），驱动瓦片调度器按 60Hz/120Hz/144Hz 自适应 */
@@ -288,7 +290,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
     const renderCanvasRef = useRef<() => void>(() => {});
     // 渲染目标（候选 3）：本画布的 surface / dpr / 两层离屏缓存的所有者；surface 或画质变化只 configure，不重建
     const targetRef = useRef<RenderTarget | null>(null);
-    const manualScrollRef = useRef(false);
+    const manualScrollRef = useRef<'drag' | 'wheel' | null>(null);
     useEffect(() => () => { targetRef.current?.noteLayer.reset(); }, []);
     // issue 213：当前物理屏幕帧间隔（默认 16.67ms / 60Hz），由挂载期 rAF 探测与播放循环权威注入
     const frameIntervalRef = useRef<number>(DEFAULT_FRAME_INTERVAL_MS);
@@ -794,7 +796,8 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             noteIcons,
             zoomGesture: performance.now() < zoomGestureUntilRef.current, // 手势期间瓦片只 blit（issue 10）
             playing, // issue 101 / issue 232：播放滚动帧套瓦片重建预算（ref 覆盖 React 首帧竞态）
-            manualScroll: manualScrollRef.current,
+            manualScroll: manualScrollRef.current !== null,
+            manualScrollMode: manualScrollRef.current ?? undefined,
             skinVersion,
             // issue 39：画布显示参数（节奏图示大小/长压线不透明度/同时点击线）
             // issue 51/53 第二轮：轨道颜色主题 + 线形分层开关 + 文字大小系数（进静态层渲染参数）
@@ -803,7 +806,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             // 背景皮肤（issue 29 Q4）：进静态层绘制
             background,
         };
-        manualScrollRef.current = false;
+        manualScrollRef.current = null;
         target.renderFrame(view);
     }, [notes, selectedItems, viewport, gestureSnap, slideBuffer, beatDisplay, armedTool, hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered, skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality, noteIcons, background, curveDraft, curveConfig, bpmEdit, expandedBpmGroupKey, settings.mirrorMode]);
     renderCanvasRef.current = renderCanvas;
@@ -905,11 +908,15 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
 
     // 暴露方法给父组件（候选 1 收窄 + ADR-0008 执行键入口；factory 每次渲染重建 → 闭包恒新）
     useImperativeHandle(ref, () => ({
-        setScrollY: (scrollY: number, source?: 'scrollbar' | 'playbar' | 'playback') => {
+        setScrollY: (scrollY: number, source?: ScrollSource) => {
             const scaledBounds = getScaledVirtualBounds(viewport.scale);
             const offsetVirtual = offsetVirtualY(judgeLineOffsetY, viewport.scale);
             const newScrollY = Math.max(scaledBounds.minY + offsetVirtual, Math.min(scaledBounds.maxY - surf.h / viewport.scale + offsetVirtual, scrollY));
-            manualScrollRef.current = source === 'scrollbar' || source === 'playbar';
+            const moved = Math.abs(scrollYRef.current - newScrollY) >= 1e-9;
+            // 首尾钳制未产生实际位移时不置位 manualScrollRef，避免残留到后续无关重绘
+            manualScrollRef.current = moved
+                ? (source === 'wheel' ? 'wheel' : (source === 'scrollbar' || source === 'playbar' ? 'drag' : null))
+                : null;
             scrollYRef.current = newScrollY;
             if (playbackActiveRef.current) {
                 // issue 198：播放帧同步通知手势内核实时视口，避免框选起点/落点基于陈旧 React viewport 计算出负数
