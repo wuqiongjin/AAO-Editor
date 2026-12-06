@@ -11,7 +11,7 @@ Two of the project hub's creation paths come from the community:
 
 Both let you:
 
-- Search by title, band, or catalog / post ID. The official catalog also filters by band, level range, and difficulties that are actually implemented.
+- Search by title, band, or catalog / post ID. The official catalog also filters by band, level range, and difficulties that are actually implemented. The band filter is a searchable list, and level bounds accept typed numbers (blank means no limit).
 - Preview the audio and check difficulty and level before importing.
 - Use **Import chart along with it** to decide whether chart data comes along: on, you get the chart at the chosen difficulty; off, you get an empty project with audio and cover only.
 

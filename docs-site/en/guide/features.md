@@ -10,13 +10,14 @@ A **chart project** is one song: project info, audio, cover, and multiple charts
 
 - **Continue**: recent projects, sortable by recently opened / recently modified / chart count / name. Click a cover to open project detail.
 - **Four creation paths**: blank, duplicate, import from official chart, import from community chart. The last two need the desktop channel — see the [Bestdori community](./bestdori.md); the web version shows only the first two.
-- **Duplicate**: copies audio, cover, and chart content; chart status resets to unfinished and upload records don't come along.
+- **Duplicate**: copies audio, cover, and chart content; chart status resets to unfinished and upload records don't come along. The source picker supports search and "current / recently modified" filters; click a selected row again to deselect.
 
 **Project detail**
 
 - Manage every chart of the song, inspect cover and audio, and enter each chart's workspace.
 - **Chart status** is derived: no upload record and not marked complete is *unfinished*; marked complete is *completed*; having an upload record is *uploaded*.
 - **The chart itself is read-only once uploaded**: you can view, preview, and play it, but the note-editing entry tells you to **copy this chart** first. A copy carries no status and can be published again. **Difficulty, level and tags** can still be changed from the **Update** dialog in project detail.
+- Reopening a project automatically opens the chart you last worked on (remembered per project).
 - A project keeps at least one chart. Deleting a project also deletes its audio, cover, and all charts, behind a confirmation. Posts already published to the community are unaffected.
 
 ## Editing and slides
@@ -37,8 +38,8 @@ The workspace edits one chart of the current project, featuring a new compact to
 - Delete tool on a middle node turns it into a **hidden node** (the basis of SP segments); on an endpoint it removes the node.
 - Delete tool on a connecting band **splits** the slide at that segment.
 - Slide tool marquee, or Ctrl+E: **combine** selected endpoints into one slide.
-- Mirror tool on a click or marquee: flip the whole slide across the track center.
-- Curve tool: dragging on empty space in tool mode is the **brush** (real-time sampling along the path); Shift+drag marquees instead.
+- Mirror tool on a click or marquee: flips the whole slide across the track center by default (**left-right**). Switch to **top-bottom** in the capsule at the canvas top-left to mirror notes in time while keeping their lanes; the mode is remembered.
+- Curve tool: **press and hold for about 0.2s, then drag** on empty space to use the **brush** (avoids accidental strokes; real-time sampling along the path). With a draft anchor already placed, the second click always places the endpoint at the press point. Shift+drag marquees instead.
 
 **SP curve tool**
 
@@ -63,7 +64,8 @@ The workspace edits one chart of the current project, featuring a new compact to
 
 - The toolbar's **Chart code** opens the entire chart as Bestdori-style JSON, independent of the selection. The **Note code** tool (B; Ctrl+B for the note at the cursor) looks at a single note or segment.
 - Before applying, the code is validated: it must be an array, beat 0 must hold a BPM note, lanes stay within 0–6, BPM can't be 0, directional `direction` / `width` must be valid, and so on. Errors are listed and the apply is refused.
-- Unknown fields and extension data are preserved: they are written back verbatim, so nothing drifts from the community format.
+- When several BPM notes share one beat, the code dialog groups them as a **same-beat BPM group** for editing; **Save as** exports only that group.
+- Unknown fields and extension data are preserved: they are written back verbatim, so nothing drifts from the community format. Applying a full chart no longer reorders notes, and a no-op apply creates no undo entry.
 - Unapplied drafts are never exported. **Save as** writes the original source text when the code hasn't been touched by canvas edits.
 
 **Shortcuts & preferences**
@@ -74,9 +76,9 @@ The workspace edits one chart of the current project, featuring a new compact to
 - Playback controls: `,` rate down and `.` rate up (step through the seven 0.25×–2× presets, stopping at the ends), `;` volume −0.05 and `'` volume +0.05 (clamped to 0–1). Works in both the workspace and the live preview; holding a key does not auto-repeat. Feedback comes from the `1×` readout and the volume slider on the playback bar. If a key was already taken in an older profile, the new function yields to "disabled" — enable it on the Shortcuts page to rebind.
 - Keyboard seek: ← back and → forward (step the playback clock in seconds; factory step is 1s, each side independently 0.1–10). Works in the workspace and live preview; the first step fires on keydown, then after ~300ms it repeats every 50ms. Step sizes are on the gear next to those two shortcut rows; restoring shortcut defaults does not clear them.
 - Beat snap shortcuts: factory number keys **Set to 1/N** (Bestdori mapping: `1`/`2`/`3`/`4`/`6`/`8`/`9`/`0` → 1/1, 1/2, 1/3, 1/4, 1/6, 1/8, 1/12, 1/16; `5`/`7` left free). If a digit was already taken in an older profile, the new function yields to "disabled". **Step Denser**, **Step Sparser**, and **Cycle Favorite Snaps** remain unbound by default; the cycle modal only edits the rotate list — custom 1–192 still uses the top-bar capsule.
-- Note tools: F single, G flick, A skill, S left directional, D right directional, E slide, W curve, R pointer, T delete, Q mirror, V paste.
-- Workspace preferences: slide drag shaping style (smooth curve / triangle bow), scroll direction inversion, 3-tier time precision (0.1s / 0.01s / 0.001s), and independent SE volume control.
-- On macOS the shortcut table shows Ctrl as ⌘ (joined, e.g. ⌘F; physical Control still works). Mirror is shown as ⌃Q: ⌘Q is reserved for quitting the app, so use Control+Q to mirror. Windows and Linux still show Ctrl.
+- Note tools: F single, G flick, A skill, S left directional, D right directional, E slide, W curve, R pointer, T delete, Q mirror (left-right), K mirror (top-bottom), V paste.
+- Workspace preferences: slide drag shaping style (smooth curve / triangle bow), scroll direction inversion, 3-tier time precision (0.1s / 0.01s / 0.001s), and independent SE volume control. Number fields have `+` / `−` buttons (hold to keep stepping); long dropdowns are height-capped and scrollable, and the band filter is a searchable picker.
+- On macOS the shortcut table shows Ctrl as ⌘ (joined, e.g. ⌘F; physical Control still works). Left-right mirror is shown as ⌃Q and top-bottom mirror as ⌘K: ⌘Q is reserved for quitting the app, so use Control+Q for left-right mirror (⌘K / Control+K both work for top-bottom). Windows and Linux still show Ctrl.
 
 ## Preview and chart images
 
@@ -108,8 +110,9 @@ The workspace edits one chart of the current project, featuring a new compact to
 - 1080p or 720p, fixed at 60fps.
 - Format **Auto** prefers MP4 + AAC; if this machine can't encode AAC it falls back to WebM. You can also force MP4 or WebM. Forcing MP4 with only an Opus track warns that some players may not handle it.
 - Audio can be disabled for a silent video.
-- The song-info intro is ~6.75 seconds (7 toggleable items: cover / difficulty / title / artist / song & charter credits, etc.), followed by an ending results screen.
-- Export runs in six phases: prepare assets → mix audio → render frames → encode audio → mux the file → save the file. Audio mixing and audio encoding each have their own progress bar. It can be cancelled midway.
+- The song-info intro is ~6.75 seconds (7 toggleable items: cover / difficulty / title / artist / song & charter credits, etc.), followed by an ending results screen. The intro crowd sound and the ending sound can be switched off separately; BGM and key sounds are unaffected.
+- The save dialog opens before export starts; long charts are encoded and written to disk incrementally to keep memory usage low. Cancelling or failing leaves no partial file behind.
+- Export runs in six phases: prepare assets → mix audio → encode audio → render frames → mux the file → save the file. Audio mixing and audio encoding each have their own progress bar. It can be cancelled midway.
 - Requires WebCodecs. When unsupported, the app suggests the latest Chrome / Edge or the desktop app.
 
 ## Skins and appearance
