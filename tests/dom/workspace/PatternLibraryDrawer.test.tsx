@@ -968,7 +968,10 @@ describe('issue 207 · 渲染隔离与 memo 保护', () => {
     try {
       setup({ seed: [makePattern({ id: 'p1', name: '片段 1' }), makePattern({ id: 'p2', name: '片段 2' })] });
       await waitFor(() => expect(screen.getByText('片段 1')).toBeInTheDocument());
-      expect(observedElements.length).toBe(2);
+      // 挂观察发生在 effect 里：「卡片 DOM 出现」≠「effect 已 flush」。
+      // 列表是异步落库后渲染的，提交后 RTL 的 MutationObserver 微任务就可能先于 React 的
+      // 被动 effect 跑完 —— 机器一忙（CI）读到的就是 0。断言自身也要 waitFor。
+      await waitFor(() => expect(observedElements.length).toBe(2));
     } finally {
       (window as unknown as { IntersectionObserver?: unknown }).IntersectionObserver = originalIO;
     }
