@@ -12,6 +12,7 @@ import {
   TEMPLATE_SCALES,
   TEMPLATE_SCALE_RANGE,
   clampTemplateNumber,
+  resolveTemplateEnvelope,
   resolveTemplateExtra,
   shapeTemplateById,
   snapTemplateRangeValue,
@@ -280,13 +281,17 @@ export default memo(function CurveConfigPanel({
     onChange(nextConfig);
   };
 
-  // 振荡基线是跨模板通用单值：写回配置而非按模板 ID 记 extras；范围/步长在出口就收敛
+  // 振荡基线与包络是跨模板通用单值：写回配置而非按模板 ID 记 extras；范围/白名单在出口就收敛
   const updateExtraParam = (spec: TemplateExtraParamSpec, value: TemplateExtraValue) => {
-    if (spec.key !== 'baseline') {
-      updateExtra(spec.key, value);
+    if (spec.key === 'baseline') {
+      onChange({ ...config, templateBaseline: snapTemplateRangeValue(value, TEMPLATE_BASELINE_RANGE) });
       return;
     }
-    onChange({ ...config, templateBaseline: snapTemplateRangeValue(value, TEMPLATE_BASELINE_RANGE) });
+    if (spec.key === 'envelope') {
+      onChange({ ...config, templateEnvelope: resolveTemplateEnvelope(value) });
+      return;
+    }
+    updateExtra(spec.key, value);
   };
 
   const filteredTemplates = SHAPE_TEMPLATES.filter(

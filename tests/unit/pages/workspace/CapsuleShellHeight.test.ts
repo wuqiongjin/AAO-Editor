@@ -69,5 +69,35 @@ describe('basic-editor 260 · curveSvg 几何路径缓存', () => {
     expect(t2).toBe(t1);
     expect(t3).not.toBe(t1);
     expect(t3.strokePath).not.toBe(t1.strokePath);
+
+    // issue 293：包络、刺宽、震动波形与梳齿织法均进缓存键并产出差异几何
+    const tWidth = buildTemplateSvgPath(tp, 46, 48, {
+      mirrored: false,
+      ampScale: 1,
+      densityScale: 1,
+      extra: { pulseWidth: 12 },
+    });
+    const tEnv = buildTemplateSvgPath(tp, 46, 48, {
+      mirrored: false,
+      ampScale: 1,
+      densityScale: 1,
+      extra: { envelope: 'fade-out' },
+    });
+    expect(tWidth).not.toBe(t1);
+    expect(tWidth.strokePath).not.toBe(t1.strokePath);
+    expect(tEnv).not.toBe(t1);
+    expect(tEnv.strokePath).not.toBe(t1.strokePath);
+
+    const zigzag = shapeTemplateById('zigzag')!;
+    const zSharp = buildTemplateSvgPath(zigzag, 46, 48);
+    const zSmooth = buildTemplateSvgPath(zigzag, 46, 48, { extra: { waveShape: 'smooth' } });
+    expect(zSmooth).not.toBe(zSharp);
+    expect(zSmooth.strokePath).not.toBe(zSharp.strokePath);
+
+    const comb = shapeTemplateById('gluten-comb')!;
+    const cStag = buildTemplateSvgPath(comb, 46, 48);
+    const cAligned = buildTemplateSvgPath(comb, 46, 48, { extra: { combStyle: 'aligned' } });
+    expect(cAligned).not.toBe(cStag);
+    expect(cAligned.strokePath).not.toBe(cStag.strokePath);
   });
 });

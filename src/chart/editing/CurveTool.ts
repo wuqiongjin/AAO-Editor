@@ -15,9 +15,10 @@ import {
 } from './SpanCurve';
 import { CURVE_PRECISIONS, EASING_FAMILIES, EASING_TYPES, type CurvePrecision, type EasingFamily, type EasingType } from './Easing';
 import {
-  TEMPLATE_BASELINE_RANGE, TEMPLATE_CATEGORIES, TEMPLATE_DENSITY_RANGE, TEMPLATE_SCALE_RANGE, clampTemplateNumber,
-  shapeTemplateById, snapTemplateRangeValue, stripDefaultTemplateExtra, templateSupportsAmplitude,
-  templateSupportsBaseline, templateSupportsMirror, type ShapeTemplate,
+  TEMPLATE_BASELINE_RANGE, TEMPLATE_CATEGORIES, TEMPLATE_DENSITY_RANGE, TEMPLATE_ENVELOPES, TEMPLATE_SCALE_RANGE,
+  clampTemplateNumber, shapeTemplateById, snapTemplateRangeValue, stripDefaultTemplateExtra,
+  templateSupportsAmplitude, templateSupportsBaseline, templateSupportsEnvelope, templateSupportsMirror,
+  type ShapeTemplate, type TemplateEnvelope,
 } from './ShapeTemplates';
 import {
   clickOps,
@@ -56,6 +57,9 @@ export interface CurveConfig {
   /** 振荡基线百分比（-200…200，步长 5）：与偏向/幅度/段密同层的**跨模板通用单值**，
    *  切模板不归零；仅声明了 `baseline` 的模板生效。 */
   templateBaseline?: number;
+  /** 通用包络（`flat` / `fade-out` / `fade-in` / `arch`）：与偏向/幅度/段密/基线同层的**跨模板通用单值**，
+   *  切模板不归零；仅无内置固定包络的周期/面筋模板生效。 */
+  templateEnvelope?: TemplateEnvelope;
   templateExtras?: Record<string, Record<string, TemplateExtraValue>>;
   /** 模板页的分类筛选（issue 242）：只影响浏览，不改生效模板；跨会话忠实恢复上次点击的分类 */
   templateCategory?: TemplateCategoryFilter;
@@ -78,6 +82,7 @@ export const DEFAULT_CURVE_CONFIG: CurveConfig = {
   templateScale: 1,
   templateDensity: 1,
   templateBaseline: 0,
+  templateEnvelope: 'flat',
   templateCategory: 'all',
   lastTemplateId: DEFAULT_LAST_TEMPLATE_ID,
 };
@@ -118,9 +123,10 @@ function normalizeTemplateExtras(
     const tp = shapeTemplateById(tplId);
     const ownRaw = asRecord(tplRaw);
     if (!tp || !tp.extraParams?.length || !ownRaw) continue;
-    // extras 只承载模板自有语义：基线的旧键在此剔除（迁移见 resolveTemplateBaseline）
+    // extras 只承载模板自有语义：基线与包络的旧/脏键在此剔除（迁移/单值见 resolveTemplateBaseline & templateEnvelope）
     const own = { ...ownRaw };
     delete own.baseline;
+    delete own.envelope;
     const cleaned = stripDefaultTemplateExtra(tp, own);
     if (cleaned) out[tplId] = cleaned;
   }
@@ -178,6 +184,7 @@ export function normalizeCurveConfig(raw: unknown): CurveConfig {
     templateScale: clampTemplateNumber(o.templateScale, TEMPLATE_SCALE_RANGE, 1),
     templateDensity: clampTemplateNumber(o.templateDensity, TEMPLATE_DENSITY_RANGE, 1),
     templateBaseline: resolveTemplateBaseline(o.templateBaseline, o.templateExtras, templateId),
+    templateEnvelope: pickEnum(TEMPLATE_ENVELOPES, o.templateEnvelope, 'flat'),
     templateCategory: pickEnum(TEMPLATE_CATEGORY_FILTERS, o.templateCategory, 'all'),
     lastTemplateId: resolveLastTemplateId({ lastTemplateId: o.lastTemplateId, templateId }),
     ...(templateExtras ? { templateExtras } : {}),
@@ -186,16 +193,23 @@ export function normalizeCurveConfig(raw: unknown): CurveConfig {
 
 /**
  * 配置 → 模板额外参数视图：面板 / 摘要 / SVG 预览与段参数共用同一份取值口径。
- * 振荡基线是跨模板通用单值，在此投影成 `extra.baseline`；模板自有项（如 `pulsePos`）原样透传。
- * 未声明基线能力的模板不注入该键。
+ * 振荡基线与通用包络是跨模板通用单值，在此投影成 `extra.baseline` / `extra.envelope`；
+ * 模板自有项（如 `pulsePos`、`pulseWidth`、`waveShape`、`combStyle`）原样透传。
+ * 未声明对应能力的模板不注入对应键。
  */
 export function curveConfigExtraView(
   template: ShapeTemplate,
   config: CurveConfig,
 ): Record<string, TemplateExtraValue> | undefined {
   const own = config.templateExtras?.[template.id];
-  if (!templateSupportsBaseline(template)) return own;
-  return { ...own, baseline: config.templateBaseline ?? TEMPLATE_BASELINE_RANGE.defaultValue };
+  const needsBaseline = templateSupportsBaseline(template);
+  const needsEnvelope = templateSupportsEnvelope(template);
+  if (!needsBaseline && !needsEnvelope) return own;
+  return {
+    ...own,
+    ...(needsBaseline ? { baseline: config.templateBaseline ?? TEMPLATE_BASELINE_RANGE.defaultValue } : {}),
+    ...(needsEnvelope ? { envelope: config.templateEnvelope ?? 'flat' } : {}),
+  };
 }
 
 /** 配置 → 段参数（模板优先；S4 起放置/重应用/预览三路共用，保证"所见即所得"） */
@@ -219,7 +233,7 @@ export const spanParamFromCurveConfig = (config: CurveConfig): SpanParam => {
     if (config.templateDensity && config.templateDensity !== 1) param.densityScale = config.templateDensity;
   }
   if (tp) {
-    // 段上仍写 `extra.baseline`：烘焙与旧谱读取只认段参数，配置层单值在此投影
+    // 段上仍写 `extra.baseline` / `extra.envelope`：烘焙与旧谱读取只认段参数，配置层单值在此投影
     const extra = stripDefaultTemplateExtra(tp, curveConfigExtraView(tp, config));
     if (extra) param.extra = extra;
   }
