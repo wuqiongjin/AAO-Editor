@@ -57,8 +57,8 @@ export interface CurveConfig {
   /** 振荡基线百分比（-200…200，步长 5）：与偏向/幅度/段密同层的**跨模板通用单值**，
    *  切模板不归零；仅声明了 `baseline` 的模板生效。 */
   templateBaseline?: number;
-  /** 通用包络（`flat` / `fade-out` / `fade-in` / `arch`）：与偏向/幅度/段密/基线同层的**跨模板通用单值**，
-   *  切模板不归零；仅无内置固定包络的周期/面筋模板生效。 */
+  /** 通用包络（`flat` / `fade-out` / `fade-in`）：与偏向/幅度/段密/基线同层的**跨模板通用单值**，
+   *  切模板不归零；仅无内置固定包络的周期/面筋/锁链模板生效。 */
   templateEnvelope?: TemplateEnvelope;
   templateExtras?: Record<string, Record<string, TemplateExtraValue>>;
   /** 模板页的分类筛选（issue 242）：只影响浏览，不改生效模板；跨会话忠实恢复上次点击的分类 */
@@ -194,7 +194,7 @@ export function normalizeCurveConfig(raw: unknown): CurveConfig {
 /**
  * 配置 → 模板额外参数视图：面板 / 摘要 / SVG 预览与段参数共用同一份取值口径。
  * 振荡基线与通用包络是跨模板通用单值，在此投影成 `extra.baseline` / `extra.envelope`；
- * 模板自有项（如 `pulsePos`、`pulseWidth`、`waveShape`、`combStyle`）原样透传。
+ * 模板自有项（如 `pulsePos`、`pulseWidth`、`waveShape`）原样透传。
  * 未声明对应能力的模板不注入对应键。
  */
 export function curveConfigExtraView(

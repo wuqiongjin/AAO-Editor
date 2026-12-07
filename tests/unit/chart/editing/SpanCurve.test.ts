@@ -799,11 +799,11 @@ describe('issue 225 · mirrorSpanParam & pruneSpanParam 工具函数', () => {
     expect(out.connections.filter((c) => c.hidden).length).toBeGreaterThan(0);
   });
 
-  it('issue 293 · H 镜像保持 envelope / waveShape / pulseWidth / combStyle 不变且几何真镜像', () => {
+  it('issue 293 · H 镜像保持 envelope / waveShape / pulseWidth 不变且几何真镜像', () => {
     const cases: SpanTemplateParam[] = [
       { kind: 'template', templateId: 'zigzag', extra: { baseline: 100, envelope: 'fade-out', waveShape: 'smooth' } },
-      { kind: 'template', templateId: 'pulse', extra: { pulsePos: 25, pulseWidth: 12, envelope: 'arch' } },
-      { kind: 'template', templateId: 'gluten-comb', extra: { envelope: 'fade-in', combStyle: 'aligned' } },
+      { kind: 'template', templateId: 'pulse', extra: { pulsePos: 25, pulseWidth: 12 } },
+      { kind: 'template', templateId: 'chain-square', extra: { baseline: -100, envelope: 'fade-in' } },
     ];
     for (const param of cases) {
       const mirroredParam = mirrorSpanParam(param) as SpanTemplateParam;
@@ -811,7 +811,6 @@ describe('issue 225 · mirrorSpanParam & pruneSpanParam 工具函数', () => {
       expect(mirroredParam.extra?.envelope).toBe(param.extra?.envelope);
       expect(mirroredParam.extra?.waveShape).toBe(param.extra?.waveShape);
       expect(mirroredParam.extra?.pulseWidth).toBe(param.extra?.pulseWidth);
-      expect(mirroredParam.extra?.combStyle).toBe(param.extra?.combStyle);
       if (param.extra?.baseline !== undefined) {
         expect(mirroredParam.extra?.baseline).toBe(-(param.extra.baseline as number));
       }

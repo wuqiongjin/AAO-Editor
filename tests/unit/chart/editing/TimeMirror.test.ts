@@ -534,11 +534,11 @@ describe('issue 270 · 段参数时间反转', () => {
     check({ kind: 'template', templateId: 'chain-alt', precision: 16 }, 1);
     check({ kind: 'template', templateId: 'chain-alt', precision: 16 }, 9 / 8);
 
-    // issue 293：渐弱 ↔ 渐强互换、拱形保持；zigzag 圆滑波形在任意周期数下恒翻 mirrored；pulse 保留 pulseWidth
+    // issue 293：渐弱 ↔ 渐强互换；zigzag 圆滑波形在任意周期数下恒翻 mirrored；pulse 保留 pulseWidth；锁链按单元包络无损翻转
     check({ kind: 'template', templateId: 'zigzag', precision: 16, extra: { envelope: 'fade-out', baseline: 100 } }, 1);
     check({ kind: 'template', templateId: 'zigzag', precision: 16, extra: { envelope: 'fade-in', waveShape: 'smooth' } }, 1);
-    check({ kind: 'template', templateId: 'zigzag', precision: 16, extra: { envelope: 'arch', waveShape: 'smooth' } }, 3 / 4);
-    check({ kind: 'template', templateId: 'pulse', precision: 16, extra: { pulsePos: 20, pulseWidth: 12, envelope: 'fade-out' } }, 1);
+    check({ kind: 'template', templateId: 'zigzag', precision: 16, extra: { waveShape: 'smooth' } }, 3 / 4);
+    check({ kind: 'template', templateId: 'pulse', precision: 16, extra: { pulsePos: 20, pulseWidth: 12 } }, 1);
     check({ kind: 'template', templateId: 'chain-square', precision: 16, extra: { envelope: 'fade-out', baseline: -100 } }, 9 / 8);
     check({ kind: 'template', templateId: 'chain-bead', precision: 16, extra: { envelope: 'fade-in' } }, 1);
     check({ kind: 'template', templateId: 'chain-alt', precision: 16, extra: { envelope: 'fade-out' } }, 1);
@@ -554,9 +554,9 @@ describe('issue 270 · 段参数时间反转', () => {
     });
 
     const revPulse = timeReverseTemplateParam({
-      kind: 'template', templateId: 'pulse', extra: { pulsePos: 20, pulseWidth: 12, envelope: 'fade-in' },
+      kind: 'template', templateId: 'pulse', extra: { pulsePos: 20, pulseWidth: 12 },
     }, 1)!;
-    expect(revPulse.extra).toEqual({ pulsePos: 80, pulseWidth: 12, envelope: 'fade-out' });
+    expect(revPulse.extra).toEqual({ pulsePos: 80, pulseWidth: 12 });
   });
 
   it('5 款非对称模板 + 未知 ID 退自由段（丢弃该段参数，点集仍反转）', () => {

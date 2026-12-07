@@ -197,13 +197,13 @@ describe('issue 179 · 曲线选项胶囊', () => {
     const stepCardAfter = within(form()).getByRole('button', { name: '阶梯' }).querySelector('svg path')?.getAttribute('d');
     expect(stepCardAfter).not.toBe(stepCardBefore);
 
-    // 切换到尖刺：恢复偏向/幅度，并显示包络/位置/刺宽按钮；默认值也占摘要
+    // 切换到尖刺：恢复偏向/幅度，并显示位置/刺宽按钮；默认值也占摘要
     fireEvent.click(within(form()).getByRole('button', { name: '尖刺' }));
     expect(within(form()).getByRole('button', { name: '↰ 左偏' })).toBeInTheDocument();
     const centerBtn = within(form()).getByRole('button', { name: '中段' });
     expect(centerBtn).toHaveAttribute('aria-pressed', 'true');
     const pulseDefault = fullSummary();
-    expect(pulseDefault).toContain('尖刺 · 右偏 · 中 · 标准 · 等幅 · 中段 · 标准');
+    expect(pulseDefault).toContain('尖刺 · 右偏 · 中 · 标准 · 中段 · 标准');
     expect(pulseDefault).not.toContain('50%');
 
     // 点击「起拍」→ 胶囊与卡片 SVG 同步重绘
@@ -212,7 +212,7 @@ describe('issue 179 · 曲线选项胶囊', () => {
     expect(within(form()).getByRole('button', { name: '起拍' })).toHaveAttribute('aria-pressed', 'true');
     expect(pill().querySelector('svg path')?.getAttribute('d')).not.toBe(pulseSvgBefore);
     const pulseStart = fullSummary();
-    expect(pulseStart).toContain('尖刺 · 右偏 · 中 · 标准 · 等幅 · 起拍 · 标准');
+    expect(pulseStart).toContain('尖刺 · 右偏 · 中 · 标准 · 起拍 · 标准');
     expect(pulseStart).not.toContain('0%');
 
     const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY)!).curve as {
@@ -228,7 +228,7 @@ describe('issue 179 · 曲线选项胶囊', () => {
     fireEvent.click(centerAgain);
     expect(centerAgain).toHaveAttribute('aria-pressed', 'true');
     const pulseBack = fullSummary();
-    expect(pulseBack).toContain('尖刺 · 右偏 · 中 · 标准 · 等幅 · 中段 · 标准');
+    expect(pulseBack).toContain('尖刺 · 右偏 · 中 · 标准 · 中段 · 标准');
     expect(pulseBack).not.toContain('50%');
 
     // 切回阶梯：仍记住之前的「直角」
@@ -334,7 +334,7 @@ describe('issue 179 · 曲线选项胶囊', () => {
       templateId: 'pulse', templateParamMode: 'free', templateScale: 1.25, templateDensity: 3.5,
       templateEnvelope: 'fade-out',
       templateExtras: { pulse: { pulsePos: 25, pulseWidth: 18 } },
-    })).toBe('尖刺 · 右偏 · 1.25× · 3.5× · 渐弱 · 25% · 18%');
+    })).toBe('尖刺 · 右偏 · 1.25× · 3.5× · 25% · 18%');
 
     expect(curveConfigSummary({
       family: 'sine', type: 'in', precision: 16,
@@ -364,7 +364,7 @@ describe('issue 179 · 曲线选项胶囊', () => {
       family: 'sine', type: 'in', precision: 16,
       templateId: 'pulse', templateParamMode: 'preset',
       templateExtras: { pulse: { pulsePos: 0 } },
-    })).toBe('尖刺 · 右偏 · 中 · 标准 · 等幅 · 起拍 · 标准');
+    })).toBe('尖刺 · 右偏 · 中 · 标准 · 起拍 · 标准');
     expect(curveConfigSummary({
       family: 'sine', type: 'in', precision: 16,
       templateId: 'zigzag', templateParamMode: 'free', templateScale: 1, templateDensity: 1,
@@ -378,7 +378,7 @@ describe('issue 179 · 曲线选项胶囊', () => {
 
     // 尖刺：位置默认 50% 命中「中段」、刺宽默认 40% 命中「标准」
     expect(curveConfigSummary({ ...base, templateId: 'pulse', templateParamMode: 'preset' }))
-      .toBe('尖刺 · 右偏 · 中 · 标准 · 等幅 · 中段 · 标准');
+      .toBe('尖刺 · 右偏 · 中 · 标准 · 中段 · 标准');
     // 震动条：基线默认 0 命中「居中」
     expect(curveConfigSummary({ ...base, templateId: 'zigzag', templateParamMode: 'preset' }))
       .toBe('震动条 · 右偏 · 中 · 标准 · 居中 · 等幅 · 尖角');
@@ -389,7 +389,7 @@ describe('issue 179 · 曲线选项胶囊', () => {
     expect(curveConfigSummary({
       ...base, templateId: 'pulse', templateParamMode: 'free', templateScale: 1.25,
       templateExtras: { pulse: { pulsePos: 25 } },
-    })).toBe('尖刺 · 右偏 · 1.25× · 1× · 等幅 · 25% · 40%');
+    })).toBe('尖刺 · 右偏 · 1.25× · 1× · 25% · 40%');
     expect(curveConfigSummary({
       ...base, templateId: 'zigzag', templateParamMode: 'free', templateBaseline: -200,
     })).toBe('震动条 · 右偏 · 1× · 1× · -200% · 等幅 · 尖角');
@@ -812,7 +812,7 @@ describe('issue 179 · 曲线选项胶囊', () => {
     }
   });
 
-  it('issue 293 · 7 款支持模板展示包络行并跨模板保留，4 类隐藏模板不展示包络行', () => {
+  it('issue 293 · 5 款支持模板展示 3 档包络行并跨模板保留，尖刺/梳齿/内置包络/平滑/阶梯不展示包络行', () => {
     setup({ curve: { family: 'sine', type: 'in', precision: 16, templateId: 'zigzag' } });
     arm('curve');
     fireEvent.click(pill());
@@ -821,14 +821,16 @@ describe('issue 179 · 曲线选项胶囊', () => {
       templateEnvelope: string;
     };
 
-    for (const label of ['震动条', '尖刺', '面筋·斜纹', '面筋·梳齿', '锁链·方波', '锁链·竹节', '锁链·拉链']) {
+    for (const label of ['震动条', '面筋·斜纹', '锁链·方波', '锁链·竹节', '锁链·拉链']) {
       fireEvent.click(within(form()).getByRole('button', { name: label }));
-      expect(within(form()).getByRole('group', { name: '包络' }), label).toBeInTheDocument();
+      const envGroup = within(form()).getByRole('group', { name: '包络' });
+      expect(envGroup, label).toBeInTheDocument();
+      expect(within(envGroup).queryByRole('button', { name: '拱形' })).not.toBeInTheDocument();
     }
     fireEvent.click(within(form()).getByRole('button', { name: '渐弱' }));
     expect(stored().templateEnvelope).toBe('fade-out');
 
-    for (const label of ['余震条', '面筋·螺旋', '大弧', '阶梯']) {
+    for (const label of ['尖刺', '面筋·梳齿', '余震条', '面筋·螺旋', '大弧', '阶梯']) {
       fireEvent.click(within(form()).getByRole('button', { name: label }));
       expect(within(form()).queryByRole('group', { name: '包络' }), label).not.toBeInTheDocument();
       expect(stored().templateEnvelope).toBe('fade-out');
@@ -838,12 +840,18 @@ describe('issue 179 · 曲线选项胶囊', () => {
     expect(within(form()).getByRole('button', { name: '渐弱' })).toHaveAttribute('aria-pressed', 'true');
   }, 15_000);
 
-  it('issue 293 · 震动波形 / 尖刺刺宽 / 梳齿织法控件写盘与折叠摘要联动', () => {
+  it('issue 293 · 震动波形 / 尖刺刺宽控件写盘、梳齿无织法行，且全参数行（含档位与离散项）双击标签复位默认', () => {
     setup({ curve: { family: 'sine', type: 'in', precision: 16, templateId: 'zigzag', templateEnvelope: 'fade-out' } });
     arm('curve');
     fireEvent.click(pill());
 
     const stored = () => JSON.parse(localStorage.getItem(SETTINGS_KEY)!).curve as {
+      precision: number;
+      templateMirrored: boolean;
+      templateScale: number;
+      templateDensity: number;
+      templateBaseline: number;
+      templateEnvelope: string;
       templateExtras?: Record<string, Record<string, number | string>>;
     };
 
@@ -853,9 +861,39 @@ describe('issue 179 · 曲线选项胶囊', () => {
     expect(pill()).toHaveTextContent('震动条 · 右偏 · 中 · 标准 · 居中 · 渐弱 · 圆滑');
 
     fireEvent.click(pill());
+    // 档位模式下，连续行（幅度/段密/基线）与离散行（偏向/包络/波形）均支持双击参数名复位默认
+    fireEvent.click(within(form()).getByRole('button', { name: '↰ 左偏' }));
+    fireEvent.click(within(form()).getByRole('button', { name: '大' }));
+    fireEvent.click(within(form()).getByRole('button', { name: '稠密' }));
+    fireEvent.click(within(form()).getByRole('button', { name: '贴左' }));
+    expect(stored()).toMatchObject({
+      templateMirrored: true,
+      templateScale: 1.5,
+      templateDensity: 2,
+      templateBaseline: -100,
+      templateEnvelope: 'fade-out',
+    });
+
+    fireEvent.doubleClick(within(form()).getByText('偏向'));
+    expect(stored().templateMirrored).toBe(false);
+    fireEvent.doubleClick(within(form()).getByText('幅度'));
+    expect(stored().templateScale).toBe(1);
+    fireEvent.doubleClick(within(form()).getByText('段密'));
+    expect(stored().templateDensity).toBe(1);
+    fireEvent.doubleClick(within(form()).getByText('基线'));
+    expect(stored().templateBaseline).toBe(0);
+    fireEvent.doubleClick(within(form()).getByText('包络'));
+    expect(stored().templateEnvelope).toBe('flat');
+    fireEvent.doubleClick(within(form()).getByText('波形'));
+    expect(stored().templateExtras?.zigzag).toBeUndefined();
+
+    // 尖刺：刺宽文案为「窄 / 标准 / 宽」，双击刺宽名称复位
     fireEvent.click(within(form()).getByRole('button', { name: '尖刺' }));
-    fireEvent.click(within(form()).getByRole('button', { name: '极窄' }));
+    expect(within(form()).queryByRole('button', { name: '极窄' })).not.toBeInTheDocument();
+    fireEvent.click(within(form()).getByRole('button', { name: '窄' }));
     expect(stored().templateExtras?.pulse).toEqual({ pulseWidth: 12 });
+    fireEvent.doubleClick(within(form()).getByText('刺宽'));
+    expect(stored().templateExtras?.pulse).toBeUndefined();
     fireEvent.click(within(paramModeBar()).getByRole('button', { name: '自由' }));
     const widthSlider = within(form()).getByRole('slider', { name: '刺宽' });
     expect(widthSlider).toHaveAttribute('min', '5');
@@ -863,12 +901,23 @@ describe('issue 179 · 曲线选项胶囊', () => {
     fireEvent.change(widthSlider, { target: { value: '85' } });
     expect(stored().templateExtras?.pulse).toEqual({ pulseWidth: 85 });
 
+    // 面筋·梳齿：还原为无织法/无包络行
     fireEvent.click(within(paramModeBar()).getByRole('button', { name: '档位' }));
     fireEvent.click(within(form()).getByRole('button', { name: '面筋·梳齿' }));
-    expect(within(form()).getByRole('button', { name: '错拍' })).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(within(form()).getByRole('button', { name: '齐拍' }));
-    expect(stored().templateExtras?.['gluten-comb']).toEqual({ combStyle: 'aligned' });
-    fireEvent.click(pill());
-    expect(pill()).toHaveTextContent('面筋·梳齿 · 右偏 · 中 · 标准 · 渐弱 · 齐拍');
+    expect(within(form()).queryByRole('group', { name: '织法' })).not.toBeInTheDocument();
+    expect(within(form()).queryByRole('group', { name: '包络' })).not.toBeInTheDocument();
+
+    // 精度行（平滑模板页与缓动页）均支持双击标签复位至 1/16
+    fireEvent.click(within(form()).getByRole('button', { name: '大弧' }));
+    fireEvent.click(within(form()).getByRole('button', { name: '1/64' }));
+    expect(stored().precision).toBe(64);
+    fireEvent.doubleClick(within(form()).getByText('精度'));
+    expect(stored().precision).toBe(16);
+
+    fireEvent.click(within(form()).getByRole('tab', { name: '缓动函数' }));
+    fireEvent.click(within(form()).getByRole('button', { name: '1/32' }));
+    expect(stored().precision).toBe(32);
+    fireEvent.doubleClick(within(form()).getByText('精度'));
+    expect(stored().precision).toBe(16);
   }, 15_000);
 });
