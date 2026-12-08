@@ -3,6 +3,7 @@ import AppShell from "./layouts/AppShell";
 import { ProviderTree, useConfig } from "./app/ProviderTree";
 import { CrashBoundaryHost } from "./diagnostics/CrashBoundary";
 import ToastHost from "./ui/Toast";
+import TooltipLayer from "./ui/TooltipLayer";
 import { useApplyTheme } from './app/styles/theme';
 import { useApplyChromeTypography } from './app/styles/chromeTypography';
 import { useApplyUiLanguage } from './i18n/useApplyUiLanguage';
@@ -21,6 +22,9 @@ function Root() {
   return (
     <ProviderTree>
       <ThemeSync />
+      {/* 原生 title 接管（票 291）：全仓只挂这一次（与 ThemeSync 同级）。
+          不要塞进 ProviderTree 本身，否则每个 DOM 测试都多一层监听 */}
+      <TooltipLayer />
       {/* 在 App 崩溃壳外面：顶层错误态导出诊断包仍能 toast */}
       <ToastHost />
       {/* 在线版的首次访问说明：挂在壳外一次，桌面运行时自己判掉（票 04） */}

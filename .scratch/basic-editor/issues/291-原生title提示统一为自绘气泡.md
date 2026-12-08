@@ -1,7 +1,7 @@
 # 291 · 原生 title 提示统一为自绘气泡
 
 Type: feature
-Status: open
+Status: resolved（2026-12-07 实现 + 锁测；`npx tsc -b` 与全量 506 文件 / 6188 测全绿；待用户按票面清单人工验收视觉与播放期手感）
 Blocked by: none
 Related: [288](./288-原生下拉统一为可复用Select.md) · 原型 [prototype-native-controls.html](../../../prototype-native-controls.html) 第 05 节 · `src/ui/HelpHint.tsx` · `src/pages/workspace/WorkspaceToolRail.css`
 
@@ -52,3 +52,12 @@ Related: [288](./288-原生下拉统一为可复用Select.md) · 原型 [prototy
 - `HelpHint` 的点击交互、工具轨的快捷键 / 失效规则不改（分别由 issue 39 / 268 定案）。
 - 触摸端长按提示：原生 title 本来就没有，本票不新增。
 - 滑杆 / 单选 / 数字 / 复选另票；原型为丢弃件，289–291 验收后删除。
+
+## Comments
+
+- **2026-12-07 实现**：新增 `src/ui/TooltipLayer.tsx`，在 `App.tsx` 的 `Root()` 里与 `ThemeSync` 同级挂一次。document 级 `pointerover` / `pointerout` / `focusin` / `focusout` 委托：指针命中 `closest('[title]')` 后先摘 title、300ms 后 portal 气泡；离开 / 失焦 / Esc / 滚动 / pointerdown / resize 收起；量气泡后 fixed 定位（上方居中、不足翻下、左右 8px 夹紧、窄视口收 max-width）；`data-tooltip="off"` 跳过。焦点路径只显示气泡、不摘 title；鼠标点击引起的 focus 不弹。MutationObserver 覆盖指针态写回（再摘 + 更新文字）与焦点态文字更新；React 条件移除 title 时收起。
+- **视觉**：`ui.css` 新增 `.ui-tooltip`（bg-elevated / 1px border / shadow-lg / 12px 字 / 8px 圆角 / 尖角）与 `.ui-tooltip-portal`（fixed + `--z-popover` + pointer-events none，无 backdrop-filter，`prefers-reduced-motion` 关动画）。`HelpHint` 气泡复用 `.ui-tooltip`，触发钮加 `data-tooltip="off"`；`WorkspaceToolRail` 的 `.wtr__tip` 对齐同一组 token（位置 / 快捷键仍自己管）。工程信息弹窗里手写的同类「?」钮（`ProjectDialogs.tsx`，与 HelpHint 同构）也一并 opt-out + 复用 `.ui-tooltip`，否则会与全局气泡双弹。
+- **与票面口径的差异**：① `.wtr__tip` 文字色由 `--text` 改为 `--text-muted`、HelpHint padding 由 9/12 改为 7/10，属「对齐公共视觉」的直接结果；② 鼠标点击取焦不弹气泡（`pointerdown` 期间跳过 `focusin`），否则点一下按钮提示就常驻到失焦；③ 8px 圆角是原型定案值，现有 radius token 只有 6 / 10 / 14，已在 CSS 注释登记。
+- **锁测**：`tests/dom/ui/TooltipLayer.test.tsx` 14 例（300ms、摘 / 恢复 title、焦点不摘、Esc 不 preventDefault 且冒泡到 window、滚动 / pointerdown / resize、单枚、opt-out、子元素间移动、指针 / 焦点两种 MutationObserver、卸载恢复、翻转 / 夹紧 / 窄视口 max-width）；`tests/static/TooltipLayerWiring.test.ts` 6 例（Root 单挂与顺序、四类委托 + 300ms、fixed / z-popover / 无 backdrop-filter、HelpHint 与 ProjectDialogs opt-out、工具轨 token）。既有 `getByTitle` 用例未迁移。
+- **验证**：`npx tsc -b` 通过；全量 506 文件 / 6188 测全绿（`PreviewVideoStream.test.ts` 报 2 条 TS `FileHandle` GC 的既有 uncaught error，单跑该文件同样复现，与本次改动无关）；`npm run test:types` 仍只有三处既有无关失败（SlideBandGeometry / NoteSkin / ShortcutIndexFilter）。**未做浏览器人工验收**：亮 / 暗、150% 字号、四边翻转、Dialog 内、播放期、reduced-motion 仍待用户按票面清单验收。
+- **2026-12-07 回修（用户实测）**：`data-tooltip="off"` 原实现把指针事件整只跳过，导致「?」悬停仍弹 OS 原生灰框。现改为**只跳过自绘气泡，`title` 仍先摘除、离开 / 失焦恢复**；opt-out 元素悬停中被键盘聚焦时只还 `title`、不补气泡。DOM 用例 14 → 15（新增「悬停中聚焦不补气泡」）。
