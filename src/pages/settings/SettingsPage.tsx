@@ -25,7 +25,7 @@ import {
   type AppUpdateState,
   type UpdateSource,
 } from '../../app/appUpdate';
-import { toastAppUpdateResult } from '../../app/appUpdateFeedback';
+import { installUpdateActionLabel, toastAppUpdateResult } from '../../app/appUpdateFeedback';
 import CnbMark from '../../ui/CnbMark';
 import { exportDiagnostics, getDiagnosticsExportBridge } from '../../diagnostics/exportDiagnostics';
 import { PRODUCT_LINKS, shortUrl } from '../../app/productLinks';
@@ -138,7 +138,7 @@ function updateStatusText(state: AppUpdateState): string | null {
     return t('update.status.checking');
   }
   if (state.local === 'ready' || state.status === 'ready') {
-    return t('update.status.ready');
+    return t(state.installMode === 'dmg' ? 'update.status.ready.dmg' : 'update.status.ready');
   }
   if (state.remote === 'available' || state.status === 'available') {
     return t('update.status.available');
@@ -232,7 +232,7 @@ function AboutSection({
             <span className="inline-actions">
               {ready ? (
                 <button className="button-primary" type="button" onClick={onInstall}>
-                  <RotateCw size={15} />{t('update.restart')}
+                  <RotateCw size={15} />{installUpdateActionLabel(updateState)}
                 </button>
               ) : null}
               <button

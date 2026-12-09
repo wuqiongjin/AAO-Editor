@@ -163,7 +163,12 @@ registerCommunitySessionIpc(ipcMain, { gateway: communityGateway, store: communi
 registerAppUpdateIpc(ipcMain, createAppUpdater({
     isPackaged: () => app.isPackaged,
     getVersion: () => app.getVersion(),
+    platform: process.platform,
     autoUpdater,
+    pendingUpdateDir: () => path.join(userDataDir(), 'pending-update'),
+    openPath: (targetPath) => shell.openPath(targetPath),
+    quitApp: () => app.quit(),
+    smokeFeedUrl: process.env.AAO_SMOKE_UPDATE_FEED,
     getUpdateSource: () => loadUpdateSourceSync(userDataDir()),
     setUpdateSource: (source) => patchAppStateSync(userDataDir(), { updateSource: source }),
     getReadyVersion: () => loadReadyVersionSync(userDataDir()),

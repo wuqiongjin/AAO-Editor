@@ -21,6 +21,11 @@ on:
           - windows
           - linux
           - all
+      update_smoke:
+        description: '运行 macOS 更新链路冒烟测试并上传截图 (screencapture)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,6 +63,19 @@ jobs:
       # 失败会让本 job 红并阻断 artifact 上传（issue 257 开工确认）
       - name: 无界面冒烟：电源锁 + 系统级 ⌘Q 退出（issue 257）
         run: bash scripts/ci/macos-smoke.sh
+      - name: macOS DMG 更新冒烟 + 截图（release-pipeline 20）
+        if: ${{ inputs.update_smoke != false }}
+        env:
+          AAO_SMOKE_SHOT_DIR: ${{ runner.temp }}/aao-macos-update-smoke-shots
+        run: bash scripts/ci/macos-update-smoke.sh
+      - name: 上传 macOS 更新冒烟截图 (Artifact)
+        if: ${{ always() && inputs.update_smoke != false }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aao-editor-macos-update-smoke-shots
+          path: ${{ runner.temp }}/aao-macos-update-smoke-shots
+          if-no-files-found: ignore
+          retention-days: 7
       - name: 上传 macOS 安装包 (Artifact)
         uses: actions/upload-artifact@v4
         with:

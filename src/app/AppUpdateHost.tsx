@@ -14,6 +14,7 @@ import {
   subscribeAppUpdate,
   type AppUpdateState,
 } from './appUpdate';
+import { installUpdateActionLabel } from './appUpdateFeedback';
 import ReleaseNotes from './ReleaseNotes';
 
 function shouldPrompt(state: AppUpdateState): boolean {
@@ -56,14 +57,16 @@ export default function AppUpdateHost() {
   const needsDownload = feedNeedsDownload(state);
   const downloading = state.local === 'downloading';
   const ready = state.local === 'ready' && !needsDownload && !downloading;
-  const title = ready ? t('update.prompt.title') : t('update.offer.title');
+  const isDmg = state.installMode === 'dmg';
+  const title = ready ? t(isDmg ? 'update.prompt.title.dmg' : 'update.prompt.title') : t('update.offer.title');
+  const readyVars = {
+    current: state.currentVersion,
+    next: state.readyVersion ?? state.availableVersion ?? '',
+  };
   const description = downloading
     ? t('update.status.downloading', { percent: Math.round(state.percent ?? 0) })
     : ready
-      ? t('update.prompt.body', {
-        current: state.currentVersion,
-        next: state.readyVersion ?? state.availableVersion ?? '',
-      })
+      ? t(isDmg ? 'update.prompt.body.dmg' : 'update.prompt.body', readyVars)
       : t('update.offer.body', {
         current: state.currentVersion,
         next: state.availableVersion ?? '',
@@ -82,7 +85,7 @@ export default function AppUpdateHost() {
           <ActionBtn onClick={later}>{t('update.later')}</ActionBtn>
           {ready ? (
             <ActionBtn variant="primary" autoFocus onClick={() => void installAppUpdate()}>
-              {t('update.restart')}
+              {installUpdateActionLabel(state)}
             </ActionBtn>
           ) : (
             <ActionBtn
