@@ -184,8 +184,8 @@ describe('ADR-0021 · 设置页关于', () => {
     fireEvent.click(screen.getByRole('button', { name: '关于' }));
     const check = await screen.findByRole('button', { name: '检查更新' });
     fireEvent.click(check);
-    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith('已是最新。', 'success'));
-    expect(screen.queryAllByText('已是最新。')).toHaveLength(0);
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith('已是最新', 'success'));
+    expect(screen.queryAllByText('已是最新')).toHaveLength(0);
     toastSpy.mockRestore();
   });
 

@@ -8,8 +8,7 @@ describe('仿真场素材的取件路径（release-pipeline 02）', () => {
   it('空态文案说清缺什么，且不承诺成因', () => {
     const zh = JSON.parse(readSource('src/i18n/messages/zh-CN.json')) as Record<string, string>;
     expect(zh['preview.video.assetsMissing']).toContain('加载失败');
-    expect(zh['preview.video.assetsMissing']).toContain('场地');
-    expect(zh['preview.video.assetsMissing']).toContain('背景素材');
+    expect(zh['preview.video.assetsMissing']).toContain('仿真场素材');
 
     const en = JSON.parse(readSource('src/i18n/messages/en.json')) as Record<string, string>;
     expect(en['preview.video.assetsMissing']).toContain('failed to load');

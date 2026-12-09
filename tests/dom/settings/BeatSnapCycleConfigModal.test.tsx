@@ -192,7 +192,7 @@ describe('issue 216 · 常用循环档位配置弹窗 DOM 交互锁测', () => {
     fireEvent.click(switchBtn);
 
     // 唤起改键录制浮层
-    expect(screen.getByText('先按所需的组合键，再按 enter 键。')).toBeInTheDocument();
+    expect(screen.getByText('先按所需的组合键，再按 Enter 键。')).toBeInTheDocument();
     expect(screen.getByText(/循环常用档.*Enter 确认 · Esc 取消/)).toBeInTheDocument();
   });
 

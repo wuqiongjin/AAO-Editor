@@ -190,7 +190,7 @@ describe('票 14 + 18 + 19 + 48 · 设置页社区素材缓存与数据目录块
     expect(size.value).toBe('1024');
 
     // 票 19 独立 hint 文案
-    expect(screen.getByText('超过这个天数没被使用过的素材会被自动清理掉，默认30天。')).toBeInTheDocument();
+    expect(screen.getByText('超过这个天数没被使用过的素材会被自动清理掉，默认 30 天。')).toBeInTheDocument();
     expect(screen.getByText('超过缓存上限数值时，会自动清理缓存。默认 1024MB。')).toBeInTheDocument();
     expect(screen.queryByText('改了下次清扫就按新值算，不用重启')).toBeNull();
 
