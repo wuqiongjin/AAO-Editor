@@ -232,6 +232,9 @@
   border-color: color-mix(in srgb, var(--accent) 36%, transparent);
   color: var(--accent-text);
 }
+.chart-code-modal__gear-svg {
+  display: block;
+}
 .chart-code-modal__gear-rotor {
   transform-origin: 12px 12px;
   transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -274,6 +277,7 @@
 }
 
 .chart-code-modal__cm-host {
+  position: relative;
   flex: 1;
   min-height: 0;
   width: 100%;
@@ -307,12 +311,60 @@
   font-family: var(--font-mono);
   overflow: auto;
 }
+/* 自动换行模式：无横向滚动条，彻底隐藏原生滚动条并由 1:1 指针锁定代理条接管
+   （须同时重置 scrollbar-color: auto，避免 Chromium 121+ 因全局 scrollbar-color 忽略 ::-webkit-scrollbar） */
+.chart-code-modal__cm-host[data-word-wrap="true"] .cm-scroller {
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  scrollbar-color: auto;
+}
+.chart-code-modal__cm-host[data-word-wrap="true"] .cm-scroller::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
 .chart-code-modal__cm-host .cm-content {
   padding: var(--space-3) 0;
   caret-color: var(--text);
 }
 .chart-code-modal__cm-host .cm-line {
   padding: 0 var(--space-3);
+}
+.chart-code-modal__cm-host[data-word-wrap="true"] .cm-line {
+  padding: 0 14px 0 var(--space-3);
+}
+
+/* 1:1 指针锁定的纵向代理滚动条（与 tokens.css 8px 细柄视觉完全一致） */
+.chart-code-modal__vscroll-track {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  bottom: 2px;
+  width: 8px;
+  z-index: 4;
+  user-select: none;
+  touch-action: none;
+  cursor: default;
+}
+.chart-code-modal__vscroll-track[data-visible="false"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.chart-code-modal__vscroll-thumb {
+  position: absolute;
+  top: 0;
+  left: 1px;
+  width: 6px;
+  min-height: 24px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  transition: background-color var(--dur-fast) var(--ease);
+  will-change: transform;
+}
+.chart-code-modal__vscroll-track:hover .chart-code-modal__vscroll-thumb,
+.chart-code-modal__vscroll-track.is-dragging .chart-code-modal__vscroll-thumb {
+  background: color-mix(in srgb, var(--accent) 82%, var(--border-strong));
 }
 .chart-code-modal__cm-host .cm-placeholder {
   color: var(--text-subtle);

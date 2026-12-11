@@ -119,6 +119,7 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText('Bestdori v2')).toBeInTheDocument();
+    expect(dialog.querySelector('svg.chart-code-modal__gear-svg > g.chart-code-modal__gear-rotor')).toBeInTheDocument();
 
     const pill = within(dialog).getByRole('button', { name: '校验通过（点击查看）' });
     expect(pill).toHaveClass('is-ok', 'is-icon-only');
@@ -196,9 +197,11 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
       { type: 'BPM', beat: 0, bpm: 160 },
       { type: 'Single', beat: 1, lane: 2.5 },
     ]);
-    const { cmDom, view } = await openModalAndWaitReady(h);
+    const { host, cmDom, view } = await openModalAndWaitReady(h);
 
-    // 默认自动换行开、行号关
+    // 默认自动换行开、行号关；仅开自动换行时挂载 1:1 指针锁定代理滚动条
+    expect(host).toHaveAttribute('data-word-wrap', 'true');
+    expect(host.querySelector('.chart-code-modal__vscroll-track')).not.toBeNull();
     expect(cmDom.querySelector('.cm-lineWrapping')).not.toBeNull();
     expect(cmDom.querySelector('.cm-lineNumbers')).toBeNull();
 
@@ -221,10 +224,12 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
     expect(cmDom.querySelector('.cm-lineWrapping')).not.toBeNull();
     expect(cmDom.querySelector('.cm-diag-dot--warning')).not.toBeNull();
 
-    // 关闭自动换行，行号仍开
+    // 关闭自动换行，行号仍开，且卸载代理滚动条交还原生滚动条（避免双滚动条）
     const wrapSwitch = within(settingsPopover).getByRole('switch', { name: '自动换行' });
     fireEvent.click(wrapSwitch);
     expect(wrapSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(host).toHaveAttribute('data-word-wrap', 'false');
+    expect(host.querySelector('.chart-code-modal__vscroll-track')).toBeNull();
     expect(cmDom.querySelector('.cm-lineWrapping')).toBeNull();
     expect(cmDom.querySelector('.cm-lineNumbers')).not.toBeNull();
 
@@ -285,7 +290,7 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
 
-  it('非对称防抖时序锁：0ms 零 parse；引入 error 在 200ms 算一次但 750ms 才翻红、期间 Apply 不闪灰；点 Apply 立即结算', async () => {
+  it('非对称防抖时序锁：0ms 零 parse；引入 error 在 200ms 算一次但 800ms 才翻红、期间 Apply 不闪灰；点 Apply 立即结算', async () => {
     const h = setupModal([
       { type: 'BPM', beat: 0, bpm: 160 },
       { type: 'Single', beat: 1, lane: 2 },
@@ -312,9 +317,15 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
     expect(screen.getByText('输入中…')).toBeInTheDocument();
     expect(applyBtn).toBeEnabled();
 
-    // 再过 550ms（合计 750ms）：翻红提交，且零二次 parse
+    // 再过 599ms（合计 799ms）：仍不翻红
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(550);
+      await vi.advanceTimersByTimeAsync(599);
+    });
+    expect(screen.getByText('输入中…')).toBeInTheDocument();
+
+    // 再过 1ms（合计 800ms）：翻红提交，且零二次 parse
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
     });
     expect(parseSpy).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: /1 处错误/ })).toHaveClass('is-error');

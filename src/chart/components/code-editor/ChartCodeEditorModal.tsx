@@ -33,7 +33,6 @@ import {
     Download,
     RefreshCw,
     RotateCcw,
-    Settings,
     X,
     XCircle,
 } from "lucide-react";
@@ -86,7 +85,7 @@ const LazyCodeMirrorBox = lazy(() => import('./CodeMirrorBox'));
 
 /** 诊断浮层首屏渲染上限（避免超脏大谱把浮层列表撑死，药丸仍报真实总数） */
 const MAX_VISIBLE_DIAGNOSTICS = 100;
-/** 防抖短窗口基线常量（200ms 短窗口 + 550ms 延迟提交） */
+/** 防抖短窗口基线常量（200ms 修复即时转绿 + 600ms 错误延期 = 800ms 报错延迟） */
 const VALIDATE_DEBOUNCE_MS = SHORT_VALIDATE_DEBOUNCE_MS;
 /** 空闲调度兜底：requestIdleCallback 若长期没空档，最多等这么久也一定要填充文本 */
 const IDLE_TIMEOUT_MS = 300;
@@ -189,7 +188,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     const diagnosticCtxRef = useRef(diagnosticCtx);
     diagnosticCtxRef.current = diagnosticCtx;
 
-    // 校验调度器（两段提交非对称静默防抖：200ms 算一次；引入新 error 持 550ms 后提交；Apply 立即结算）
+    // 校验调度器（两段提交非对称静默防抖：200ms 算一次；仍有 error 持 +600ms 合计 800ms 后提交；修复转绿 200ms 立即提交；Apply 立即结算）
     const scheduler = useMemo(() => createValidationScheduler<DiagnosticReport>({
         onPendingChange: setIsPendingValidation,
         onCommit: (nextReport) => {
@@ -730,7 +729,23 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                     title={t('chartCode.settings')}
                     onClick={() => setOpenPopover((prev) => (prev === 'settings' ? null : 'settings'))}
                 >
-                    <Settings size={16} className="chart-code-modal__gear-rotor" aria-hidden="true" />
+                    <svg
+                        className="chart-code-modal__gear-svg"
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                    >
+                        <g className="chart-code-modal__gear-rotor">
+                            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+                            <circle cx="12" cy="12" r="3" />
+                        </g>
+                    </svg>
                 </button>
 
                 <button

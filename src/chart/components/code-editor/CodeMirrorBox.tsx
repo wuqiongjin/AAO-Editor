@@ -7,6 +7,7 @@ import {
   useEffect,
   useImperativeHandle,
   useRef,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
   Compartment,
@@ -38,6 +39,20 @@ const FONT_PRESETS: Record<CodeEditorFontSize, { fs: number; lh: number }> = {
 };
 
 const TAB_SPACES = '    ';
+const MIN_VSCROLL_THUMB_PX = 24;
+
+function calcVScrollThumb(trackHeight: number, clientHeight: number, scrollHeight: number) {
+  const maxScroll = Math.max(0, scrollHeight - clientHeight);
+  if (trackHeight <= 0 || clientHeight <= 0 || maxScroll <= 1) {
+    return { visible: false as const, thumbHeight: 0, maxThumbTop: 0, maxScroll: 0 };
+  }
+  const thumbHeight = Math.max(
+    MIN_VSCROLL_THUMB_PX,
+    Math.min(trackHeight, (clientHeight / scrollHeight) * trackHeight),
+  );
+  const maxThumbTop = Math.max(0, trackHeight - thumbHeight);
+  return { visible: true as const, thumbHeight, maxThumbTop, maxScroll };
+}
 
 class DiagDotMarker extends GutterMarker {
   readonly severity: DiagnosticSeverity;
@@ -158,6 +173,24 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const vTrackRef = useRef<HTMLDivElement>(null);
+  const vThumbRef = useRef<HTMLDivElement>(null);
+  const scrollDragRef = useRef<{
+    active: boolean;
+    offsetY: number;
+    frac: number;
+    pointerId: number;
+    settleRaf: number | null;
+    lastAppliedMaxScroll: number;
+  }>({
+    active: false,
+    offsetY: 0,
+    frac: 0,
+    pointerId: -1,
+    settleRaf: null,
+    lastAppliedMaxScroll: -1,
+  });
+  const syncScrollThumbRef = useRef<() => void>(() => {});
 
   const compartmentsRef = useRef<{
     wrap: Compartment;
@@ -174,6 +207,9 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
   onCursorChangeRef.current = onCursorChange;
   const normalizeOnPasteRef = useRef(normalizeOnPaste);
   normalizeOnPasteRef.current = normalizeOnPaste;
+  const wordWrapRef = useRef(wordWrap);
+  wordWrapRef.current = wordWrap;
+  const appliedWordWrapRef = useRef(wordWrap);
   const suppressChangeRef = useRef(false);
 
   useEffect(() => {
@@ -240,6 +276,9 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
             const lineInfo = update.state.doc.lineAt(head);
             onCursorChangeRef.current?.(lineInfo.number, head - lineInfo.from + 1);
           }
+          if (update.docChanged || update.geometryChanged || update.heightChanged) {
+            syncScrollThumbRef.current();
+          }
         }),
       ],
     });
@@ -247,12 +286,70 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
 
+    const scroller = view.scrollDOM;
+    const dragState = scrollDragRef.current;
+    let scrollSyncRaf: number | null = null;
+
+    const applyScrollThumb = () => {
+      if (!wordWrapRef.current) return;
+      const track = vTrackRef.current;
+      const thumb = vThumbRef.current;
+      if (!track || !thumb) return;
+      const m = calcVScrollThumb(track.clientHeight, scroller.clientHeight, scroller.scrollHeight);
+      if (!m.visible) {
+        track.dataset.visible = 'false';
+        return;
+      }
+      track.dataset.visible = 'true';
+      const frac = dragState.active
+        ? dragState.frac
+        : Math.max(0, Math.min(1, scroller.scrollTop / m.maxScroll));
+      const thumbTop = frac * m.maxThumbTop;
+      thumb.style.height = `${m.thumbHeight}px`;
+      thumb.style.transform = `translate3d(0, ${thumbTop}px, 0)`;
+
+      // 拖拽期间若 CM6 测量换行导致 scrollHeight 变化，用同 frac 温和对齐 scrollTop（不移动手里的滑块）
+      if (dragState.active && Math.abs(m.maxScroll - dragState.lastAppliedMaxScroll) > 2) {
+        dragState.lastAppliedMaxScroll = m.maxScroll;
+        scroller.scrollTop = dragState.frac >= 0.999 ? m.maxScroll : dragState.frac * m.maxScroll;
+      }
+    };
+
+    syncScrollThumbRef.current = () => {
+      if (scrollSyncRaf !== null) return;
+      scrollSyncRaf = requestAnimationFrame(() => {
+        scrollSyncRaf = null;
+        applyScrollThumb();
+      });
+    };
+
+    const onNativeScroll = () => {
+      if (dragState.active) {
+        // 拖拽中 CM6 异步测量可能会改写 scrollHeight，保持滑块锁定指针的同时同步新比例
+        syncScrollThumbRef.current();
+        return;
+      }
+      applyScrollThumb();
+    };
+    scroller.addEventListener('scroll', onNativeScroll, { passive: true });
+
+    const resizeObs = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => { applyScrollThumb(); })
+      : null;
+    resizeObs?.observe(scroller);
+    resizeObs?.observe(view.contentDOM);
+    applyScrollThumb();
+
     // 初始通知一次光标位置
     const head = view.state.selection.main.head;
     const lineInfo = view.state.doc.lineAt(head);
     onCursorChangeRef.current?.(lineInfo.number, head - lineInfo.from + 1);
 
     return () => {
+      if (scrollSyncRaf !== null) cancelAnimationFrame(scrollSyncRaf);
+      if (dragState.settleRaf !== null) cancelAnimationFrame(dragState.settleRaf);
+      scroller.removeEventListener('scroll', onNativeScroll);
+      resizeObs?.disconnect();
       view.destroy();
       viewRef.current = null;
       compartmentsRef.current = null;
@@ -265,9 +362,29 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     const view = viewRef.current;
     const comp = compartmentsRef.current;
     if (!view || !comp) return;
+    if (appliedWordWrapRef.current === wordWrap) return;
+    appliedWordWrapRef.current = wordWrap;
+    if (!wordWrap) {
+      const drag = scrollDragRef.current;
+      drag.active = false;
+      drag.pointerId = -1;
+      if (drag.settleRaf !== null) {
+        cancelAnimationFrame(drag.settleRaf);
+        drag.settleRaf = null;
+      }
+    }
+    // 先采集视口顶部锚点快照（绝对 scrollTop 目标），避免自动换行关闭导致文档变矮时
+    // CM6 默认相对差值补偿与浏览器 scrollTop 截断叠加而弹回顶部
+    const snapshot = view.scrollSnapshot();
     view.dispatch({
-      effects: comp.wrap.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+      effects: [
+        comp.wrap.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+        snapshot,
+      ],
     });
+    if (wordWrap) {
+      syncScrollThumbRef.current();
+    }
   }, [wordWrap]);
 
   useEffect(() => {
@@ -356,7 +473,112 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     },
   }), [initialText]);
 
-  return <div ref={hostRef} className="chart-code-modal__cm-host" data-testid="chart-code-cm-host" />;
+  const applyThumbPointer = (clientY: number) => {
+    const view = viewRef.current;
+    const track = vTrackRef.current;
+    const thumb = vThumbRef.current;
+    if (!view || !track || !thumb) return;
+    const scroller = view.scrollDOM;
+    const trackRect = track.getBoundingClientRect();
+    const m = calcVScrollThumb(trackRect.height, scroller.clientHeight, scroller.scrollHeight);
+    if (!m.visible) return;
+
+    const drag = scrollDragRef.current;
+    const clampedTop = Math.max(0, Math.min(m.maxThumbTop, clientY - trackRect.top - drag.offsetY));
+    const frac = m.maxThumbTop > 0 ? clampedTop / m.maxThumbTop : 0;
+
+    drag.frac = frac;
+    drag.lastAppliedMaxScroll = m.maxScroll;
+    thumb.style.height = `${m.thumbHeight}px`;
+    thumb.style.transform = `translate3d(0, ${clampedTop}px, 0)`;
+    scroller.scrollTop = frac >= 0.999 ? m.maxScroll : frac * m.maxScroll;
+  };
+
+  const handleTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const view = viewRef.current;
+    const track = vTrackRef.current;
+    const thumb = vThumbRef.current;
+    if (!view || !track || !thumb) return;
+    event.preventDefault();
+
+    const scroller = view.scrollDOM;
+    const trackRect = track.getBoundingClientRect();
+    const thumbRect = thumb.getBoundingClientRect();
+    const m = calcVScrollThumb(trackRect.height, scroller.clientHeight, scroller.scrollHeight);
+    if (!m.visible) return;
+
+    const hitThumb = event.target === thumb
+      || (event.clientY >= thumbRect.top && event.clientY <= thumbRect.bottom);
+    const offsetY = hitThumb
+      ? event.clientY - thumbRect.top
+      : m.thumbHeight / 2;
+
+    const drag = scrollDragRef.current;
+    drag.active = true;
+    drag.offsetY = offsetY;
+    drag.pointerId = event.pointerId;
+    drag.lastAppliedMaxScroll = m.maxScroll;
+    track.classList.add('is-dragging');
+    track.setPointerCapture?.(event.pointerId);
+    applyThumbPointer(event.clientY);
+  };
+
+  const handleTrackPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = scrollDragRef.current;
+    if (!drag.active || drag.pointerId !== event.pointerId) return;
+    applyThumbPointer(event.clientY);
+  };
+
+  const finishTrackDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = scrollDragRef.current;
+    if (!drag.active || drag.pointerId !== event.pointerId) return;
+    drag.active = false;
+    drag.pointerId = -1;
+    const track = vTrackRef.current;
+    track?.classList.remove('is-dragging');
+    if (track?.hasPointerCapture?.(event.pointerId)) {
+      track.releasePointerCapture(event.pointerId);
+    }
+    // 松手后补一帧终态对齐（如拖到底部或折叠换行测完后的最终比例）
+    if (drag.settleRaf !== null) cancelAnimationFrame(drag.settleRaf);
+    const settledFrac = drag.frac;
+    drag.settleRaf = requestAnimationFrame(() => {
+      drag.settleRaf = null;
+      const view = viewRef.current;
+      if (!view) return;
+      const scroller = view.scrollDOM;
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      if (settledFrac >= 0.999) {
+        scroller.scrollTop = maxScroll;
+      }
+      syncScrollThumbRef.current();
+    });
+  };
+
+  return (
+    <div
+      ref={hostRef}
+      className="chart-code-modal__cm-host"
+      data-testid="chart-code-cm-host"
+      data-word-wrap={wordWrap ? 'true' : 'false'}
+    >
+      {wordWrap && (
+        <div
+          ref={vTrackRef}
+          className="chart-code-modal__vscroll-track"
+          data-visible="false"
+          aria-hidden="true"
+          onPointerDown={handleTrackPointerDown}
+          onPointerMove={handleTrackPointerMove}
+          onPointerUp={finishTrackDrag}
+          onPointerCancel={finishTrackDrag}
+        >
+          <div ref={vThumbRef} className="chart-code-modal__vscroll-thumb" />
+        </div>
+      )}
+    </div>
+  );
 });
 
 export default CodeMirrorBox;

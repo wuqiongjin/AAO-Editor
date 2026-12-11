@@ -14,7 +14,7 @@ describe('issue 296 · 两段提交非对称静默防抖调度器', () => {
     vi.useRealTimers();
   });
 
-  test('引入新 error：0ms 不同步跑；200ms 算一次且保持 pending 不亮红；750ms 提交且无二次计算', () => {
+  test('引入新 error：0ms 不同步跑；200ms 算一次且保持 pending 不亮红；800ms 提交且无二次计算', () => {
     const onPendingChange = vi.fn();
     const onCommit = vi.fn();
     const scheduler = createValidationScheduler<{ errorCount: number; tag: string }>({
@@ -30,22 +30,44 @@ describe('issue 296 · 两段提交非对称静默防抖调度器', () => {
     expect(onPendingChange).toHaveBeenLastCalledWith(true);
     expect(onCommit).not.toHaveBeenCalled();
 
-    // 200ms 到点：只算一次，因 errorCount (1) > prev (0)，暂不提交、仍 pending
+    // 200ms 到点：只算一次，因 errorCount (1) >= prev (0)，暂不提交、仍 pending
     vi.advanceTimersByTime(SHORT_VALIDATE_DEBOUNCE_MS);
     expect(run).toHaveBeenCalledTimes(1);
     expect(onCommit).not.toHaveBeenCalled();
     expect(onPendingChange).toHaveBeenLastCalledWith(true);
 
-    // 200ms + 549ms：尚未提交
+    // 200ms + 599ms（合计 799ms）：尚未提交
     vi.advanceTimersByTime(ERROR_HOLD_EXTRA_MS - 1);
     expect(onCommit).not.toHaveBeenCalled();
 
-    // 再过 1ms（合计 750ms）：提交已算好的结果，且零二次计算
+    // 再过 1ms（合计 800ms）：提交已算好的结果，且零二次计算
     vi.advanceTimersByTime(1);
     expect(run).toHaveBeenCalledTimes(1);
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(onCommit).toHaveBeenCalledWith({ errorCount: 1, tag: 'err-1' });
     expect(onPendingChange).toHaveBeenLastCalledWith(false);
+  });
+
+  test('错误尚未修完但仍在输入（1 -> 1）：同样享 800ms 延迟，避免 200ms 停顿反复翻红', () => {
+    const onPendingChange = vi.fn();
+    const onCommit = vi.fn();
+    const scheduler = createValidationScheduler<{ errorCount: number; tag: string }>({
+      onPendingChange,
+      onCommit,
+      initialErrorCount: 1,
+    });
+
+    const runStillBad = vi.fn(() => ({ errorCount: 1, tag: 'still-bad' }));
+    scheduler.schedule(runStillBad);
+
+    vi.advanceTimersByTime(SHORT_VALIDATE_DEBOUNCE_MS);
+    expect(runStillBad).toHaveBeenCalledTimes(1);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onPendingChange).toHaveBeenLastCalledWith(true);
+
+    vi.advanceTimersByTime(ERROR_HOLD_EXTRA_MS);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith({ errorCount: 1, tag: 'still-bad' });
   });
 
   test('无新增 error（保持合法 / 仅 warning 变动 / 错误修复转绿）：200ms 即时提交正反馈', () => {

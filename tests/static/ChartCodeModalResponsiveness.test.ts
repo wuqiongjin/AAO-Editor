@@ -72,3 +72,25 @@ describe('谱面代码弹窗 · 输入校验走非对称防抖（打字停手后
     expect(apply).toMatch(/scheduler\.flushNow\(\(\)\s*=>\s*runDiagnostics\(currentText\)\)/);
   });
 });
+
+describe('谱面代码弹窗 · 滚动条唯一性与自然断行护栏（issue 296）', () => {
+  const modalCss = stripComments(readSource('src/chart/components/code-editor/ChartCodeEditorModal.css'));
+
+  it('自动换行态彻底隐藏原生滚动条（同时写 scrollbar-width: none 与 scrollbar-color: auto 防 Chromium 121+ 双滚动条）', () => {
+    const wrapRule = modalCss.match(/\.chart-code-modal__cm-host\[data-word-wrap="true"\]\s+\.cm-scroller\s*\{([^}]*)\}/);
+    expect(wrapRule).not.toBeNull();
+    expect(wrapRule![1]).toMatch(/scrollbar-width:\s*none/);
+    expect(wrapRule![1]).toMatch(/scrollbar-color:\s*auto/);
+    expect(modalCss).toMatch(/\.chart-code-modal__cm-host\[data-word-wrap="true"\]\s+\.cm-scroller::-webkit-scrollbar\s*\{[^}]*display:\s*none/);
+  });
+
+  it('不对 .cm-lineWrapping 强加 word-break: break-all，保持自然词/标点断点换行', () => {
+    expect(modalCss).not.toMatch(/word-break:\s*break-all/);
+  });
+
+  it('切换自动换行时携带 scrollSnapshot 锚定当前阅读行，防止关换行时弹回顶部', () => {
+    const cmBox = stripComments(readSource('src/chart/components/code-editor/CodeMirrorBox.tsx'));
+    expect(cmBox).toMatch(/view\.scrollSnapshot\(\)/);
+    expect(cmBox).toMatch(/comp\.wrap\.reconfigure\([\s\S]*snapshot/);
+  });
+});
