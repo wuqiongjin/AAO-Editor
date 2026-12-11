@@ -20,9 +20,9 @@ describe('谱面代码弹窗 · 打开两段式（不得同步跑全量序列化
     expect(code).toMatch(/import\s*\{\s*scheduleIdle\s*\}\s*from\s*'\.\.\/\.\.\/editing\/IdleSchedule'/);
     expect(code).toMatch(/idleCancelRef\.current\s*=\s*scheduleIdle\(/);
     expect(code).toMatch(/startTransition\(\(\)\s*=>\s*\{\s*\n\s*resetDraft\(/);
-    // 空壳状态真正被用在三处：占位符 / 只读 / 禁用应用
+    // 空壳状态真正被用在三处：占位符 / 只读 / 禁用应用（readOnly 同步尊重只读谱锁）
     expect(code).toMatch(/setGenerating\(true\)/);
-    expect(code).toMatch(/readOnly=\{generating\}/);
+    expect(code).toMatch(/readOnly=\{generating \|\| Boolean\(readOnly\)\}/);
     expect(code).toMatch(/placeholder=\{generating \? t\('chartCode\.generating'\)/);
     expect(code).toMatch(/disabled=\{!report\.ok \|\| generating\}/);
     // 挂了取消：target 变化 / 卸载时不留下"回头覆盖新视图"的任务
@@ -88,9 +88,11 @@ describe('谱面代码弹窗 · 滚动条唯一性与自然断行护栏（issue 
     expect(modalCss).not.toMatch(/word-break:\s*break-all/);
   });
 
-  it('切换自动换行时携带 scrollSnapshot 锚定当前阅读行，防止关换行时弹回顶部', () => {
+  it('切换自动换行时携带 scrollSnapshot 锚定当前阅读行，防止关换行时弹回顶部；保持只读 Tab/Paste 守卫与按需引用', () => {
     const cmBox = stripComments(readSource('src/chart/components/code-editor/CodeMirrorBox.tsx'));
     expect(cmBox).toMatch(/view\.scrollSnapshot\(\)/);
     expect(cmBox).toMatch(/comp\.wrap\.reconfigure\([\s\S]*snapshot/);
+    expect(cmBox).not.toMatch(/@codemirror\/lang-json/);
+    expect(cmBox).toMatch(/if \(view\.state\.readOnly\) return false/);
   });
 });

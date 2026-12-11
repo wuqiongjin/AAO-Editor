@@ -59,6 +59,13 @@
   --warning-text: #8a4d00;
   --success: #1a9e6b;
 
+  /* ---- 谱面代码编辑器语法着色（issue 297，跨色相高区分度，避开红黄诊断色） ---- */
+  --syntax-key: #0550ae;
+  --syntax-string: #15803d;
+  --syntax-number: #a21caf;
+  --syntax-bool: #0e7490;
+  --syntax-punct: #6e7781;
+
   /* ---- 谱面画布（固定深色，两主题一致） ---- */
   --canvas-bg: #0c0e11;
   --canvas-border: #20242b;
@@ -175,6 +182,12 @@
   --warning-soft: rgba(245, 166, 35, 0.14);
   --warning-text: #fcd589;
   --success: #34c48e;
+
+  --syntax-key: #79c0ff;
+  --syntax-string: #7ee787;
+  --syntax-number: #f0abfc;
+  --syntax-bool: #22d3ee;
+  --syntax-punct: #6e7681;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4), 0 2px 4px rgba(0, 0, 0, 0.3);

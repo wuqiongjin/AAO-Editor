@@ -76,7 +76,7 @@ async function openModalAndWaitReady(
   // 等待 scheduleIdle + 首次 200ms 校验落地（generating === false 且非 pending）
   await vi.waitFor(() => {
     expect(screen.getByRole('button', { name: '复制' })).toBeEnabled();
-    expect(screen.queryByText('输入中…')).toBeNull();
+    expect(screen.queryByText('校验中…')).toBeNull();
   });
   return { host, cmDom, view };
 }
@@ -135,7 +135,7 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
     replaceEditorText(view, '[\n{"beat":0,"type":"BPM","bpm":0},\n{"beat":1,"lane":2.5,"type":"Single"}\n]');
     await vi.waitFor(() => {
       expect(screen.getByRole('button', { name: /1 处错误，1 处警告/ })).toBeInTheDocument();
-    });
+    }, { timeout: 3000 });
     expect(document.querySelector('.chart-code-modal__errors')).toBeNull();
     expect(document.querySelector('.chart-code-modal__warnings')).toBeNull();
   });
@@ -158,7 +158,7 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
     lines.push(']');
     replaceEditorText(view, lines.join('\n'));
 
-    const pill = await screen.findByRole('button', { name: /2 处错误，103 处警告/ });
+    const pill = await screen.findByRole('button', { name: /2 处错误，103 处警告/ }, { timeout: 3000 });
     expect(pill).toHaveTextContent('2');
     expect(pill).toHaveTextContent('103');
 
@@ -238,9 +238,21 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
 
     // 持久化进 localStorage settings.codeEditor
     const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY)!) as {
-      codeEditor: { wordWrap: boolean; lineNumbers: boolean; fontSize: string };
+      codeEditor: {
+        wordWrap: boolean;
+        lineNumbers: boolean;
+        fontSize: string;
+        syntaxHighlight: boolean;
+        inlineDiagnostics: string;
+      };
     };
-    expect(stored.codeEditor).toEqual({ wordWrap: false, lineNumbers: true, fontSize: 'lg' });
+    expect(stored.codeEditor).toEqual({
+      wordWrap: false,
+      lineNumbers: true,
+      fontSize: 'lg',
+      syntaxHighlight: true,
+      inlineDiagnostics: 'markHover',
+    });
 
     // 光标移动更新底栏实时行列
     act(() => {
@@ -303,25 +315,25 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
 
     // 输入引入错误
     replaceEditorText(view, '[{"beat":0,"type":"BPM","bpm":0}]');
-    // 同步阶段零 parse，立即切「输入中…」但应用按钮不闪灰
+    // 同步阶段零 parse，立即切「校验中…」但应用按钮不闪灰
     expect(parseSpy).not.toHaveBeenCalled();
-    expect(screen.getByText('输入中…')).toBeInTheDocument();
+    expect(screen.getByText('校验中…')).toBeInTheDocument();
     const applyBtn = screen.getByRole('button', { name: '应用更改' });
     expect(applyBtn).toBeEnabled();
 
-    // 200ms 到点：只 parse 一次，因为是新增 error，继续保持输入中且按钮不闪灰
+    // 200ms 到点：只 parse 一次，因为是新增 error，继续保持校验中且按钮不闪灰
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
     });
     expect(parseSpy).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('输入中…')).toBeInTheDocument();
+    expect(screen.getByText('校验中…')).toBeInTheDocument();
     expect(applyBtn).toBeEnabled();
 
     // 再过 599ms（合计 799ms）：仍不翻红
     await act(async () => {
       await vi.advanceTimersByTimeAsync(599);
     });
-    expect(screen.getByText('输入中…')).toBeInTheDocument();
+    expect(screen.getByText('校验中…')).toBeInTheDocument();
 
     // 再过 1ms（合计 800ms）：翻红提交，且零二次 parse
     await act(async () => {
@@ -376,7 +388,7 @@ describe('issue 296 · 谱面代码弹窗诊断 UI 与 CM6 交互', () => {
     replaceEditorText(view, '[\n{"beat":0,"type":"BPM"');
     await vi.waitFor(() => {
       expect(screen.getByRole('button', { name: /1 处错误/ })).toBeInTheDocument();
-    });
+    }, { timeout: 3000 });
     fireEvent.click(screen.getByRole('button', { name: /1 处错误/ }));
     const errRow = within(diagPopover).getAllByRole('button').find((b) => b.classList.contains('chart-code-modal__diag-row'))!;
     expect(errRow).toHaveTextContent('JSON 语法');

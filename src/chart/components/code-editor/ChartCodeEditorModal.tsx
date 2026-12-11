@@ -76,7 +76,10 @@ import { showToast } from '../../../ui/Toast';
 import { useDismissOnOutside } from '../../../ui/useDismissOnOutside';
 import { useChartCodeEditor, type CodeEditorTarget } from './ChartCodeEditorProvider';
 import { exportChartCodeSaveAs } from '../../../project/exportChartCode';
-import type { CodeEditorFontSize } from '../../../settings/AppSettings';
+import type {
+    CodeEditorFontSize,
+    CodeEditorInlineDiagnostics,
+} from '../../../settings/AppSettings';
 import type { ChartNote } from '../../types';
 import type { CodeMirrorBoxHandle } from './CodeMirrorBox';
 import './ChartCodeEditorModal.css';
@@ -151,6 +154,13 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     // 两处确认改成「先问后做」：弹窗等用户点键，待办先存在这里，确认了才往下走
     const [askClose, setAskClose] = useState(false);
     const [askOverwrite, setAskOverwrite] = useState<{ delta: number; apply: () => void } | null>(null);
+
+    const readOnlyRef = useRef(Boolean(readOnly));
+    readOnlyRef.current = Boolean(readOnly);
+    const askCloseRef = useRef(askClose);
+    askCloseRef.current = askClose;
+    const askOverwriteRef = useRef(askOverwrite);
+    askOverwriteRef.current = askOverwrite;
 
     const editorRef = useRef<CodeMirrorBoxHandle>(null);
     const statusPillBtnRef = useRef<HTMLButtonElement>(null);
@@ -258,7 +268,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                 resetDraft(text, snapshot.length, groupSnapshot);
                 setGenerating(false);
             });
-            // 打开后异步跑一轮校验（不置 "输入中…" 微态、不挡弹窗首帧）
+            // 打开后异步跑一轮校验（不置 "校验中…" 微态、不挡弹窗首帧）
             clearOpenValidateTimer();
             openValidateTimerRef.current = setTimeout(() => {
                 openValidateTimerRef.current = null;
@@ -321,6 +331,33 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         [diagPopoverRef, settingsPopoverRef, statusPillBtnRef, settingsBtnRef],
     );
 
+    // 弹窗全局捕获 Ctrl+F / Ctrl+H（含只读谱下抢在浏览器原生查找前拦截唤出内置查找框）
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (askCloseRef.current || askOverwriteRef.current) return;
+            if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+                const lower = event.key.toLowerCase();
+                if (lower === 'f') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setOpenPopover(null);
+                    editorRef.current?.openSearch();
+                    return;
+                }
+                if (lower === 'h') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setOpenPopover(null);
+                    editorRef.current?.openSearch({
+                        replace: !readOnlyRef.current && !generatingRef.current,
+                    });
+                }
+            }
+        };
+        window.addEventListener('keydown', onKeyDown, true);
+        return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, []);
+
     // 浮层展开时，Esc 优先只收起浮层不关主弹窗（即使焦点不在浮层内）
     useEffect(() => {
         if (openPopover === null) return;
@@ -348,6 +385,10 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     const handleDialogEscOrScrim = () => {
         if (openPopoverRef.current !== null) {
             setOpenPopover(null);
+            return;
+        }
+        if (editorRef.current?.closeSearchIfOpen()) {
+            editorRef.current.focus();
             return;
         }
         requestClose();
@@ -478,8 +519,12 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         }
     };
 
-    // 重置为默认BPM状态（仅完整代码视图）
+    // 重置为默认BPM状态（仅完整代码视图，只读谱拦截）
     const handleReset = () => {
+        if (readOnly) {
+            onReadonlyReject?.();
+            return;
+        }
         const defaultCode = getDefaultBPMCode();
         clearOpenValidateTimer();
         scheduler.cancel();
@@ -519,6 +564,22 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
             showToast(t('chartCode.exportFail', { message: (error as Error).message }), 'danger');
         }
     };
+
+    const togglePopover = useCallback((kind: Exclude<PopoverKind, null>) => {
+        setOpenPopover((prev) => {
+            const next = prev === kind ? null : kind;
+            if (next !== null) {
+                editorRef.current?.closeSearchIfOpen();
+            }
+            return next;
+        });
+    }, []);
+
+    const handleSearchOpenChange = useCallback((open: boolean) => {
+        if (open) {
+            setOpenPopover(null);
+        }
+    }, []);
 
     const jumpToDiagnostic = (diag: Diagnostic) => {
         setActiveDiagId(diag.id);
@@ -671,7 +732,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                     aria-controls="chart-code-diag-popover"
                     aria-label={statusPillTitle}
                     title={statusPillTitle}
-                    onClick={() => setOpenPopover((prev) => (prev === 'diagnostics' ? null : 'diagnostics'))}
+                    onClick={() => togglePopover('diagnostics')}
                 >
                     {!generating && isPendingValidation ? (
                         <>
@@ -727,7 +788,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                     aria-controls="chart-code-settings-popover"
                     aria-label={t('chartCode.settings')}
                     title={t('chartCode.settings')}
-                    onClick={() => setOpenPopover((prev) => (prev === 'settings' ? null : 'settings'))}
+                    onClick={() => togglePopover('settings')}
                 >
                     <svg
                         className="chart-code-modal__gear-svg"
@@ -766,6 +827,11 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         { value: 'md', label: t('chartCode.fontSizeMd') },
         { value: 'lg', label: t('chartCode.fontSizeLg') },
     ];
+    const inlineDiagOptions: ReadonlyArray<{ value: CodeEditorInlineDiagnostics; label: string }> = [
+        { value: 'off', label: t('chartCode.inlineDiagOff') },
+        { value: 'mark', label: t('chartCode.inlineDiagMark') },
+        { value: 'markHover', label: t('chartCode.inlineDiagMarkHover') },
+    ];
 
     return (
         <>
@@ -784,7 +850,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                             <RefreshCw size={16} />{t('chartCode.refresh')}
                         </ActionBtn>
                         {isChartView && (
-                            <ActionBtn onClick={handleReset} disabled={generating}>
+                            <ActionBtn onClick={handleReset} disabled={generating || Boolean(readOnly)}>
                                 <RotateCcw size={16} />{t('chartCode.reset')}
                             </ActionBtn>
                         )}
@@ -834,15 +900,18 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                                 key={editorSeedKey}
                                 ref={editorRef}
                                 initialText={draftTextRef.current}
-                                readOnly={generating}
+                                readOnly={generating || Boolean(readOnly)}
                                 wordWrap={codeEditorSettings.wordWrap}
                                 lineNumbers={codeEditorSettings.lineNumbers}
                                 fontSize={codeEditorSettings.fontSize}
+                                syntaxHighlight={codeEditorSettings.syntaxHighlight}
+                                inlineDiagnostics={codeEditorSettings.inlineDiagnostics}
                                 placeholder={generating ? t('chartCode.generating') : t('chartCode.placeholder')}
                                 diagnostics={generating ? [] : report.diagnostics}
                                 normalizeOnPaste={isChartView}
                                 onChange={handleCodeChange}
                                 onCursorChange={handleCursorChange}
+                                onSearchOpenChange={handleSearchOpenChange}
                             />
                         </Suspense>
                     </div>
@@ -1056,13 +1125,42 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
 
                             <div className="chart-code-modal__setting-row chart-code-modal__setting-row--divided">
                                 <span className="chart-code-modal__setting-label">{t('chartCode.fontSize')}</span>
-                                <SegmentedControl
-                                    size="sm"
-                                    label={t('chartCode.fontSize')}
-                                    value={codeEditorSettings.fontSize}
-                                    options={fontSizeOptions}
-                                    onChange={(fontSize) => setCodeEditor({ fontSize })}
-                                />
+                                {openPopover === 'settings' && (
+                                    <SegmentedControl
+                                        size="sm"
+                                        label={t('chartCode.fontSize')}
+                                        value={codeEditorSettings.fontSize}
+                                        options={fontSizeOptions}
+                                        onChange={(fontSize) => setCodeEditor({ fontSize })}
+                                    />
+                                )}
+                            </div>
+
+                            <div className="chart-code-modal__setting-row chart-code-modal__setting-row--divided">
+                                <span className="chart-code-modal__setting-label">{t('chartCode.syntaxHighlight')}</span>
+                                <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={codeEditorSettings.syntaxHighlight}
+                                    aria-label={t('chartCode.syntaxHighlight')}
+                                    className={`switch${codeEditorSettings.syntaxHighlight ? ' is-on' : ''}`}
+                                    onClick={() => setCodeEditor({ syntaxHighlight: !codeEditorSettings.syntaxHighlight })}
+                                >
+                                    <span />
+                                </button>
+                            </div>
+
+                            <div className="chart-code-modal__setting-row">
+                                <span className="chart-code-modal__setting-label">{t('chartCode.inlineDiagnostics')}</span>
+                                {openPopover === 'settings' && (
+                                    <SegmentedControl
+                                        size="sm"
+                                        label={t('chartCode.inlineDiagnostics')}
+                                        value={codeEditorSettings.inlineDiagnostics}
+                                        options={inlineDiagOptions}
+                                        onChange={(inlineDiagnostics) => setCodeEditor({ inlineDiagnostics })}
+                                    />
+                                )}
                             </div>
                         </div>
                     </div>

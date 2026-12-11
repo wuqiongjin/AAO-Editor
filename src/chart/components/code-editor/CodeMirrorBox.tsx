@@ -1,5 +1,5 @@
-// 最小化 CodeMirror 6 内核封装（issue 296）：
-// 仅引入 @codemirror/view / @codemirror/state / @codemirror/commands 三个核心包，
+// 最小化 CodeMirror 6 内核封装（issue 296 / 297）：
+// 仅在 CodeMirrorBox 内引入 @codemirror/*（view/state/commands/search/language），
 // 由 ChartCodeEditorModal 通过 React.lazy 动态 import() 懒加载（不打开弹窗则主工作台 0KB 成本）。
 // 色值一律走 CSS token（不出现硬编码 hex/rgb/rgba）。
 import {
@@ -20,16 +20,40 @@ import {
   type Extension,
 } from '@codemirror/state';
 import {
+  Decoration,
+  type DecorationSet,
   EditorView,
   GutterMarker,
+  ViewPlugin,
+  type ViewUpdate,
   gutter,
+  hoverTooltip,
   keymap,
   lineNumbers as cmLineNumbers,
   placeholder as cmPlaceholder,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import {
+  SearchQuery,
+  closeSearchPanel,
+  findNext,
+  findPrevious,
+  getSearchQuery,
+  openSearchPanel,
+  replaceAll,
+  replaceNext,
+  search,
+  searchKeymap,
+  searchPanelOpen,
+  setSearchQuery,
+} from '@codemirror/search';
+import { bracketMatching } from '@codemirror/language';
 import type { Diagnostic, DiagnosticSeverity } from '../../diagnostics/types';
-import type { CodeEditorFontSize } from '../../../settings/AppSettings';
+import type {
+  CodeEditorFontSize,
+  CodeEditorInlineDiagnostics,
+} from '../../../settings/AppSettings';
+import { t } from '../../../i18n';
 import { normalizeChartCodeText } from '../../editing/ChartConverter';
 
 const FONT_PRESETS: Record<CodeEditorFontSize, { fs: number; lh: number }> = {
@@ -40,6 +64,8 @@ const FONT_PRESETS: Record<CodeEditorFontSize, { fs: number; lh: number }> = {
 
 const TAB_SPACES = '    ';
 const MIN_VSCROLL_THUMB_PX = 24;
+const MAX_MATCH_COUNT_SCAN = 1000;
+const EXPAND_REPLACE_EVENT = 'cm-expand-replace';
 
 function calcVScrollThumb(trackHeight: number, clientHeight: number, scrollHeight: number) {
   const maxScroll = Math.max(0, scrollHeight - clientHeight);
@@ -75,6 +101,16 @@ const errorDot = new DiagDotMarker('error');
 const warningDot = new DiagDotMarker('warning');
 
 const setDiagnosticsEffect = StateEffect.define<readonly Diagnostic[]>();
+
+const diagnosticsListField = StateField.define<readonly Diagnostic[]>({
+  create: () => [],
+  update(value, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(setDiagnosticsEffect)) return eff.value;
+    }
+    return value;
+  },
+});
 
 const diagMarkersField = StateField.define<RangeSet<GutterMarker>>({
   create() {
@@ -116,6 +152,560 @@ const diagGutterExtension: Extension = [
   }),
 ];
 
+// ---- O(visibleRanges) 视口局部 JSON 词法着色（仅扫可见行 + 64 字符前瞻，零 JSON.parse） ----
+const syntaxKeyDec = Decoration.mark({ class: 'cm-syntax-key' });
+const syntaxStringDec = Decoration.mark({ class: 'cm-syntax-string' });
+const syntaxNumberDec = Decoration.mark({ class: 'cm-syntax-number' });
+const syntaxBoolDec = Decoration.mark({ class: 'cm-syntax-bool' });
+const syntaxPunctDec = Decoration.mark({ class: 'cm-syntax-punct' });
+
+function isJsonTokenBoundary(slice: string, index: number): boolean {
+  const prev = index > 0 ? slice.charCodeAt(index - 1) : 32;
+  return prev <= 32 || prev === 58 || prev === 44 || prev === 91 || prev === 123;
+}
+
+const viewportJsonHighlightPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = this.tokenizeVisible(view);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) {
+        this.decorations = this.tokenizeVisible(update.view);
+      }
+    }
+    tokenizeVisible(view: EditorView): DecorationSet {
+      const doc = view.state.doc;
+      const builder = new RangeSetBuilder<Decoration>();
+      let lastCovered = 0;
+      for (const { from: vFrom, to: vTo } of view.visibleRanges) {
+        const lineStart = Math.max(lastCovered, doc.lineAt(vFrom).from);
+        const lineEnd = doc.lineAt(vTo).to;
+        if (lineEnd <= lineStart) continue;
+        lastCovered = lineEnd;
+        const lookaheadEnd = Math.min(doc.length, lineEnd + 64);
+        const slice = doc.sliceString(lineStart, lookaheadEnd);
+        const limit = lineEnd - lineStart;
+        let i = 0;
+
+        while (i < limit) {
+          const ch = slice.charCodeAt(i);
+          if (ch === 34 /* " */) {
+            const start = i;
+            i++;
+            while (i < slice.length) {
+              const c = slice.charCodeAt(i);
+              if (c === 92 /* \ */) {
+                i += 2;
+                continue;
+              }
+              if (c === 34 /* " */) {
+                i++;
+                break;
+              }
+              if (c === 10 || c === 13) break;
+              i++;
+            }
+            let j = i;
+            while (j < slice.length) {
+              const wc = slice.charCodeAt(j);
+              if (wc === 32 || wc === 9 || wc === 10 || wc === 13) j++;
+              else break;
+            }
+            const isKey = j < slice.length && slice.charCodeAt(j) === 58 /* : */;
+            builder.add(
+              lineStart + start,
+              lineStart + Math.min(i, limit),
+              isKey ? syntaxKeyDec : syntaxStringDec,
+            );
+            continue;
+          }
+          if (
+            ch === 123 /* { */ ||
+            ch === 125 /* } */ ||
+            ch === 91 /* [ */ ||
+            ch === 93 /* ] */ ||
+            ch === 58 /* : */ ||
+            ch === 44 /* , */
+          ) {
+            builder.add(lineStart + i, lineStart + i + 1, syntaxPunctDec);
+            i++;
+            continue;
+          }
+          if (((ch >= 48 && ch <= 57) || ch === 45 /* - */) && isJsonTokenBoundary(slice, i)) {
+            const m = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(slice.slice(i));
+            if (m) {
+              builder.add(lineStart + i, lineStart + i + m[0].length, syntaxNumberDec);
+              i += m[0].length;
+              continue;
+            }
+          }
+          if ((ch === 116 /* t */ || ch === 102 /* f */ || ch === 110 /* n */) && isJsonTokenBoundary(slice, i)) {
+            const m = /^(?:true|false|null)(?![A-Za-z0-9_])/.exec(slice.slice(i));
+            if (m) {
+              builder.add(lineStart + i, lineStart + i + m[0].length, syntaxBoolDec);
+              i += m[0].length;
+              continue;
+            }
+          }
+          i++;
+        }
+      }
+      return builder.finish();
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
+
+function buildSyntaxExtension(enabled: boolean): Extension {
+  return enabled ? [viewportJsonHighlightPlugin, bracketMatching()] : [];
+}
+
+// ---- 行内波浪标注 + 悬停诊断浮窗（error 覆盖同区间 warning，整条超长错误钳制前 40 字） ----
+interface SpanRange {
+  from: number;
+  to: number;
+}
+
+export function clampSquiggleRange(d: Diagnostic, docLen: number): SpanRange | null {
+  if (docLen <= 0) return null;
+  const from = Math.max(0, Math.min(d.range.start, docLen - 1));
+  let to = Math.max(from + 1, Math.min(d.range.end, docLen));
+  if (!d.displayMeta.field && to - from > 120) {
+    to = Math.min(docLen, from + 40);
+  }
+  return { from, to };
+}
+
+function mergeSortedSpans(spans: SpanRange[]): SpanRange[] {
+  if (spans.length <= 1) return spans;
+  const sorted = [...spans].sort((a, b) => a.from - b.from || a.to - b.to);
+  const merged: SpanRange[] = [sorted[0]!];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]!;
+    const last = merged[merged.length - 1]!;
+    if (cur.from <= last.to) {
+      if (cur.to > last.to) last.to = cur.to;
+    } else {
+      merged.push({ ...cur });
+    }
+  }
+  return merged;
+}
+
+function subtractSpans(warnSpans: SpanRange[], errSpans: SpanRange[]): SpanRange[] {
+  if (errSpans.length === 0 || warnSpans.length === 0) return warnSpans;
+  const out: SpanRange[] = [];
+  for (const w of warnSpans) {
+    let cursor = w.from;
+    for (const e of errSpans) {
+      if (e.to <= cursor) continue;
+      if (e.from >= w.to) break;
+      if (e.from > cursor) {
+        out.push({ from: cursor, to: Math.min(e.from, w.to) });
+      }
+      cursor = Math.max(cursor, e.to);
+      if (cursor >= w.to) break;
+    }
+    if (cursor < w.to) out.push({ from: cursor, to: w.to });
+  }
+  return out;
+}
+
+const errorSquiggleMark = Decoration.mark({ class: 'cm-diag-squiggle cm-diag-squiggle--error' });
+const warningSquiggleMark = Decoration.mark({ class: 'cm-diag-squiggle cm-diag-squiggle--warning' });
+
+const diagSquiggleField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    let next = tr.docChanged ? decos.map(tr.changes) : decos;
+    for (const eff of tr.effects) {
+      if (eff.is(setDiagnosticsEffect)) {
+        const docLen = tr.state.doc.length;
+        const errSpans: SpanRange[] = [];
+        const warnSpans: SpanRange[] = [];
+        for (const d of eff.value) {
+          const r = clampSquiggleRange(d, docLen);
+          if (!r) continue;
+          if (d.severity === 'error') errSpans.push(r);
+          else warnSpans.push(r);
+        }
+        const mergedErr = mergeSortedSpans(errSpans);
+        const cleanWarn = subtractSpans(mergeSortedSpans(warnSpans), mergedErr);
+        const ranges = [
+          ...mergedErr.map((r) => errorSquiggleMark.range(r.from, r.to)),
+          ...cleanWarn.map((r) => warningSquiggleMark.range(r.from, r.to)),
+        ];
+        next = Decoration.set(ranges, true);
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const diagHoverExtension: Extension = hoverTooltip((view, pos) => {
+  const diags = view.state.field(diagnosticsListField, false);
+  if (!diags || diags.length === 0) return null;
+  const docLen = view.state.doc.length;
+  const hits = diags.filter((d) => {
+    const r = clampSquiggleRange(d, docLen);
+    return r && pos >= r.from && pos <= r.to;
+  });
+  if (hits.length === 0) return null;
+  const firstRange = clampSquiggleRange(hits[0]!, docLen)!;
+  return {
+    pos: firstRange.from,
+    end: firstRange.to,
+    above: true,
+    create() {
+      const dom = document.createElement('div');
+      dom.className = 'cm-hover-tip';
+      for (const h of hits.slice(0, 3)) {
+        const row = document.createElement('div');
+        row.className = 'cm-hover-tip__row';
+        const dot = document.createElement('span');
+        dot.className = `cm-hover-tip__dot cm-hover-tip__dot--${h.severity}`;
+        const body = document.createElement('div');
+        const msg = document.createElement('div');
+        msg.className = 'cm-hover-tip__msg';
+        msg.textContent = h.message;
+        body.appendChild(msg);
+        if (h.displayMeta.beatLabel || h.displayMeta.subject || h.displayMeta.field) {
+          const meta = document.createElement('div');
+          meta.className = 'cm-hover-tip__meta';
+          meta.textContent = [
+            h.displayMeta.beatLabel ? t('validate.formatBeat', { beat: h.displayMeta.beatLabel }) : null,
+            h.displayMeta.subject,
+            h.displayMeta.field,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          body.appendChild(meta);
+        }
+        row.appendChild(dot);
+        row.appendChild(body);
+        dom.appendChild(row);
+      }
+      return { dom };
+    },
+  };
+}, { hoverTime: 250 });
+
+function buildInlineDiagExtension(mode: CodeEditorInlineDiagnostics): Extension {
+  if (mode === 'off') return [];
+  if (mode === 'mark') return [diagSquiggleField];
+  return [diagSquiggleField, diagHoverExtension];
+}
+
+// ---- VSCode 式顶右悬浮折叠查找替换面板（含 1000 上限计数 + 只读锁） ----
+export function countSearchMatches(
+  state: EditorState,
+  query: SearchQuery,
+): { active: number; total: number; capped: boolean } {
+  if (!query.valid || !query.search) return { active: 0, total: 0, capped: false };
+  const sel = state.selection.main;
+  let total = 0;
+  let active = 0;
+  const cursor = query.getCursor(state.doc);
+  let step = cursor.next();
+  while (!step.done) {
+    total++;
+    if (total > MAX_MATCH_COUNT_SCAN) {
+      return { active, total: MAX_MATCH_COUNT_SCAN, capped: true };
+    }
+    const { from, to } = step.value;
+    if (active === 0 && from === sel.from && to === sel.to) {
+      active = total;
+    }
+    step = cursor.next();
+  }
+  return { active, total, capped: false };
+}
+
+function createSearchPanel(
+  view: EditorView,
+  isReadOnly: boolean,
+  onOpenChange: (open: boolean) => void,
+) {
+  const dom = document.createElement('div');
+  dom.className = 'cm-search-panel';
+  dom.setAttribute('data-esc-layer', '');
+
+  let replaceExpanded = false;
+  const initialQuery = getSearchQuery(view.state);
+
+  const findRow = document.createElement('div');
+  findRow.className = 'cm-search-panel__row';
+
+  let foldBtn: HTMLButtonElement | null = null;
+  if (!isReadOnly) {
+    foldBtn = document.createElement('button');
+    foldBtn.type = 'button';
+    foldBtn.className = 'cm-search-panel__fold-btn';
+    foldBtn.title = t('chartCode.searchToggleReplaceTitle');
+    foldBtn.setAttribute('aria-label', t('chartCode.searchToggleReplaceAria'));
+    foldBtn.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+    findRow.appendChild(foldBtn);
+  }
+
+  const findWrap = document.createElement('div');
+  findWrap.className = 'cm-search-panel__input-wrap';
+  const findInput = document.createElement('input');
+  findInput.type = 'text';
+  findInput.className = 'cm-search-panel__input';
+  findInput.placeholder = t('chartCode.searchPlaceholder');
+  findInput.value = initialQuery.search;
+  findInput.setAttribute('main-field', 'true');
+  findInput.setAttribute('aria-label', t('chartCode.searchAria'));
+
+  const countEl = document.createElement('span');
+  countEl.className = 'cm-search-panel__count';
+  findWrap.appendChild(findInput);
+  findWrap.appendChild(countEl);
+  findRow.appendChild(findWrap);
+
+  const caseBtn = document.createElement('button');
+  caseBtn.type = 'button';
+  caseBtn.className = `cm-search-panel__toggle${initialQuery.caseSensitive ? ' is-on' : ''}`;
+  caseBtn.textContent = 'Aa';
+  caseBtn.title = t('chartCode.searchCaseSensitive');
+  caseBtn.setAttribute('aria-label', t('chartCode.searchCaseSensitive'));
+  caseBtn.setAttribute('aria-pressed', String(initialQuery.caseSensitive));
+  findRow.appendChild(caseBtn);
+
+  const regexpBtn = document.createElement('button');
+  regexpBtn.type = 'button';
+  regexpBtn.className = `cm-search-panel__toggle${initialQuery.regexp ? ' is-on' : ''}`;
+  regexpBtn.textContent = '.*';
+  regexpBtn.title = t('chartCode.searchRegexp');
+  regexpBtn.setAttribute('aria-label', t('chartCode.searchRegexp'));
+  regexpBtn.setAttribute('aria-pressed', String(initialQuery.regexp));
+  findRow.appendChild(regexpBtn);
+
+  const prevBtn = document.createElement('button');
+  prevBtn.type = 'button';
+  prevBtn.className = 'cm-search-panel__icon-btn';
+  prevBtn.title = t('chartCode.searchPrevTitle');
+  prevBtn.setAttribute('aria-label', t('chartCode.searchPrevAria'));
+  prevBtn.innerHTML =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>';
+  findRow.appendChild(prevBtn);
+
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button';
+  nextBtn.className = 'cm-search-panel__icon-btn';
+  nextBtn.title = t('chartCode.searchNextTitle');
+  nextBtn.setAttribute('aria-label', t('chartCode.searchNextAria'));
+  nextBtn.innerHTML =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  findRow.appendChild(nextBtn);
+
+  if (isReadOnly) {
+    const roTag = document.createElement('span');
+    roTag.className = 'cm-search-panel__readonly-tag';
+    roTag.textContent = t('chartCode.searchReadOnlyBadge');
+    findRow.appendChild(roTag);
+  }
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'cm-search-panel__icon-btn';
+  closeBtn.title = t('chartCode.searchCloseTitle');
+  closeBtn.setAttribute('aria-label', t('chartCode.searchCloseAria'));
+  closeBtn.innerHTML =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+  findRow.appendChild(closeBtn);
+
+  dom.appendChild(findRow);
+
+  const replaceRow = document.createElement('div');
+  replaceRow.className = 'cm-search-panel__row';
+  const indent = document.createElement('span');
+  indent.className = 'cm-search-panel__fold-spacer';
+  replaceRow.appendChild(indent);
+
+  const replaceWrap = document.createElement('div');
+  replaceWrap.className = 'cm-search-panel__input-wrap';
+  const replaceInput = document.createElement('input');
+  replaceInput.type = 'text';
+  replaceInput.className = 'cm-search-panel__input';
+  replaceInput.placeholder = t('chartCode.replacePlaceholder');
+  replaceInput.value = initialQuery.replace;
+  replaceInput.setAttribute('aria-label', t('chartCode.replaceAria'));
+  replaceWrap.appendChild(replaceInput);
+  replaceRow.appendChild(replaceWrap);
+
+  const repOneBtn = document.createElement('button');
+  repOneBtn.type = 'button';
+  repOneBtn.className = 'cm-search-panel__action-btn';
+  repOneBtn.textContent = t('chartCode.replaceOne');
+  replaceRow.appendChild(repOneBtn);
+
+  const repAllBtn = document.createElement('button');
+  repAllBtn.type = 'button';
+  repAllBtn.className = 'cm-search-panel__action-btn';
+  repAllBtn.textContent = t('chartCode.replaceAll');
+  repAllBtn.title = t('chartCode.replaceAllTitle');
+  replaceRow.appendChild(repAllBtn);
+
+  if (!isReadOnly) {
+    dom.appendChild(replaceRow);
+  }
+
+  const syncReplaceVisibility = () => {
+    const show = !isReadOnly && replaceExpanded;
+    replaceRow.style.display = show ? 'flex' : 'none';
+    if (foldBtn) {
+      foldBtn.setAttribute('aria-expanded', String(show));
+    }
+  };
+  syncReplaceVisibility();
+
+  const onExpandReplace = () => {
+    if (isReadOnly) return;
+    replaceExpanded = true;
+    syncReplaceVisibility();
+    replaceInput.focus();
+  };
+  view.dom.addEventListener(EXPAND_REPLACE_EVENT, onExpandReplace);
+
+  let caseSensitive = initialQuery.caseSensitive;
+  let regexp = initialQuery.regexp;
+
+  const commitQuery = () => {
+    const q = new SearchQuery({
+      search: findInput.value,
+      replace: replaceInput.value,
+      caseSensitive,
+      regexp,
+    });
+    const cur = getSearchQuery(view.state);
+    if (!q.eq(cur)) {
+      view.dispatch({ effects: setSearchQuery.of(q) });
+    }
+  };
+
+  const setSearchButtonsDisabled = (disabled: boolean) => {
+    prevBtn.disabled = disabled;
+    nextBtn.disabled = disabled;
+    repOneBtn.disabled = disabled;
+    repAllBtn.disabled = disabled;
+  };
+
+  const refreshCount = (state: EditorState) => {
+    const q = getSearchQuery(state);
+    if (!q.search) {
+      countEl.textContent = '';
+      countEl.classList.remove('is-empty');
+      setSearchButtonsDisabled(true);
+      return;
+    }
+    const { active, total, capped } = countSearchMatches(state, q);
+    if (total === 0) {
+      countEl.textContent = '0/0';
+      countEl.classList.add('is-empty');
+      setSearchButtonsDisabled(true);
+    } else {
+      const totalStr = capped ? '999+' : String(total);
+      countEl.textContent = active > 0 ? `${active}/${totalStr}` : totalStr;
+      countEl.classList.remove('is-empty');
+      setSearchButtonsDisabled(false);
+    }
+  };
+
+  findInput.addEventListener('input', commitQuery);
+  replaceInput.addEventListener('input', commitQuery);
+  findInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (e.shiftKey) findPrevious(view);
+      else findNext(view);
+    }
+  });
+  replaceInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!isReadOnly) replaceNext(view);
+    }
+  });
+  caseBtn.addEventListener('click', () => {
+    caseSensitive = !caseSensitive;
+    caseBtn.classList.toggle('is-on', caseSensitive);
+    caseBtn.setAttribute('aria-pressed', String(caseSensitive));
+    commitQuery();
+  });
+  regexpBtn.addEventListener('click', () => {
+    regexp = !regexp;
+    regexpBtn.classList.toggle('is-on', regexp);
+    regexpBtn.setAttribute('aria-pressed', String(regexp));
+    commitQuery();
+  });
+  foldBtn?.addEventListener('click', () => {
+    replaceExpanded = !replaceExpanded;
+    syncReplaceVisibility();
+    if (replaceExpanded) replaceInput.focus();
+  });
+  prevBtn.addEventListener('click', () => findPrevious(view));
+  nextBtn.addEventListener('click', () => findNext(view));
+  repOneBtn.addEventListener('click', () => {
+    if (!isReadOnly) replaceNext(view);
+  });
+  repAllBtn.addEventListener('click', () => {
+    if (!isReadOnly) replaceAll(view);
+  });
+  closeBtn.addEventListener('click', () => {
+    closeSearchPanel(view);
+    view.focus();
+  });
+
+  dom.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !e.repeat) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSearchPanel(view);
+      view.focus();
+    }
+  });
+
+  refreshCount(view.state);
+
+  return {
+    dom,
+    top: true,
+    mount() {
+      onOpenChange(true);
+      findInput.select();
+    },
+    update(update: {
+      state: EditorState;
+      docChanged: boolean;
+      selectionSet: boolean;
+      transactions: readonly { effects: readonly StateEffect<unknown>[] }[];
+    }) {
+      const q = getSearchQuery(update.state);
+      if (q.search !== findInput.value && document.activeElement !== findInput) {
+        findInput.value = q.search;
+      }
+      if (q.replace !== replaceInput.value && document.activeElement !== replaceInput) {
+        replaceInput.value = q.replace;
+      }
+      const queryChanged = update.transactions.some((tr) =>
+        tr.effects.some((ef) => ef.is(setSearchQuery)),
+      );
+      if (queryChanged || update.docChanged || update.selectionSet) {
+        refreshCount(update.state);
+      }
+    },
+    destroy() {
+      view.dom.removeEventListener(EXPAND_REPLACE_EVENT, onExpandReplace);
+      onOpenChange(false);
+    },
+  };
+}
+
 function fontThemeExtension(size: CodeEditorFontSize): Extension {
   const preset = FONT_PRESETS[size];
   return EditorView.theme({
@@ -140,6 +730,8 @@ export interface CodeMirrorBoxHandle {
   getText(): string;
   setText(text: string, options?: { resetHistory?: boolean }): void;
   selectAndReveal(start: number, end: number): void;
+  openSearch(options?: { replace?: boolean }): void;
+  closeSearchIfOpen(): boolean;
   focus(): void;
 }
 
@@ -149,11 +741,14 @@ export interface CodeMirrorBoxProps {
   wordWrap: boolean;
   lineNumbers: boolean;
   fontSize: CodeEditorFontSize;
+  syntaxHighlight?: boolean;
+  inlineDiagnostics?: CodeEditorInlineDiagnostics;
   placeholder?: string;
   diagnostics: readonly Diagnostic[];
   normalizeOnPaste?: boolean;
   onChange?: (text: string) => void;
   onCursorChange?: (line: number, col: number) => void;
+  onSearchOpenChange?: (open: boolean) => void;
 }
 
 const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(function CodeMirrorBox(
@@ -163,11 +758,14 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     wordWrap,
     lineNumbers,
     fontSize,
+    syntaxHighlight = true,
+    inlineDiagnostics = 'markHover',
     placeholder = '',
     diagnostics,
     normalizeOnPaste = false,
     onChange,
     onCursorChange,
+    onSearchOpenChange,
   },
   ref,
 ) {
@@ -199,18 +797,38 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     readOnly: Compartment;
     placeholder: Compartment;
     history: Compartment;
+    syntax: Compartment;
+    inlineDiag: Compartment;
+    search: Compartment;
   } | null>(null);
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const onCursorChangeRef = useRef(onCursorChange);
   onCursorChangeRef.current = onCursorChange;
+  const onSearchOpenChangeRef = useRef(onSearchOpenChange);
+  onSearchOpenChangeRef.current = onSearchOpenChange;
   const normalizeOnPasteRef = useRef(normalizeOnPaste);
   normalizeOnPasteRef.current = normalizeOnPaste;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const diagnosticsRef = useRef(diagnostics);
+  diagnosticsRef.current = diagnostics;
   const wordWrapRef = useRef(wordWrap);
   wordWrapRef.current = wordWrap;
   const appliedWordWrapRef = useRef(wordWrap);
+  const appliedReadOnlyRef = useRef(readOnly);
   const suppressChangeRef = useRef(false);
+
+  const createSearchExtRef = useRef((ro: boolean): Extension =>
+    search({
+      top: true,
+      createPanel: (v) =>
+        createSearchPanel(v, ro, (open) => {
+          onSearchOpenChangeRef.current?.(open);
+        }),
+    }),
+  );
 
   useEffect(() => {
     const host = hostRef.current;
@@ -222,6 +840,9 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     const readOnlyComp = new Compartment();
     const placeholderComp = new Compartment();
     const historyComp = new Compartment();
+    const syntaxComp = new Compartment();
+    const inlineDiagComp = new Compartment();
+    const searchComp = new Compartment();
     compartmentsRef.current = {
       wrap,
       gutter: gutterComp,
@@ -229,11 +850,22 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
       readOnly: readOnlyComp,
       placeholder: placeholderComp,
       history: historyComp,
+      syntax: syntaxComp,
+      inlineDiag: inlineDiagComp,
+      search: searchComp,
     };
 
     const insertTab4Spaces = (view: EditorView): boolean => {
+      if (view.state.readOnly) return false;
       const tr = view.state.replaceSelection(TAB_SPACES);
       view.dispatch(tr);
+      return true;
+    };
+
+    const openReplaceCommand = (view: EditorView): boolean => {
+      if (readOnlyRef.current) return false;
+      openSearchPanel(view);
+      view.dom.dispatchEvent(new CustomEvent(EXPAND_REPLACE_EVENT));
       return true;
     };
 
@@ -241,9 +873,13 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
       doc: initialText,
       extensions: [
         EditorState.tabSize.of(4),
+        diagnosticsListField,
         historyComp.of(history()),
+        EditorView.contentAttributes.of({ tabindex: '0' }),
         keymap.of([
+          { key: 'Mod-h', run: openReplaceCommand },
           { key: 'Tab', run: insertTab4Spaces },
+          ...searchKeymap,
           ...historyKeymap,
           ...defaultKeymap,
         ]),
@@ -255,9 +891,12 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
           EditorView.editable.of(!readOnly),
         ]),
         placeholderComp.of(placeholder ? cmPlaceholder(placeholder) : []),
+        syntaxComp.of(buildSyntaxExtension(syntaxHighlight)),
+        inlineDiagComp.of(buildInlineDiagExtension(inlineDiagnostics)),
+        searchComp.of(createSearchExtRef.current(readOnly)),
         EditorView.domEventHandlers({
           paste(event, view) {
-            if (!normalizeOnPasteRef.current) return false;
+            if (view.state.readOnly || !normalizeOnPasteRef.current) return false;
             const clip = event.clipboardData?.getData('text/plain');
             if (!clip) return false;
             const normalized = normalizeChartCodeText(clip);
@@ -394,10 +1033,39 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     view.dispatch({
       effects: [
         comp.gutter.reconfigure(buildLineNumberExtension(lineNumbers)),
-        setDiagnosticsEffect.of(diagnostics),
+        setDiagnosticsEffect.of(diagnosticsRef.current),
       ],
     });
-  }, [lineNumbers, diagnostics]);
+  }, [lineNumbers]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const comp = compartmentsRef.current;
+    if (!view || !comp) return;
+    view.dispatch({
+      effects: [
+        comp.inlineDiag.reconfigure(buildInlineDiagExtension(inlineDiagnostics)),
+        setDiagnosticsEffect.of(diagnosticsRef.current),
+      ],
+    });
+  }, [inlineDiagnostics]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setDiagnosticsEffect.of(diagnostics),
+    });
+  }, [diagnostics]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const comp = compartmentsRef.current;
+    if (!view || !comp) return;
+    view.dispatch({
+      effects: comp.syntax.reconfigure(buildSyntaxExtension(syntaxHighlight)),
+    });
+  }, [syntaxHighlight]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -412,12 +1080,22 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     const view = viewRef.current;
     const comp = compartmentsRef.current;
     if (!view || !comp) return;
+    if (appliedReadOnlyRef.current === readOnly) return;
+    appliedReadOnlyRef.current = readOnly;
+    const wasSearchOpen = searchPanelOpen(view.state);
     view.dispatch({
-      effects: comp.readOnly.reconfigure([
-        EditorState.readOnly.of(readOnly),
-        EditorView.editable.of(!readOnly),
-      ]),
+      effects: [
+        comp.readOnly.reconfigure([
+          EditorState.readOnly.of(readOnly),
+          EditorView.editable.of(!readOnly),
+        ]),
+        comp.search.reconfigure(createSearchExtRef.current(readOnly)),
+      ],
     });
+    if (wasSearchOpen) {
+      closeSearchPanel(view);
+      openSearchPanel(view);
+    }
   }, [readOnly]);
 
   useEffect(() => {
@@ -467,6 +1145,20 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
         effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), { y: 'center' }),
       });
       view.focus();
+    },
+    openSearch(options?: { replace?: boolean }) {
+      const view = viewRef.current;
+      if (!view) return;
+      openSearchPanel(view);
+      if (options?.replace && !readOnlyRef.current) {
+        view.dom.dispatchEvent(new CustomEvent(EXPAND_REPLACE_EVENT));
+      }
+    },
+    closeSearchIfOpen() {
+      const view = viewRef.current;
+      if (!view || !searchPanelOpen(view.state)) return false;
+      closeSearchPanel(view);
+      return true;
     },
     focus() {
       viewRef.current?.focus();

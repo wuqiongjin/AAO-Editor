@@ -67,17 +67,27 @@ export function normalizeShortcutMasks(raw: unknown): ShortcutMasks {
 
 export type CodeEditorFontSize = 'sm' | 'md' | 'lg';
 export const CODE_EDITOR_FONT_SIZES: readonly CodeEditorFontSize[] = ['sm', 'md', 'lg'] as const;
+export type CodeEditorInlineDiagnostics = 'off' | 'mark' | 'markHover';
+export const CODE_EDITOR_INLINE_DIAGNOSTICS: readonly CodeEditorInlineDiagnostics[] = [
+  'off',
+  'mark',
+  'markHover',
+] as const;
 
 export interface CodeEditorSettings {
   wordWrap: boolean;
   lineNumbers: boolean;
   fontSize: CodeEditorFontSize;
+  syntaxHighlight: boolean;
+  inlineDiagnostics: CodeEditorInlineDiagnostics;
 }
 
 export const DEFAULT_CODE_EDITOR_SETTINGS: CodeEditorSettings = {
   wordWrap: true,
   lineNumbers: false,
   fontSize: 'md',
+  syntaxHighlight: true,
+  inlineDiagnostics: 'markHover',
 };
 
 export function normalizeCodeEditorSettings(
@@ -91,6 +101,12 @@ export function normalizeCodeEditorSettings(
     fontSize: (CODE_EDITOR_FONT_SIZES as readonly unknown[]).includes(obj.fontSize)
       ? (obj.fontSize as CodeEditorFontSize)
       : fallback.fontSize,
+    syntaxHighlight: typeof obj.syntaxHighlight === 'boolean'
+      ? obj.syntaxHighlight
+      : fallback.syntaxHighlight,
+    inlineDiagnostics: (CODE_EDITOR_INLINE_DIAGNOSTICS as readonly unknown[]).includes(obj.inlineDiagnostics)
+      ? (obj.inlineDiagnostics as CodeEditorInlineDiagnostics)
+      : fallback.inlineDiagnostics,
   };
 }
 
@@ -1192,7 +1208,9 @@ export function updateSettings(prev: AppSettings, patch: SettingsPatch): AppSett
         const normalized = normalizeCodeEditorSettings({ ...prev.codeEditor, ...patch.codeEditor }, prev.codeEditor);
         return normalized.wordWrap === prev.codeEditor.wordWrap &&
           normalized.lineNumbers === prev.codeEditor.lineNumbers &&
-          normalized.fontSize === prev.codeEditor.fontSize
+          normalized.fontSize === prev.codeEditor.fontSize &&
+          normalized.syntaxHighlight === prev.codeEditor.syntaxHighlight &&
+          normalized.inlineDiagnostics === prev.codeEditor.inlineDiagnostics
           ? prev.codeEditor
           : normalized;
       })()

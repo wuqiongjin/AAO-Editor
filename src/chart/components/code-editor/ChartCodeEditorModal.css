@@ -296,6 +296,7 @@
 
 /* CodeMirror 6 内部样式（全部走设计令牌） */
 .chart-code-modal__cm-host .cm-editor {
+  position: relative;
   flex: 1;
   min-height: 0;
   height: 100%;
@@ -373,12 +374,291 @@
 .chart-code-modal__cm-host .cm-dropCursor {
   border-left-color: var(--text);
 }
-.chart-code-modal__cm-host .cm-selectionBackground,
+.chart-code-modal__cm-host .cm-selectionLayer .cm-selectionBackground,
 .chart-code-modal__cm-host .cm-content ::selection {
-  background-color: var(--accent-soft);
+  background-color: color-mix(in srgb, var(--accent) 22%, transparent);
 }
-.chart-code-modal__cm-host .cm-focused .cm-selectionBackground {
-  background-color: color-mix(in srgb, var(--accent) 26%, transparent);
+.chart-code-modal__cm-host .cm-editor.cm-focused .cm-selectionLayer .cm-selectionBackground {
+  background-color: color-mix(in srgb, var(--accent) 36%, transparent);
+}
+[data-theme="dark"] .chart-code-modal__cm-host .cm-selectionLayer .cm-selectionBackground,
+[data-theme="dark"] .chart-code-modal__cm-host .cm-content ::selection {
+  background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+[data-theme="dark"] .chart-code-modal__cm-host .cm-editor.cm-focused .cm-selectionLayer .cm-selectionBackground {
+  background-color: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+/* JSON 语法着色 + 配对括号 + 搜索匹配高亮（issue 297，全令牌无硬编码） */
+.chart-code-modal__cm-host .cm-syntax-key { color: var(--syntax-key); }
+.chart-code-modal__cm-host .cm-syntax-string { color: var(--syntax-string); }
+.chart-code-modal__cm-host .cm-syntax-number { color: var(--syntax-number); }
+.chart-code-modal__cm-host .cm-syntax-bool { color: var(--syntax-bool); font-weight: 600; }
+.chart-code-modal__cm-host .cm-syntax-punct { color: var(--syntax-punct); }
+
+.chart-code-modal__cm-host .cm-matchingBracket {
+  background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--accent) 58%, transparent);
+  border-radius: 2px;
+}
+
+.chart-code-modal__cm-host .cm-searchMatch {
+  background-color: color-mix(in srgb, var(--warning) 26%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--warning) 56%, transparent);
+  border-radius: 2px;
+}
+.chart-code-modal__cm-host .cm-searchMatch.cm-searchMatch-selected {
+  background-color: color-mix(in srgb, var(--warning) 50%, transparent);
+  outline: 1.5px solid var(--warning);
+}
+
+/* 行内红/黄波浪下划线（纯 CSS 渐变波浪：不串色、不溢出行盒、不被选区遮挡） */
+.chart-code-modal__cm-host .cm-diag-squiggle {
+  background-position: left bottom;
+  background-repeat: repeat-x;
+  background-size: 6px 3px;
+  padding-bottom: 2px;
+  border-radius: 2px;
+}
+.chart-code-modal__cm-host .cm-diag-squiggle--warning {
+  background-color: color-mix(in srgb, var(--warning) 10%, transparent);
+  background-image:
+    linear-gradient(135deg, transparent 22%, var(--warning) 28%, var(--warning) 42%, transparent 48%),
+    linear-gradient(45deg, transparent 52%, var(--warning) 58%, var(--warning) 72%, transparent 78%);
+}
+.chart-code-modal__cm-host .cm-diag-squiggle--error {
+  background-color: color-mix(in srgb, var(--danger) 10%, transparent);
+  background-image:
+    linear-gradient(135deg, transparent 22%, var(--danger) 28%, var(--danger) 42%, transparent 48%),
+    linear-gradient(45deg, transparent 52%, var(--danger) 58%, var(--danger) 72%, transparent 78%);
+}
+
+/* VSCode 式右上角紧凑固定浮窗查找面板（不挤占编辑器排版高度） */
+.chart-code-modal__cm-host .cm-panels.cm-panels-top {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  left: auto;
+  z-index: 8;
+  width: auto;
+  max-width: calc(100% - 32px);
+  background: transparent;
+  border-bottom: none;
+  pointer-events: none;
+}
+.cm-search-panel {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+}
+.cm-search-panel__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.cm-search-panel__fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.cm-search-panel__fold-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text);
+}
+.cm-search-panel__fold-btn svg {
+  display: block;
+  transition: transform var(--dur-fast) var(--ease);
+}
+.cm-search-panel__fold-btn[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.cm-search-panel__fold-spacer {
+  width: 20px;
+  flex-shrink: 0;
+}
+.cm-search-panel__input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 152px;
+  min-width: 112px;
+  height: 26px;
+  padding: 0 6px 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-inset);
+  gap: 4px;
+}
+.cm-search-panel__input-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.cm-search-panel__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  outline: none;
+}
+.cm-search-panel__input::placeholder {
+  color: var(--text-subtle);
+}
+.cm-search-panel__count {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cm-search-panel__count.is-empty {
+  color: var(--danger-text);
+}
+.cm-search-panel__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.cm-search-panel__toggle:hover {
+  background-color: var(--bg-hover);
+  color: var(--text);
+}
+.cm-search-panel__toggle.is-on {
+  background-color: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent-text);
+}
+.cm-search-panel__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.cm-search-panel__icon-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--text);
+}
+.cm-search-panel__icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.cm-search-panel__action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg);
+  color: var(--text);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cm-search-panel__action-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+}
+.cm-search-panel__action-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.cm-search-panel__readonly-tag {
+  font-size: var(--text-2xs);
+  color: var(--text-subtle);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-faint);
+  white-space: nowrap;
+}
+
+/* 悬停诊断气泡 */
+.chart-code-modal__cm-host .cm-tooltip {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  padding: 6px 10px;
+  max-width: 360px;
+  z-index: 20;
+}
+.cm-hover-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cm-hover-tip__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.cm-hover-tip__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+.cm-hover-tip__dot--error { background-color: var(--danger); }
+.cm-hover-tip__dot--warning { background-color: var(--warning); }
+.cm-hover-tip__msg {
+  color: var(--text);
+  line-height: 1.35;
+}
+.cm-hover-tip__meta {
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
 }
 .chart-code-modal__cm-host .cm-gutters {
   background-color: color-mix(in srgb, var(--bg-inset) 70%, var(--bg));
@@ -417,13 +697,24 @@
   background-color: var(--warning);
 }
 
-/* ---- 共享浮动 Popover（诊断列表 / 编辑器设置） ---- */
+/* ---- 共享浮动 Popover（display: none 收起 + 入场 keyframes，杜绝大文档关闭时 Chromium 合成层半透明残留） ---- */
+@keyframes chart-code-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .chart-code-modal__popover {
   position: absolute;
   top: 6px;
   right: 8px;
   z-index: var(--z-overlay);
-  display: flex;
+  display: none;
   flex-direction: column;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
@@ -431,25 +722,10 @@
   box-shadow: var(--shadow-lg);
   overflow: hidden;
   transform-origin: top right;
-
-  opacity: 0;
-  transform: translateY(-6px) scale(0.975);
-  visibility: hidden;
-  pointer-events: none;
-  transition:
-    opacity 130ms cubic-bezier(0.4, 0, 1, 1),
-    transform 130ms cubic-bezier(0.4, 0, 1, 1),
-    visibility 0ms linear 130ms;
 }
 .chart-code-modal__popover.is-open {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-  visibility: visible;
-  pointer-events: auto;
-  transition:
-    opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    visibility 0ms linear 0ms;
+  display: flex;
+  animation: chart-code-popover-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .chart-code-modal__diag-popover {
@@ -458,7 +734,7 @@
 }
 
 .chart-code-modal__settings-popover {
-  width: 268px;
+  width: 318px;
 }
 
 .chart-code-modal__popover-head {
