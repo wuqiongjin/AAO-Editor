@@ -16,6 +16,7 @@ import {
   getNoteSortBeat,
   parseCodeText,
 } from '@/src/chart/editing/ChartConverter';
+import { diagnoseChartCodeText } from '@/src/chart/diagnostics/engine';
 import { applyChartCode, createChartEditingState } from '@/src/chart/editing/ChartEditingState';
 import { currentHistory } from '@/src/chart/editing/History';
 import type { ChartNote } from '@/src/chart/types';
@@ -95,6 +96,10 @@ describe('谱面代码 · 大谱面预算（5000 音符）', () => {
 
   it('全量 parse + 逐条校验在 50ms 内（CPU 时间最小值）', () => {
     expect(minCpuMs(() => parseCodeText(bigJson))).toBeLessThan(PARSE_BUDGET_MS);
+  });
+
+  it('5000 音符 0 诊断场景：diagnoseChartCodeText 零源码扫描并在 50ms 内完成', () => {
+    expect(minCpuMs(() => diagnoseChartCodeText(bigEditorText, { scope: 'chart' }))).toBeLessThan(PARSE_BUDGET_MS);
   });
 
   it('规模 10 倍 → 耗时同量级增长（抓 O(n²) 退化）', () => {

@@ -17,11 +17,11 @@
 | --- | --- | --- |
 | 谱面 | Chart | 整份可编辑的音符集合（`ChartNote[]`）；在谱面工程里，一张谱面另带谱面名称、难度、等级与谱面状态，以及 2026-11-15 定案的**谱师署名**（属「曲目署名」，见 ADR-0024） |
 | 音符 | Note | 谱面中的基本元素，见下方各类型 |
-| 谱面代码 | Chart code | Bestdori 风格 JSON 数组；它有保真的**源数据**，并可投影成编辑器内部的可理解谱面 |
+| 谱面代码 | Chart code | **`Bestdori v2`** 规范 JSON 数组（0-indexed `lane` + `connections` + `Directional`/SP `hidden`，见 `docs/plans/谱面代码规则文档.md`）；它有保真的**源数据**，并可投影成编辑器内部的可理解谱面；代码诊断默认使用 `Bestdori v2`（`bestdori-v2`）两级规则集（`error` 阻断 Apply / `warning` 放行 Apply，见 issue 296） |
 | 谱面代码源数据 | Chart code source | Apply 后的 JSON 对象与字段和值的保真集合；未知字段与符合既有放行边界的有限非法值不因工程保存或导出自动丢失；顶层仅允许 ADR-0014 白名单 `type`（含 opaque 的 `System`）。编辑器以**源文本 + 一个 pristine 标志**承载这份保真：Apply 成功即留存源文本并置位；**任何改动画布音符的操作（含撤销 / 重做）令标志作废**，且撤销**不还原**它（标志是当前值，不进历史快照）；另存为在标志有效时发源文本原文，否则发画布投影 |
 | 画布投影 | Canvas projection | 从谱面代码源数据得到的可渲染/可编辑视图；投影失败不删除源数据，无法理解的 `type` 保留为 opaque 条目 |
-| Apply 硬拒绝 | Hard reject | 整份谱面代码不能写入画布：JSON 非法、根不是数组、顶层无 `type` 或 `type` 不在白名单（`Single`/`Directional`/`Slide`/`Long`/`BPM`/`System`）、已知 `type` 缺必填结构、数值非有限、`bpm = 0`、倒流区硬边界。报错明示下标，不静默丢弃。_Avoid_: 因 `System`/`charge`/有限越界 lane 拒 Apply；上传时对用户拦 System/charge（上传应自动 sanitize） |
-| 有限非法值 | Finite out-of-range | 已知字段的**有限**数字越出本编辑器放置范围（如 lane 出 `0..6`、Directional `width` 任意有限且 `>3` 或 `<1`）；进入源数据并按 ADR-0014 投影。_Avoid_: 与 NaN/Infinity/缺字段混称；把 width 上限定死在 7 |
+| Apply 硬拒绝 | Hard reject | 整份谱面代码不能写入画布：JSON 非法、根不是数组、顶层无 `type` 或 `type` 不在白名单（`Single`/`Directional`/`Slide`/`Long`/`BPM`/`System`）、已知 `type` 缺必填结构、数值非有限、`Directional.width` 为小数或 `<= 0`（issue 296）、`bpm = 0`、倒流区硬边界。报错明示定位信息（Beat / 行号 / 下标），不静默丢弃。_Avoid_: 因 `System`/`charge`/有限越界 lane/整数 `width > 3` 拒 Apply；上传时对用户拦 System/charge（上传应自动 sanitize） |
+| 有限非法值 | Finite out-of-range | 已知字段的**有限**数字越出本编辑器放置范围（如 lane 出 `0..6`、Directional 整数 `width > 3`）；进入源数据并按 ADR-0014 投影。_Avoid_: 与 NaN/Infinity/缺字段/小数或 `<= 0` 的 width 混称；把 width 上限定死在 7 |
 | beat / subBeat | beat / subBeat | **作者轴**坐标；subBeat 为细分，未设置时视为 `0`。经 BPM 事件带符号换算为时间轴（秒）——含倒流区时二者方向相反，勿称 beat 为「时间」 |
 | 首条 BPM 之前的击打物 | Pre-origin hittable | **时间 < 0**（首条 BPM 之前）的可击打音符或滑条非 hidden 结点：不渲染、不键音、不进画布选区，计入 combo 与音符数（开播即已过线，combo 起始值非 0）；只能在谱面代码里改。**负拍但时间 ≥ 0 是正常音符**（issue 63）。_Avoid_: 以 beat 0 当边界、把负拍一律当不可见、与 opaque/System 混称（System 不计 combo） |
 | lane | lane | 编辑器合法新落点为 `0..6`（共 7 道）；源数据中的有限 lane 可越界并投影到轨道外 |
@@ -46,7 +46,7 @@
 | 单键 | Single | 普通单点音符 |
 | 滑键 | Flick | 带 `flick` 标记的单键 |
 | 技能键 | Skill | 带 `skill` 标记的单键 |
-| 方向键 | Directional | JSON `type:"Directional"` 搭配 `direction` 与 `width`；源数据 width 可为有限越界/小数值，具体投影见 ADR-0014。界面英语展示为 **Left Directional Flick** / **Right Directional Flick**，不要写成光秃的 Left/Right |
+| 方向键 | Directional | JSON `type:"Directional"` 搭配 `direction` 与 `width`；Apply 仅接受正整数 `width >= 1`（小数与 `<= 0` 硬拒，整数 `> 3` 放行并告警），具体投影见 ADR-0014。界面英语展示为 **Left Directional Flick** / **Right Directional Flick**，不要写成光秃的 Left/Right |
 | 滑条 | Slide | 由多个**结点**（connections）组成的连线 |
 | 长条 | Long | 谱面代码 `type:"Long"` 的滑条。画布按滑条投影；本编辑器不提供放置 Long。一对一移动/复制/镜像后若仍是两点且 beat 有序，源 `type` 保持 `"Long"`（换 lane 的斜两点仍算）。加结点、拆条、合并、弯/SP、变成单键等形态变化重建为 Slide。符合直 hold 的 Slide 不自动改成 Long。_Avoid_: 与滑条「同构故导出可改名」、放置 Long 工具 |
 | BPM 线 | BPM | 作者轴上的 BPM 事件；可击打谱面的时间换算来源 |
@@ -67,7 +67,7 @@
 | 组合 | Combine | 滑条与滑条的端点合并（合并为一条更长的滑条） |
 | 隐藏结点 | Hidden node | 滑条/长条中标记 `hidden` 的过渡结点：不渲染图标、无判定、不计数，编辑态不可选中/悬停/独立拖动（ADR-0008 §6，Q36=D）；只作为曲线采样点或删除占位存在。**首/尾结点不得为 hidden**（我们自己不产出；外部进来的不再整份拒收——画布投影会掐掉首/尾 hidden，可见结点不足时按实机口径显示——可见 0 的画布无效果、数据保留） |
 | 段 | Span | 相邻**可见**结点之间的滑条子部分，可含若干隐藏过渡结点（issue 93 口径：段 = 逻辑段含 hidden） |
-| 非单调点序 | Non-monotonic connections | 滑条 `connections` 里后一个结点的 beat 小于前一个。实机口径 = **按 beat 稳定排序 + 掐掉首尾 hidden** 后按时间轴铺带（带子永不回头，非单调只表现为横向折线）；本编辑器**代码原样保留、只在画布上做显示投影**（带子取点 = 排序 + 掐首尾 hidden；可见 1 → 按单键显示、0 → 画布无效果（数据保留）），谱面状态图标 / 报错区搬迁 / 「规范化」动作见 issue 107（ADR-0009 §2.2）。画笔禁止回头，不再产出这种点序。**同拍分组（`beat` 全等的一串结点）的组内走序 = 数组序**（作者点序；稳定的 beat 排序不换位，issue 115，见下表）。_Avoid_: 非法结点、坏点 |
+| 非单调点序 | Non-monotonic connections | 滑条 `connections` 里后一个结点的 beat 小于前一个。实机口径 = **按 beat 稳定排序 + 掐掉首尾 hidden** 后按时间轴铺带（带子永不回头，非单调只表现为横向折线）；本编辑器**代码原样保留、只在画布上做显示投影**（带子取点 = 排序 + 掐首尾 hidden；可见 1 → 按单键显示、0 → 画布无效果（数据保留）），谱面代码诊断状态图标与校验 UI 改造见 issue 296（原 issue 107 的「规范化」写回动作已取消；ADR-0009 §2.2）。画笔禁止回头，不再产出这种点序。**同拍分组（`beat` 全等的一串结点）的组内走序 = 数组序**（作者点序；稳定的 beat 排序不换位，issue 115，见下表）。_Avoid_: 非法结点、坏点 |
 
 | 同拍分组 | Same-beat group | 滑条 `connections` 里 `beat` **完全相等**的一串结点（= 同一时刻占多条轨，阶梯谱的来源）；组内**走序 = 数组序原样**（作者点序；不可从代码重建）。不是独立音符类型、不改判定（同拍两点实机无法同时击打，见 `docs/resource/SampleChartCode/MocaCoffee/特殊滑条.md` 的「分叉绿条」） |
 
@@ -180,7 +180,7 @@
 | 界面字体栈 | UI font stack | chrome 无衬线预设（Geist 出厂 / 微软雅黑 / Noto·思源 CJK）；每档是回退链不是单文件。**不打包** CJK；中文界面三档可以几乎看不出差。**不**随界面语言自动切换；做多语言也不会自动让三档变明显。等宽 `--font-mono` 不随此切换。_Avoid_: 本机字体枚举、按 locale 自动换字体、档旁预览样张 |
 | 界面字号 | UI type scale | chrome 正文相对出厂 `--text-*` 的比例 **70%–150%**（步长 10%，默认 100%）。设置行标题出厂 `--text-sm`、说明 `--text-2xs`（与滑杆正交）。不改画布 `labelScale`，不改内容壳几何常数、不行高跟字号走 |
 | 下载源 | Download source | 已安装包检查更新时，从哪一处拿 `latest.yml` 和安装包。关于里一行互斥选项：**GitHub**（默认）/ **CNB**。GitHub 是发版原址；CNB 是同一 tag 的国内可达副本，可能稍晚。只留本机（`userData/app-state.json` 的 `updateSource`），**不进设置对象**。不静默换源。界面与 toast 用这个词，不用「更新源」。_Avoid_: 叫更新源；塞进设置 JSON；当成第二条发版线；未打包或浏览器露出此项 |
-| 设置对象 | Settings | 统一 versioned JSON：`{ schemaVersion, theme, uiLanguage, uiTypeScale, uiFontStack, layout, shortcuts }` 以及 **自动检查**；localStorage 持久化 + JSON 导入导出。**不含**窗体状态、**不含**数据根路径、**不含**应用版本、**不含**已下载的安装包、**不含**下载源、**不含片段库**（片段是用户素材，独立存储、独立分享，ADR-0023） |
+| 设置对象 | Settings | 统一 versioned JSON：`{ schemaVersion, theme, uiLanguage, uiTypeScale, uiFontStack, layout, shortcuts, curve, codeEditor }` 以及 **自动检查**；localStorage 持久化 + JSON 导入导出。**不含**窗体状态、**不含**数据根路径、**不含**应用版本、**不含**已下载的安装包、**不含**下载源、**不含片段库**（片段是用户素材，独立存储、独立分享，ADR-0023） |
 | 窗体状态 | Window chrome state | 这台机器上 OS 窗体的宽、高、是否最大化；与数据根路径、下载源同写 `userData/app-state.json`。_Avoid_: 塞进设置对象 / 导出配置；不要再为这类本机状态单开 json |
 | 窗体标题栏 | Window title bar | Electron **系统绘制**的 OS 标题栏与缩小/最大化/关闭。颜色跟主题；不是内容壳 **页面头**。_Avoid_: 把 OS 白条叫页面头 / 标题栏控件 |
 | 数据根 | Data root | Electron 上用户可选的自动落盘根目录（默认 `userData/data`，其下固定 `projects/`、`assets/`、`cache/` 与 `patterns/`）。当前路径记在 `userData/app-state.json`。浏览器无此概念（仍 IndexedDB）。_Avoid_: 把「导出谱面代码」的另存路径叫数据根；不要把数据根叫 `projects` |

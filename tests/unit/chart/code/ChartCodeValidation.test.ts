@@ -56,6 +56,24 @@ describe('谱面代码校验 · 结构化错误', () => {
         expect(text).toContain('hidden');
         expect(text).toContain('滑条首结点不得 hidden: true');
     });
+
+    test('formatValidationError 优先按 Beat + 类型 + 字段渲染，无合法 beat 时优雅降级', () => {
+        const withBeat = formatValidationError({
+            noteIndex: 2, field: 'width', beat: 4.5, noteType: 'Directional',
+            reason: '方向滑键音符 width 必须在 1-3 范围内',
+        });
+        expect(withBeat).toContain('Beat 4.5');
+        expect(withBeat).toContain('width');
+        expect(withBeat).not.toContain('音符 2');
+
+        const withoutBeat = formatValidationError({
+            noteIndex: 1, field: 'connections', noteType: 'Slide',
+            reason: '滑条音符 connections 必须是数组',
+        });
+        expect(withoutBeat).toContain('connections');
+        expect(withoutBeat).not.toContain('Beat');
+        expect(withoutBeat).not.toContain('音符 1');
+    });
 });
 
 describe('谱面代码校验 · 加严规则', () => {
@@ -346,5 +364,28 @@ describe('谱面代码校验 · warnings 通道（issue 49）', () => {
         expect(result.valid).toBe(false);
         expect(result.errors.filter((e) => e.field === 'width')).toHaveLength(1);
         expect(result.warnings).toEqual([]);
+    });
+
+    test('issue 296 · Directional.width 正整数收紧矩阵：0/-1/-2/1.5/4.25/0.25/NaN/"2" 进 error，4/5/7 进 warning', () => {
+        for (const w of [1, 2, 3]) {
+            const ok = validateChartCode([bpm0, { beat: 4, lane: 2, type: 'Directional', direction: 'Left', width: w }]);
+            expect(ok.valid).toBe(true);
+            expect(ok.warnings).toEqual([]);
+        }
+        for (const w of [0, -1, -2, 1.5, 4.25, 0.25, Number.NaN, '2']) {
+            const bad = validateChartCode([
+                bpm0,
+                { beat: 4, lane: 2, type: 'Directional', direction: 'Left', width: w } as unknown as ChartCodeNote,
+            ]);
+            expect(bad.valid, String(w)).toBe(false);
+            expect(bad.errors.some((e) => e.noteIndex === 1 && e.field === 'width'), String(w)).toBe(true);
+            expect(bad.warnings.some((x) => x.field === 'width'), String(w)).toBe(false);
+        }
+        for (const w of [4, 5, 7]) {
+            const warn = validateChartCode([bpm0, { beat: 4, lane: 2, type: 'Directional', direction: 'Left', width: w }]);
+            expect(warn.valid, String(w)).toBe(true);
+            expect(warn.errors, String(w)).toEqual([]);
+            expect(warn.warnings.some((x) => x.noteIndex === 1 && x.field === 'width'), String(w)).toBe(true);
+        }
     });
 });

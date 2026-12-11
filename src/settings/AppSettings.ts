@@ -65,6 +65,35 @@ export function normalizeShortcutMasks(raw: unknown): ShortcutMasks {
   return out;
 }
 
+export type CodeEditorFontSize = 'sm' | 'md' | 'lg';
+export const CODE_EDITOR_FONT_SIZES: readonly CodeEditorFontSize[] = ['sm', 'md', 'lg'] as const;
+
+export interface CodeEditorSettings {
+  wordWrap: boolean;
+  lineNumbers: boolean;
+  fontSize: CodeEditorFontSize;
+}
+
+export const DEFAULT_CODE_EDITOR_SETTINGS: CodeEditorSettings = {
+  wordWrap: true,
+  lineNumbers: false,
+  fontSize: 'md',
+};
+
+export function normalizeCodeEditorSettings(
+  raw: unknown,
+  fallback: CodeEditorSettings = DEFAULT_CODE_EDITOR_SETTINGS,
+): CodeEditorSettings {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    wordWrap: typeof obj.wordWrap === 'boolean' ? obj.wordWrap : fallback.wordWrap,
+    lineNumbers: typeof obj.lineNumbers === 'boolean' ? obj.lineNumbers : fallback.lineNumbers,
+    fontSize: (CODE_EDITOR_FONT_SIZES as readonly unknown[]).includes(obj.fontSize)
+      ? (obj.fontSize as CodeEditorFontSize)
+      : fallback.fontSize,
+  };
+}
+
 export interface AppSettings {
   schemaVersion: 1;
   theme: 'light' | 'dark' | 'system';
@@ -238,6 +267,8 @@ export interface AppSettings {
    * additive 字段，不 bump schemaVersion。
    */
   cachePolicy: AssetCachePolicy;
+  /** 谱面代码弹窗编辑器显示偏好（issue 296）：自动换行 / 行号 / 代码字号。additive，不 bump schemaVersion */
+  codeEditor: CodeEditorSettings;
 }
 
 /** 社区素材缓存的回收策略（票 18）。改了**立即生效**（下一次清扫就按新值算），不用重启。 */
@@ -655,6 +686,7 @@ export function defaultSettings(osLanguage: string = detectOsLanguageTag()): App
     preview: { ...DEFAULT_PREVIEW_SETTINGS },
     export: { ...DEFAULT_EXPORT_FIELDS },
     cachePolicy: { ...DEFAULT_CACHE_POLICY },
+    codeEditor: { ...DEFAULT_CODE_EDITOR_SETTINGS },
   };
 }
 
@@ -807,6 +839,8 @@ function mergeSettings(parsed: unknown, osLanguage: string): AppSettings {
     export: normalizeExportFields(exportRaw, defaults.export),
     // 社区素材缓存回收策略（票 18）：缺段 / 脏值回落 30 天 / 1GB
     cachePolicy: normalizeCachePolicy(obj.cachePolicy, defaults.cachePolicy),
+    // 谱面代码编辑器偏好（issue 296）：缺段 / 脏值回落默认
+    codeEditor: normalizeCodeEditorSettings(obj.codeEditor, defaults.codeEditor),
   };
 }
 
@@ -945,6 +979,7 @@ export type SettingsPatch = Partial<{
   preview?: Partial<AppSettings['preview']>;
   export?: Partial<AppSettings['export']>;
   cachePolicy?: Partial<AppSettings['cachePolicy']>;
+  codeEditor?: Partial<AppSettings['codeEditor']>;
 }>;
 
 function shallowEqualRecord(
@@ -1152,6 +1187,16 @@ export function updateSettings(prev: AppSettings, patch: SettingsPatch): AppSett
           : normalized;
       })()
     : prev.cachePolicy;
+  const codeEditor = patch.codeEditor
+    ? (() => {
+        const normalized = normalizeCodeEditorSettings({ ...prev.codeEditor, ...patch.codeEditor }, prev.codeEditor);
+        return normalized.wordWrap === prev.codeEditor.wordWrap &&
+          normalized.lineNumbers === prev.codeEditor.lineNumbers &&
+          normalized.fontSize === prev.codeEditor.fontSize
+          ? prev.codeEditor
+          : normalized;
+      })()
+    : prev.codeEditor;
 
   const next: AppSettings = {
     schemaVersion: 1,
@@ -1181,6 +1226,7 @@ export function updateSettings(prev: AppSettings, patch: SettingsPatch): AppSett
     preview: mergeFlatSection(prev.preview, patch.preview),
     export: mergeExportSection(prev.export, patch.export),
     cachePolicy,
+    codeEditor,
   };
 
   return shallowEqualRecord(next as unknown as Record<string, unknown>, prev as unknown as Record<string, unknown>)

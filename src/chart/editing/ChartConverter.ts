@@ -4,6 +4,29 @@ import { DEFAULT_BPM } from '../../audio/AudioTiming';
 import { checkChartDomainRules } from './ChartDomainRules';
 import { indexOfFirstBpmLike, indexOfLastBpmLike } from './BpmPredecessor';
 
+export type DiagnosticNoteType =
+    | 'BPM'
+    | 'Single'
+    | 'Directional'
+    | 'Slide'
+    | 'Long'
+    | 'System'
+    | 'SlideNode'
+    | 'SlideHiddenNode'
+    | 'LongNode'
+    | 'LongHiddenNode'
+    | 'HiddenNode';
+
+export function finiteBeatOf(note: Record<string, unknown> | null | undefined): number | undefined {
+    if (!note) return undefined;
+    return typeof note.beat === 'number' && Number.isFinite(note.beat) ? note.beat : undefined;
+}
+
+export function slideNodeTypeOf(chartType: 'Slide' | 'Long', hidden: boolean): DiagnosticNoteType {
+    if (chartType === 'Long') return hidden ? 'LongHiddenNode' : 'LongNode';
+    return hidden ? 'SlideHiddenNode' : 'SlideNode';
+}
+
 // 谱面代码类型定义
 export interface ChartCodeBPM {
     beat: number;
@@ -320,7 +343,7 @@ export function convertChartCodeToNotes(chartCode: ChartCodeNote[]): ChartNote[]
     for (const codeNote of chartCode) {
         const raw = codeNote as RawNote;
         switch (raw.type) {
-            case "BPM":
+            case "BPM": {
                 const src = sourceIfExtra(raw, KNOWN_BPM);
                 notes.push({
                     beat: (codeNote as ChartCodeBPM).beat,
@@ -329,6 +352,7 @@ export function convertChartCodeToNotes(chartCode: ChartCodeNote[]): ChartNote[]
                     ...(src ? { source: src } : {}),
                 });
                 break;
+            }
 
             case "Single": {
                 const c = codeNote as ChartCodeSingle;
@@ -413,7 +437,7 @@ const LANE_MIN = 0;
 const LANE_MAX = 6;
 
 /**
- * 单条校验错误（issue 59 §1.1）：带**定位路径**，UI 一次列完。
+ * 单条校验错误（issue 59 §1.1 / issue 296）：带**定位路径**与可选拍位/类型，UI 一次列完。
  * - noteIndex：出错音符在谱面代码数组中的下标；整体级错误（非某条音符）用 -1。
  * - connIndex：滑条结点下标（仅滑条内部错误）。
  */
@@ -423,6 +447,12 @@ export interface ValidationError {
     field?: string;
     reason: string;
     expected?: string;
+    /** 所在拍位（可选，供 Beat 优先展示与发布预检明细，issue 296） */
+    beat?: number;
+    /** 音符/结点类型标识（可选，供展示渲染，issue 296） */
+    noteType?: DiagnosticNoteType;
+    /** 域/结构规则标识（可选，供诊断引擎关联 ruleId，issue 296） */
+    ruleId?: string;
 }
 
 export interface ValidationResult {
@@ -447,35 +477,45 @@ export interface ValidateChartCodeOptions {
 
 /** beat 必须是有限数字 */
 function checkBeat(
-    note: RawNote, noteIndex: number, connIndex: number | undefined, label: string, errors: ValidationError[]
+    note: RawNote, noteIndex: number, connIndex: number | undefined, label: string, noteType: DiagnosticNoteType, errors: ValidationError[]
 ): void {
     if (typeof note.beat !== 'number' || !Number.isFinite(note.beat)) {
         errors.push({
             noteIndex, connIndex, field: 'beat',
             reason: t('validate.beatMustBeNumber', { label }), expected: t('validate.expectedFiniteBeat'),
+            noteType,
+            ruleId: 'chart/beat-number',
         });
     }
 }
 
 /** lane 必须是有限数字（可越界，ADR-0014） */
 function checkLane(
-    note: RawNote, noteIndex: number, connIndex: number | undefined, label: string, errors: ValidationError[]
+    note: RawNote, noteIndex: number, connIndex: number | undefined, label: string, noteType: DiagnosticNoteType, errors: ValidationError[]
 ): void {
     if (typeof note.lane !== 'number' || !Number.isFinite(note.lane)) {
+        const beat = finiteBeatOf(note);
         errors.push({
             noteIndex, connIndex, field: 'lane',
             reason: t('validate.laneRange', { label, min: LANE_MIN, max: LANE_MAX }), expected: t('validate.expectedFiniteBeat'),
+            ...(beat !== undefined ? { beat } : {}),
+            noteType,
+            ruleId: 'chart/lane-number',
         });
     }
 }
 
 /** 非滑条类型不得残留 connections（字段集必须与 type 匹配，issue 59 §1.2） */
-function checkNoConnections(note: RawNote, noteIndex: number, label: string, errors: ValidationError[]): void {
+function checkNoConnections(note: RawNote, noteIndex: number, label: string, noteType: DiagnosticNoteType, errors: ValidationError[]): void {
     if (note.connections !== undefined) {
+        const beat = finiteBeatOf(note);
         errors.push({
             noteIndex, field: 'connections',
             reason: t('validate.noConnections', { label }),
             expected: t('validate.noConnectionsExpected'),
+            ...(beat !== undefined ? { beat } : {}),
+            noteType,
+            ruleId: 'chart/no-connections',
         });
     }
 }
@@ -509,20 +549,28 @@ function checkBackflowBoundaries(
     const firstFlagged = new Set<number>();
     if (first >= 0 && isNegNumber(at(first).bpm)) {
         firstFlagged.add(first);
+        const beat = finiteBeatOf(at(first));
         errors.push({
             noteIndex: first, field: 'bpm',
             reason: t('validate.firstBpmNegative'),
             expected: '> 0',
+            ...(beat !== undefined ? { beat } : {}),
+            noteType: 'BPM',
+            ruleId: 'chart/backflow-first-bpm',
         });
     }
 
     // ② 末条 BPM 为负 → 拒（①已报过同一条时跳过：同一条音符列两条同源错误＝噪音）
     const last = indexOfLastBpmLike(chartCode);
     if (last >= 0 && isNegNumber(at(last).bpm) && !firstFlagged.has(last)) {
+        const beat = finiteBeatOf(at(last));
         errors.push({
             noteIndex: last, field: 'bpm',
             reason: t('validate.lastBpmNegative'),
             expected: t('validate.lastBpmExpected'),
+            ...(beat !== undefined ? { beat } : {}),
+            noteType: 'BPM',
+            ruleId: 'chart/backflow-last-bpm',
         });
     }
 }
@@ -547,7 +595,7 @@ export function validateChartCode(
     if (!Array.isArray(chartCode)) {
         return {
             valid: false,
-            errors: [{ noteIndex: -1, reason: t('validate.mustBeArray'), expected: t('validate.mustBeArrayExpected') }],
+            errors: [{ noteIndex: -1, reason: t('validate.mustBeArray'), expected: t('validate.mustBeArrayExpected'), ruleId: 'chart/root-array' }],
             warnings: [],
         };
     }
@@ -557,77 +605,107 @@ export function validateChartCode(
 
         // 检查必需字段
         if (raw === null || typeof raw !== 'object') {
-            errors.push({ noteIndex: i, reason: t('validate.noteMustBeObject'), expected: t('validate.noteMustBeObjectExpected') });
+            errors.push({ noteIndex: i, reason: t('validate.noteMustBeObject'), expected: t('validate.noteMustBeObjectExpected'), ruleId: 'chart/note-object' });
             continue;
         }
         const note = raw as RawNote;
         if (!note.type) {
-            errors.push({ noteIndex: i, field: 'type', reason: t('validate.missingType'), expected: t('validate.typeExpected') });
+            const beat = finiteBeatOf(note);
+            errors.push({
+                noteIndex: i, field: 'type', reason: t('validate.missingType'), expected: t('validate.typeExpected'),
+                ...(beat !== undefined ? { beat } : {}),
+                ruleId: 'chart/missing-type',
+            });
             continue;
         }
 
+        const beat = finiteBeatOf(note);
         switch (note.type) {
             case "BPM":
-                checkBeat(note, i, undefined, t('validate.label.bpm'), errors);
+                checkBeat(note, i, undefined, t('validate.label.bpm'), 'BPM', errors);
                 if (typeof note.bpm !== 'number' || !Number.isFinite(note.bpm)) {
                     errors.push({
                         noteIndex: i, field: 'bpm',
                         reason: t('validate.bpmNotFinite'),
                         expected: t('validate.bpmExpected'),
+                        ...(beat !== undefined ? { beat } : {}),
+                        noteType: 'BPM',
+                        ruleId: 'chart/bpm-not-finite',
                     });
                 } else if (note.bpm === 0) {
                     errors.push({
                         noteIndex: i, field: 'bpm',
                         reason: t('validate.bpmNotZero'),
                         expected: t('validate.bpmExpected'),
+                        ...(beat !== undefined ? { beat } : {}),
+                        noteType: 'BPM',
+                        ruleId: 'chart/bpm-nonzero',
                     });
                 }
                 break;
 
             case "Single":
-                checkBeat(note, i, undefined, t('validate.label.single'), errors);
-                checkLane(note, i, undefined, t('validate.label.single'), errors);
-                checkNoConnections(note, i, t('validate.label.single'), errors);
+                checkBeat(note, i, undefined, t('validate.label.single'), 'Single', errors);
+                checkLane(note, i, undefined, t('validate.label.single'), 'Single', errors);
+                checkNoConnections(note, i, t('validate.label.single'), 'Single', errors);
                 break;
 
             case "Directional":
-                checkBeat(note, i, undefined, t('validate.label.directional'), errors);
-                checkLane(note, i, undefined, t('validate.label.directional'), errors);
+                checkBeat(note, i, undefined, t('validate.label.directional'), 'Directional', errors);
+                checkLane(note, i, undefined, t('validate.label.directional'), 'Directional', errors);
                 if (typeof note.direction !== 'string') {
                     errors.push({
                         noteIndex: i, field: 'direction',
                         reason: t('validate.dirInvalid'), expected: t('validate.dirExpected'),
+                        ...(beat !== undefined ? { beat } : {}),
+                        noteType: 'Directional',
+                        ruleId: 'chart/directional-direction',
                     });
                 }
-                if (typeof note.width !== 'number' || !Number.isFinite(note.width)) {
+                if (typeof note.width !== 'number' || !Number.isFinite(note.width) || !Number.isInteger(note.width) || note.width < 1) {
                     errors.push({
                         noteIndex: i, field: 'width',
-                        reason: t('validate.widthRange'), expected: t('validate.widthExpected'),
+                        reason: t('validate.widthPosInt'), expected: t('validate.widthPosIntExpected'),
+                        ...(beat !== undefined ? { beat } : {}),
+                        noteType: 'Directional',
+                        ruleId: 'bestdori-v2/directional-width-pos-int',
                     });
                 }
-                checkNoConnections(note, i, t('validate.label.directional'), errors);
+                checkNoConnections(note, i, t('validate.label.directional'), 'Directional', errors);
                 break;
 
             // Slide / Long 同构（Bestdori 一等类型，同一套规则）
             case "Slide":
             case "Long": {
+                const noteType = note.type === "Long" ? "Long" : "Slide";
                 const label = note.type === "Long" ? t('validate.label.long') : t('validate.label.slide');
                 const conns = note.connections;
                 if (!Array.isArray(conns)) {
                     errors.push({
                         noteIndex: i, field: 'connections',
                         reason: t('validate.connectionsArray', { label }), expected: t('validate.connectionsExpected'),
+                        noteType,
+                        ruleId: 'chart/slide-conns',
                     });
                     break;
                 }
-                conns.forEach((conn: RawNote, connIndex: number) => {
-                    checkBeat(conn, i, connIndex, t('validate.label.node', { label }), errors);
-                    checkLane(conn, i, connIndex, t('validate.label.node', { label }), errors);
+                conns.forEach((rawConn: unknown, connIndex: number) => {
+                    if (rawConn === null || typeof rawConn !== 'object') {
+                        errors.push({
+                            noteIndex: i, connIndex,
+                            reason: t('validate.connMustBeObject'), expected: t('validate.connMustBeObjectExpected'),
+                            noteType: slideNodeTypeOf(noteType, false),
+                            ruleId: 'chart/conn-object',
+                        });
+                        return;
+                    }
+                    const conn = rawConn as RawNote;
+                    const isHidden = conn.hidden === true;
+                    const connType = slideNodeTypeOf(noteType, isHidden);
+                    const nodeLabel = isHidden ? t('validate.label.hiddenNode', { label }) : t('validate.label.node', { label });
+                    checkBeat(conn, i, connIndex, nodeLabel, connType, errors);
+                    checkLane(conn, i, connIndex, nodeLabel, connType, errors);
                 });
-                // issue 106 定案：**可见结点不足 / 首尾 hidden 不再拒收**——外部数据按实机口径处置：
-                // 画布显示投影掐掉首尾 hidden（数据原样保留）、可见 1 个 → 按单键形态显示、
-                // 可见 0 个 → 画布上没有任何效果（实机也不会把它从代码里删掉）。
-                // 我们自己仍产不出这种数据（删结点转 hidden / 拆条 / 组合 / 烘焙 / 画笔均保可见 ≥2）。
                 break;
             }
 
@@ -636,6 +714,8 @@ export function validateChartCode(
                     errors.push({
                         noteIndex: i, field: 'beat',
                         reason: t('validate.beatMustBeNumber', { label: 'System' }), expected: t('validate.expectedFiniteBeat'),
+                        noteType: 'System',
+                        ruleId: 'chart/beat-number',
                     });
                 }
                 break;
@@ -646,6 +726,8 @@ export function validateChartCode(
                     field: 'type',
                     reason: t('validate.unknownType', { type: String(note.type) }),
                     expected: t('validate.typeExpected'),
+                    ...(beat !== undefined ? { beat } : {}),
+                    ruleId: 'chart/unknown-type',
                 });
                 break;
         }
@@ -715,15 +797,50 @@ export function parseCodeText(text: string): ParseCodeTextResult {
     return { ok: true, code: raw.value as ChartCodeNote[], errors, warnings };
 }
 
+export function formatValidationNoteType(noteType: DiagnosticNoteType | string | undefined): string | null {
+    switch (noteType) {
+        case 'BPM': return t('validate.label.bpm');
+        case 'Single': return t('validate.label.single');
+        case 'Directional': return t('validate.label.directional');
+        case 'Slide': return t('validate.label.slide');
+        case 'Long': return t('validate.label.long');
+        case 'System': return t('validate.label.system');
+        case 'SlideNode': return t('validate.label.node', { label: t('validate.label.slide') });
+        case 'SlideHiddenNode': return t('validate.label.hiddenNode', { label: t('validate.label.slide') });
+        case 'LongNode': return t('validate.label.node', { label: t('validate.label.long') });
+        case 'LongHiddenNode': return t('validate.label.hiddenNode', { label: t('validate.label.long') });
+        case 'HiddenNode': return t('validate.label.hiddenNode', { label: t('validate.label.slide') });
+        default: return noteType ?? null;
+    }
+}
+
+export function formatBeatValue(beat: unknown): string | null {
+    if (typeof beat !== 'number' || !Number.isFinite(beat)) return null;
+    return String(Math.round(beat * 1000) / 1000);
+}
+
 /**
- * 把一条校验错误渲染成带定位路径的单行文案（供 UI 列表展示，纯函数可单测）。
- * 形如「音符 3 › 结点 0 · lane：滑条结点 lane 必须在 0-6 范围内（期望：0-6）」。
+ * 把一条校验错误渲染成带定位路径的单行文案（供发布预检明细 / 错误提示使用，纯函数可单测）。
+ * issue 296：优先展示 `Beat X · 音符类型 · 字段`（去掉 0-based `音符 #N`）；无合法 beat/noteType 时优雅降级。
  */
 export function formatValidationError(error: ValidationError): string {
-    const path = error.noteIndex >= 0 ? t('validate.formatNote', { index: error.noteIndex }) : t('validate.formatChart');
-    const conn = error.connIndex !== undefined ? t('validate.formatConn', { index: error.connIndex }) : '';
+    const beatStr = formatBeatValue(error.beat);
+    const typeLabel = formatValidationNoteType(error.noteType);
     const field = error.field ? t('validate.formatField', { field: error.field }) : '';
     const expected = error.expected ? t('validate.formatExpected', { expected: error.expected }) : '';
+    if (beatStr !== null || typeLabel !== null) {
+        const parts: string[] = [];
+        if (beatStr !== null) parts.push(t('validate.formatBeat', { beat: beatStr }));
+        if (typeLabel !== null) parts.push(typeLabel);
+        return t('validate.formatBeatLine', {
+            subject: parts.join(' · '),
+            field,
+            reason: error.reason,
+            expected,
+        });
+    }
+    const path = error.noteIndex >= 0 ? t('validate.formatNote', { index: error.noteIndex }) : t('validate.formatChart');
+    const conn = error.connIndex !== undefined ? t('validate.formatConn', { index: error.connIndex }) : '';
     return t('validate.formatLine', { path, conn, field, reason: error.reason, expected });
 }
 

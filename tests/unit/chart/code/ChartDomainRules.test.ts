@@ -63,23 +63,101 @@ describe('issue 49 · Directional width 规则', () => {
     });
 });
 
-describe('issue 49 · 不误伤（没证据的不拦）', () => {
-    test('lane 越界不进规则集（在野反例：已发布社区谱带越界 lane，平台是收的）', () => {
+describe('issue 296 · lane 实测规则（非 hidden 整数 + 全音符 [-0.5, 6.5] 闭区间）', () => {
+    test('合法整型 lane (0..6) 与 hidden 小数 lane ∈ [-0.5, 6.5] 全部放行（794 张语料 0 误伤）', () => {
         const issues = checkChartDomainRules([
             bpm0,
-            directional(2, { lane: -0.5 }),
-            directional(3, { lane: 6.5 }),
-            { beat: 5, lane: 8, type: 'Single' },
+            { beat: 1, lane: 0, type: 'Single' },
+            { beat: 2, lane: 6, type: 'Single' },
+            directional(2, { lane: 3 }),
+            // 结点对象视图中隐藏结点以顶层 { type: 'Single', hidden: true } 形态投影
+            { beat: 2.5, lane: 2.5, type: 'Single', hidden: true },
+            { beat: 2.75, lane: -0.5, type: 'Single', hidden: true },
+            { beat: 3, lane: 6.5, type: 'Single', hidden: true },
+            {
+                type: 'Slide',
+                connections: [
+                    { beat: 4, lane: 1 },
+                    { beat: 4.5, lane: -0.5, hidden: true },
+                    { beat: 5, lane: 3.25, hidden: true },
+                    { beat: 5.5, lane: 6.5, hidden: true },
+                    { beat: 6, lane: 2 },
+                ],
+            },
         ]);
         expect(issues).toEqual([]);
     });
 
-    test('其余候选零证据零警告：direction 变体、单结点 Slide、大 BPM', () => {
+    test('非 hidden 音符/结点的小数 lane → 点名到 noteIndex / connIndex / field / beat', () => {
         const issues = checkChartDomainRules([
             bpm0,
+            { beat: 1, lane: 2.5, type: 'Single' },
+            directional(2, { beat: 2, lane: 3.5 }),
+            {
+                type: 'Slide',
+                connections: [
+                    { beat: 4, lane: 1 },
+                    { beat: 4.5, lane: 2.25 },
+                    { beat: 5, lane: 3 },
+                ],
+            },
+            {
+                type: 'Long',
+                connections: [
+                    { beat: 6, lane: 1.5 },
+                    { beat: 7, lane: 4 },
+                ],
+            },
+        ]);
+        expect(issues).toHaveLength(4);
+        expect(issues[0]).toMatchObject({ noteIndex: 1, field: 'lane', beat: 1 });
+        expect(issues[1]).toMatchObject({ noteIndex: 2, field: 'lane', beat: 2 });
+        expect(issues[2]).toMatchObject({ noteIndex: 3, connIndex: 1, field: 'lane', beat: 4.5 });
+        expect(issues[3]).toMatchObject({ noteIndex: 4, connIndex: 0, field: 'lane', beat: 6 });
+    });
+
+    test('任何音符/结点（含 hidden）lane < -0.5 或 > 6.5 → 严格不等式边界拦下，-0.5 与 6.5 本身放行', () => {
+        const boundaryOk = checkChartDomainRules([
+            { beat: 1, lane: -0.5, type: 'Single', hidden: true },
+            { beat: 2, lane: 6.5, type: 'Single', hidden: true },
+            // 非 hidden 的 -0.5 / 6.5 只触发小数规则，不触发越界 [-0.5, 6.5] 规则
+        ]);
+        expect(boundaryOk).toEqual([]);
+
+        const outOfBounds = checkChartDomainRules([
+            { beat: 1, lane: -0.51, type: 'Single', hidden: true },
+            { beat: 2, lane: 6.51, type: 'Single', hidden: true },
+            { beat: 3, lane: -1, type: 'Single' },
+            directional(2, { beat: 4, lane: 7 }),
+            {
+                type: 'Slide',
+                connections: [
+                    { beat: 5, lane: 1 },
+                    { beat: 5.5, lane: -0.6, hidden: true },
+                    { beat: 6, lane: 6.6, hidden: true },
+                    { beat: 7, lane: 2 },
+                ],
+            },
+        ]);
+        expect(outOfBounds.map((i) => ({ noteIndex: i.noteIndex, connIndex: i.connIndex, field: i.field, beat: i.beat }))).toEqual([
+            { noteIndex: 0, connIndex: undefined, field: 'lane', beat: 1 },
+            { noteIndex: 1, connIndex: undefined, field: 'lane', beat: 2 },
+            { noteIndex: 2, connIndex: undefined, field: 'lane', beat: 3 },
+            { noteIndex: 3, connIndex: undefined, field: 'lane', beat: 4 },
+            { noteIndex: 4, connIndex: 1, field: 'lane', beat: 5.5 },
+            { noteIndex: 4, connIndex: 2, field: 'lane', beat: 6 },
+        ]);
+    });
+
+    test('其余候选零证据零警告：direction 变体、单结点/非单调/首尾 hidden Slide、BPM / System / charge', () => {
+        const issues = checkChartDomainRules([
+            bpm0,
+            { beat: 0, type: 'System', data: 'bgm001.wav', lane: 99 } as unknown as ChartCodeNote,
             directional(2, { direction: 'Other' }),
-            { type: 'Slide', connections: [{ beat: 10, lane: 2 }] },
+            { type: 'Slide', connections: [{ beat: 10, lane: 2, hidden: true }, { beat: 9, lane: 3, hidden: true }] },
+            { type: 'Slide', connections: [{ beat: 12, lane: 2 }] },
             { beat: 1, type: 'BPM', bpm: 9999 },
+            { beat: 2, lane: 2, type: 'Single', charge: true },
         ]);
         expect(issues).toEqual([]);
     });

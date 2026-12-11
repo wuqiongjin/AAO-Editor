@@ -24,6 +24,7 @@ const chartInfoDialog = readStripped('src/project/ui/ChartInfoDialog.tsx');
 const difficultyLevelField = readStripped('src/project/ui/DifficultyLevelField.tsx');
 const difficultyLevelFieldCss = readStripped('src/project/ui/DifficultyLevelField.css');
 const codeModal = readStripped('src/chart/components/code-editor/ChartCodeEditorModal.tsx');
+const codeMirrorBox = readStripped('src/chart/components/code-editor/CodeMirrorBox.tsx');
 const codeModalCss = readStripped('src/chart/components/code-editor/ChartCodeEditorModal.css');
 const toast = readStripped('src/ui/Toast.tsx');
 const patternImportDialogCss = readStripped('src/pages/workspace/PatternImportDialog.css');
@@ -56,6 +57,7 @@ const DIALOG_SOURCES: [string, string][] = [
   ['project/ui/DifficultyLevelField.tsx', difficultyLevelField],
   ['project/ui/DifficultyLevelField.css', difficultyLevelFieldCss],
   ['chart/.../ChartCodeEditorModal.tsx', codeModal],
+  ['chart/.../CodeMirrorBox.tsx', codeMirrorBox],
   ['chart/.../ChartCodeEditorModal.css', codeModalCss],
   ['pages/workspace/PatternImportDialog.css', patternImportDialogCss],
 ];

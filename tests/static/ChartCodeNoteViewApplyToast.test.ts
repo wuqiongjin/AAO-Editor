@@ -17,7 +17,7 @@ const APPLY_OK_TOAST = "showToast(t('chartCode.applyOk'), 'success')";
 function noteViewBranch(src: string): string {
   const from = src.indexOf("if (target.kind === 'note')");
   // issue 62 起完整视图经 BPM 保底后回写（缺 BPM → 自动补 120@0），不再直接 commitApply(parsedCode, …)
-  const to = src.indexOf('commitApply(ensured.code, appliedText)', from);
+  const to = src.indexOf('commitApply(ensured.code, appliedText', from);
   expect(from).toBeGreaterThan(-1);
   expect(to).toBeGreaterThan(from);
   return src.slice(from, to);
@@ -42,11 +42,10 @@ describe('issue 227 · 音符代码弹窗对象视图应用成功 toast', () => 
   it('对象视图回写被拒仍走 danger 提示，且失败路径不落到 success toast', () => {
     const branch = noteViewBranch(src);
     expect(branch).toContain('rejectNoteApply(');
-    // 两处 reject 都在成功 toast 之前（先 return，不落到回写成功）
+    // reject 在成功 toast 之前（先 return，不落到回写成功）
     expect(branch.indexOf('rejectNoteApply(')).toBeLessThan(branch.indexOf(APPLY_OK_TOAST));
-    // 关键：每个 reject 必须紧跟 return —— 否则删掉 return 后失败会穿透到 success toast，
-    // 而「第一条 reject 在 toast 之前」这种位置断言仍会假绿。
-    expect(branch.match(/rejectNoteApply\([^)]*\);\s*return;/g)).toHaveLength(2);
+    // 每个 reject 必须紧跟 return —— 否则失败会穿透到 success toast
+    expect(branch.match(/rejectNoteApply\([^)]*\);\s*return;/g)).toHaveLength(1);
   });
 
   it('成功文案键 chartCode.applyOk 存在（两条出口文案同源）', () => {
@@ -59,7 +58,7 @@ describe('issue 227 · 音符代码弹窗对象视图应用成功 toast', () => 
     expect(from).toBeGreaterThan(-1);
     expect(to).toBeGreaterThan(from);
     const branch = src.slice(from, to);
-    expect(branch).toContain('commitBpmGroupApply(r.notes, chartCode)');
+    expect(branch).toContain('commitBpmGroupApply(r.notes, currentText)');
     expect(branch).toContain('rejectNoteApply(');
     expect(branch).toContain('if (isStale)');
     expect(branch.indexOf('setAskOverwrite')).toBeLessThan(branch.indexOf('commitBpmGroupApply'));

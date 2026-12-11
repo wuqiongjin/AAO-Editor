@@ -24,7 +24,7 @@ describe('谱面代码弹窗 · 打开两段式（不得同步跑全量序列化
     expect(code).toMatch(/setGenerating\(true\)/);
     expect(code).toMatch(/readOnly=\{generating\}/);
     expect(code).toMatch(/placeholder=\{generating \? t\('chartCode\.generating'\)/);
-    expect(code).toMatch(/disabled=\{!isValid \|\| generating\}/);
+    expect(code).toMatch(/disabled=\{!report\.ok \|\| generating\}/);
     // 挂了取消：target 变化 / 卸载时不留下"回头覆盖新视图"的任务
     expect(code).toMatch(/idleCancelRef\.current\?\.\(\)/);
     // 265：播放态下通过 requestAnimationFrame 错开开窗首帧与大文本填充
@@ -41,36 +41,34 @@ describe('谱面代码弹窗 · 打开两段式（不得同步跑全量序列化
     expect(code).not.toMatch(/null,\s*4/);
   });
 
-  it('textarea 非受控：不再把整份大文本塞进受控 value（每敲一个字全量重写 DOM 的来源）', () => {
-    expect(code).not.toMatch(/value=\{chartCode\}/);
-    // 非受控后必须有「React 文本 → DOM」的单向同步出口，否则程序化改动（撤销/重置）会丢
-    expect(code).toMatch(/ta\.value\s*=\s*chartCode/);
+  it('CodeMirror 6 内核按需懒加载不进主工作台首屏，且编辑器走非受控引用（每敲一字不重渲染整窗）', () => {
+    expect(code).toMatch(/lazy\(\(\)\s*=>\s*import\('\.\/CodeMirrorBox'\)\)/);
+    expect(code).not.toMatch(/from\s+['"]@codemirror\//);
+    expect(code).toMatch(/draftTextRef\.current/);
+    expect(code).toMatch(/editorRef\.current\.setText\(/);
   });
 });
 
-describe('谱面代码弹窗 · 输入校验走防抖（打字停手后）', () => {
-  it('handleCodeChange 不再同步调用 validateCode', () => {
+describe('谱面代码弹窗 · 输入校验走非对称防抖（打字停手后）', () => {
+  it('handleCodeChange 不再同步调用 runDiagnostics / diagnoseChartCodeText', () => {
     const from = code.indexOf('const handleCodeChange');
-    const to = code.indexOf('const rejectNoteApply');
+    const to = code.indexOf('const handleCursorChange');
     expect(from).toBeGreaterThan(-1);
     expect(to).toBeGreaterThan(from);
     const handler = code.slice(from, to);
-    // 「同步调 validateCode」在源码上必然表现为独占一行的语句（修复前就是
-    // `        validateCode(newCode);`）。现在的写法只出现在防抖回调体里，不是语句的起头。
-    expect(handler).not.toMatch(/\n\s*validateCode\(/);
-    expect(handler).toMatch(/validationTask\.schedule\(\(\)\s*=>\s*validateCode\(/);
+    expect(handler).not.toMatch(/\n\s*(runDiagnostics|diagnoseChartCodeText)\(/);
+    expect(handler).toMatch(/scheduler\.schedule\(\(\)\s*=>\s*runDiagnostics\(/);
   });
 
-  it('防抖窗口用一个具名常量表达（250ms 量级）', () => {
-    expect(code).toMatch(/VALIDATE_DEBOUNCE_MS\s*=\s*\d{3}/);
+  it('防抖窗口用一个具名常量表达（200ms 短防抖基线）', () => {
+    expect(code).toMatch(/VALIDATE_DEBOUNCE_MS\s*=\s*SHORT_VALIDATE_DEBOUNCE_MS/);
   });
 
-  it('「应用」即时结算：绕过防抖同步校验', () => {
+  it('「应用」即时结算：取消定时器并同步 flushNow', () => {
     const from = code.indexOf('const handleApply');
     const to = code.indexOf('const handleReset');
     expect(to).toBeGreaterThan(from);
     const apply = code.slice(from, to);
-    expect(apply).toMatch(/validationTask\.cancel\(\)/);
-    expect(apply).toMatch(/validateCode\(chartCode\)/);
+    expect(apply).toMatch(/scheduler\.flushNow\(\(\)\s*=>\s*runDiagnostics\(currentText\)\)/);
   });
 });
