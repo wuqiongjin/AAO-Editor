@@ -123,14 +123,14 @@ describe('minimapRenderer · 分块离屏音符缓存与失效边界', () => {
       return c as unknown as HTMLCanvasElement;
     });
     const displayCanvas = makeFakeCanvas();
-    // 600s × 18px/s = 10800px（远超 1024px 单块上限，共 11 块）
+    // 600s × 36px/s = 21600px（远超 1024px 单块上限，共 22 块）
     const geo = new ChartGeometry(bpm120, { seconds: 600 }, { w: 1000, h: 800 }, 1);
     const layout = computeMinimapLayout({
       chartLengthSeconds: 600,
       virtualPxPerSecond: geo.virtualPxPerSecond,
       effectiveScale: 1,
       minimapHeight: 800,
-      pxPerSecond: minimapPxPerSecond(2), // 18 px/s
+      pxPerSecond: minimapPxPerSecond(2), // 36 px/s
       scrollY: geo.chartEndVirtualY,
     });
     cache.blitVisible(displayCanvas.ctx, { geometry: geo, notes, beatDisplay: 4, layout, density: 1 });

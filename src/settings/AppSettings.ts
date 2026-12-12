@@ -196,7 +196,7 @@ export interface AppSettings {
     judgeLineOffsetRatio: number;
     /** 谱面画布小地图开关（issue 299）：默认开；关闭后卸载 */
     minimap: boolean;
-    /** 小地图比例（倍率，issue 299）：0.5..2.0，默认 1 */
+    /** 小地图比例（倍率，issue 299）：0.25..4.0，默认 1 */
     minimapScale: number;
   };
   /** 素材域（issue 29 音符皮肤）：六条目 → 皮肤包 id。包合法性由 renderer/noteSkin.ts 归一化（缺省/非法回退默认包） */

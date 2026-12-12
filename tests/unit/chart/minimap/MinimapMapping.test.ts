@@ -27,23 +27,22 @@ const makeInput = (over: Partial<MinimapLayoutInput> = {}): MinimapLayoutInput =
 });
 
 describe('minimapMapping · 基础比例与常量', () => {
-  it('宽度固定 60px，比例范围 0.5..2，默认 1', () => {
+  it('宽度固定 60px，比例范围 0.25..4，默认 1（100% = 18px/s）', () => {
     expect(MINIMAP_WIDTH).toBe(60);
-    expect(MINIMAP_SCALE_MIN).toBe(0.5);
-    expect(MINIMAP_SCALE_MAX).toBe(2);
+    expect(MINIMAP_SCALE_MIN).toBe(0.25);
+    expect(MINIMAP_SCALE_MAX).toBe(4);
     expect(MINIMAP_SCALE_DEFAULT).toBe(1);
-    // 100% 默认下 2.5 分钟（150s）谱面约为 750–800px 屏高的 1.5–2 屏（1125–1600px）
+    // 100% 默认下 2.5 分钟（150s）谱面约 2700px ≈ 3 屏（按 800–880px 屏高）
     const h150 = 150 * minimapPxPerSecond(1);
-    expect(h150).toBeGreaterThanOrEqual(1125);
-    expect(h150).toBeLessThanOrEqual(1600);
+    expect(h150).toBe(2700);
   });
 
-  it('minimapPxPerSecond 随倍率线性缩放并钳位到 [0.5, 2]', () => {
+  it('minimapPxPerSecond 随倍率线性缩放并钳位到 [0.25, 4]', () => {
     expect(minimapPxPerSecond(1)).toBe(MINIMAP_BASE_PX_PER_SECOND);
-    expect(minimapPxPerSecond(0.5)).toBeCloseTo(MINIMAP_BASE_PX_PER_SECOND * 0.5, 8);
-    expect(minimapPxPerSecond(2)).toBeCloseTo(MINIMAP_BASE_PX_PER_SECOND * 2, 8);
-    expect(minimapPxPerSecond(0.1)).toBeCloseTo(MINIMAP_BASE_PX_PER_SECOND * 0.5, 8);
-    expect(minimapPxPerSecond(5)).toBeCloseTo(MINIMAP_BASE_PX_PER_SECOND * 2, 8);
+    expect(minimapPxPerSecond(0.25)).toBeCloseTo(MINIMAP_BASE_PX_PER_SECOND * 0.25, 8);
+    expect(minimapPxPerSecond(4)).toBeCloseTo(MINIMAP_BASE_PX_PER_SECOND * 4, 8);
+    expect(minimapPxPerSecond(0.1)).toBeCloseTo(MINIMAP_BASE_PX_PER_SECOND * 0.25, 8);
+    expect(minimapPxPerSecond(5)).toBeCloseTo(MINIMAP_BASE_PX_PER_SECOND * 4, 8);
     expect(minimapPxPerSecond(Number.NaN)).toBe(MINIMAP_BASE_PX_PER_SECOND);
   });
 });

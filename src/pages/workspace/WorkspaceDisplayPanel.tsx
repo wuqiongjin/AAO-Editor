@@ -5,6 +5,7 @@ import { RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useOptionalAppNav } from '../../layouts/AppNav';
 import { useConfig } from '../../app/ProviderTree';
 import { defaultSettings, type AppSettings, type PinchMode, type TimePrecision } from '../../settings/AppSettings';
+import { MINIMAP_SCALE_MAX, MINIMAP_SCALE_MIN } from '../../chart/minimap/minimapMapping';
 import type { GridStylePreset } from '../../rendering/gridStyle';
 import { normalizeNoteSkinSelection, noteSkinPresetLabel } from '../../rendering/skin/noteSkin';
 import HelpHint from '../../ui/HelpHint';
@@ -274,8 +275,9 @@ const WorkspaceDisplayPanelBody = memo(function WorkspaceDisplayPanelBody({
             <Percent
               label={t('settings.minimapScale')}
               value={display.minimapScale}
-              min={50}
-              max={200}
+              min={MINIMAP_SCALE_MIN * 100}
+              max={MINIMAP_SCALE_MAX * 100}
+              step={5}
               onChange={(minimapScale) => setDisplay({ minimapScale })}
             />
           </Row>

@@ -12,11 +12,15 @@
 /** 小地图固定宽度（CSS px，Q8） */
 export const MINIMAP_WIDTH = 60;
 
-/** 100% 基准小地图比例（CSS px / 秒）：2.5 分钟（150s）谱面 ≈ 1350px ≈ 1.5–2 屏高（Q12） */
-export const MINIMAP_BASE_PX_PER_SECOND = 9;
+/**
+ * 100% 基准小地图比例（CSS px / 秒）：2.5 分钟（150s）谱面 ≈ 2700px ≈ 3 屏高（Q12）。
+ * 2026-12-13 重定：由 9px/s 提至 18px/s，即调整前的 200% 现在显示为 100%。
+ */
+export const MINIMAP_BASE_PX_PER_SECOND = 18;
 
-export const MINIMAP_SCALE_MIN = 0.5;
-export const MINIMAP_SCALE_MAX = 2;
+/** 小地图比例可调范围（倍率）：25%–400%，线性滑条、5% 一档（Q12） */
+export const MINIMAP_SCALE_MIN = 0.25;
+export const MINIMAP_SCALE_MAX = 4;
 export const MINIMAP_SCALE_DEFAULT = 1;
 
 /** 视口框最小可抓取视觉高度（CSS px，仅在极端高缩放 + 低小地图比例下生效） */
@@ -24,7 +28,7 @@ export const MINIMAP_MIN_VIEWPORT_BOX_HEIGHT = 6;
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
-/** 小地图比例（倍率）归一化：非法回落默认 1，越界钳入 [0.5, 2]。 */
+/** 小地图比例（倍率）归一化：非法回落默认 1，越界钳入 [0.25, 4]。 */
 export function normalizeMinimapScale(raw: unknown, fallback = MINIMAP_SCALE_DEFAULT): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
   return clamp(raw, MINIMAP_SCALE_MIN, MINIMAP_SCALE_MAX);

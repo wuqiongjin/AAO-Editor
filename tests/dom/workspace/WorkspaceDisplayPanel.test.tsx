@@ -52,6 +52,8 @@ const pinchModeHelpBtn = () => within(panel()).getByRole('button', { name: /设�
 const stretchCurveSwitch = () => within(panel()).getByRole('switch', { name: '拖动滑条结点直接拉伸曲线' });
 const stretchCurveHelpBtn = () => within(panel()).getByRole('button', { name: /开启后，拖动滑条中的可见结点时（含端点）/ });
 const judgeLineOffsetSlider = () => within(panel()).getByRole('slider', { name: '判定线偏移' });
+const minimapSwitch = () => within(panel()).getByRole('switch', { name: '小地图' });
+const minimapScaleSlider = () => within(panel()).getByRole('slider', { name: '小地图比例' });
 const resetBtn = () => within(panel()).getByRole('button', { name: '恢复默认' });
 
 /** 值 → 当前语言下的选项文案（票 288：触发钮显示的是文案，不再是原生 select 的 value） */
@@ -163,6 +165,25 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     // 调整滑条拖拽变形风格
     pickOption(pinchModeSelect(), t('settings.pinchMode.triangle'));
     expect(stored().display.pinchMode).toBe('triangle');
+  });
+
+  it('issue 299 · 小地图比例滑条：25%–400%、5% 一档，默认 100%，端点可写回；关闭开关隐藏比例行', () => {
+    setup();
+    expect(minimapSwitch()).toHaveAttribute('aria-checked', 'true');
+    const slider = minimapScaleSlider();
+    expect(slider).toHaveValue('100');
+    expect(slider).toHaveAttribute('min', '25');
+    expect(slider).toHaveAttribute('max', '400');
+    expect(slider).toHaveAttribute('step', '5');
+
+    fireEvent.change(slider, { target: { value: '400' } });
+    expect(stored().display.minimapScale).toBe(4);
+    fireEvent.change(slider, { target: { value: '25' } });
+    expect(stored().display.minimapScale).toBe(0.25);
+
+    fireEvent.click(minimapSwitch());
+    expect(stored().display.minimap).toBe(false);
+    expect(within(panel()).queryByRole('slider', { name: '小地图比例' })).not.toBeInTheDocument();
   });
 
   it('恢复出厂默认：带二次确认；确认后重置画布与显示项，不重置音频与播放条', () => {
