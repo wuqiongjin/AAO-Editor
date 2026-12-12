@@ -18,16 +18,21 @@ describe('画布缩放 · 生效值回写的守卫', () => {
   });
 
   it('Ctrl+滚轮在钳住不动时不改数字（否则 100% 会被打成 88%）', () => {
-    // 缩放分支里应有一条「生效值未变 → 直接 return」的守卫
-    const wheel = src.match(/if\s*\(e\.ctrlKey\)\s*\{[\s\S]{0,600}?\}/);
+    // 缩放分支（画布与小地图共用 zoomByWheelDelta）应有一条「生效值未变 → 直接 return」的守卫
+    const zoomFn = src.match(/const\s+zoomByWheelDelta\s*=\s*useCallback\([\s\S]{0,900}?\}\s*,/);
+    expect(zoomFn, '应存在 zoomByWheelDelta 缩放入口').toBeTruthy();
+    expect(zoomFn![0]).toMatch(/Math\.abs\(\s*effNewScale\s*-\s*viewport\.scale\s*\)\s*<\s*1e-9/);
+    const wheel = src.match(/if\s*\(e\.ctrlKey\)\s*\{[\s\S]{0,200}?\}/);
     expect(wheel, '应存在 Ctrl+滚轮缩放分支').toBeTruthy();
-    expect(wheel![0]).toMatch(/Math\.abs\(\s*effNewScale\s*-\s*viewport\.scale\s*\)\s*<\s*1e-9/);
+    expect(wheel![0]).toContain('zoomByWheelDelta(e.deltaY)');
   });
 
   it('issue 250 · 外部连续缩放与 Ctrl+滚轮共用 armZoomGesture 节流窗口（避免连点胶囊重建风暴）', () => {
     expect(src).toMatch(/const armZoomGesture = useCallback\(/);
-    const wheel = src.match(/const handleWheel = useCallback\([\s\S]{0,1000}/);
-    expect(wheel?.[0]).toContain('armZoomGesture(');
+    const zoomFn = src.match(/const\s+zoomByWheelDelta\s*=\s*useCallback\([\s\S]{0,900}?\}\s*,/);
+    expect(zoomFn?.[0]).toContain('armZoomGesture(');
+    const wheel = src.match(/const handleWheel = useCallback\([\s\S]{0,500}/);
+    expect(wheel?.[0]).toContain('zoomByWheelDelta(');
     const layoutBlock = src.match(/useLayoutEffect\(\(\)\s*=>\s*\{\s*if\s*\(Math\.abs\(scale\s*-\s*prevScalePropRef\.current\)[\s\S]{0,1000}renderCanvas\(\)/);
     expect(layoutBlock?.[0]).toContain('armZoomGesture(');
     expect(layoutBlock?.[0]).not.toMatch(/now\s*>=\s*zoomGestureUntilRef\.current/);

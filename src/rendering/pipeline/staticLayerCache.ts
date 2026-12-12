@@ -30,6 +30,8 @@ type ScreenBasis = {
   boundLines: boolean;
   surfaceW: number;
   surfaceH: number;
+  /** 轨道左缘（issue 299：常规宽窗口下开关小地图不变，不触发静态层重建；窄窗口左移时同步重绘） */
+  trackStartX: number;
   dpr: number;
   bgActive: boolean;
   bgRevision: number;
@@ -90,6 +92,7 @@ function collectScreenBasis(rc: RenderCtx): ScreenBasis {
     boundLines: rc.display?.boundLines !== false,
     surfaceW: rc.surface.w,
     surfaceH: rc.surface.h,
+    trackStartX: rc.geometry.trackGeometry(rc.viewport.scale).trackStartX,
     dpr: rc.dpr,
     bgActive,
     bgRevision: bg?.revision ?? -1,
@@ -106,7 +109,8 @@ function screenHit(a: ScreenBasis, b: ScreenBasis): boolean {
     a.gridStyle === b.gridStyle && a.lineShapeTiers === b.lineShapeTiers &&
     a.gridOpacity === b.gridOpacity && a.labelScale === b.labelScale &&
     a.gridDetail === b.gridDetail && a.boundLines === b.boundLines &&
-    a.surfaceW === b.surfaceW && a.surfaceH === b.surfaceH && a.dpr === b.dpr &&
+    a.surfaceW === b.surfaceW && a.surfaceH === b.surfaceH &&
+    Math.abs(a.trackStartX - b.trackStartX) < 1e-6 && a.dpr === b.dpr &&
     a.bgActive === b.bgActive && a.bgRevision === b.bgRevision && a.bgOpacity === b.bgOpacity &&
     a.bgFit === b.bgFit && a.bgScope === b.bgScope &&
     bpmEventsEqual(a.bpmEvents, b.bpmEvents);

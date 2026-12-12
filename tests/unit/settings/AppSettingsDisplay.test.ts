@@ -247,3 +247,77 @@ describe('settings.display 扩展（stretchCurveOnNodeDrag 拖动滑条结点直
     expect(updated.display.pinchMode).toBe('smooth');
   });
 });
+
+describe('issue 299 · settings.display 扩展（minimap 小地图开关与 minimapScale 比例）', () => {
+  it('出厂默认：minimap 为 true，minimapScale 为 1，不升 schemaVersion', () => {
+    const defaults = defaultSettings();
+    expect(defaults.schemaVersion).toBe(1);
+    expect(defaults.display.minimap).toBe(true);
+    expect(defaults.display.minimapScale).toBe(1);
+  });
+
+  it('老设置文件缺省字段时回退到默认值（minimap: true, minimapScale: 1）', () => {
+    const st = memStorage(JSON.stringify({
+      schemaVersion: 1,
+      display: { noteSize: 1.2 },
+    }));
+    const loaded = loadSettings(st);
+    expect(loaded.display.minimap).toBe(true);
+    expect(loaded.display.minimapScale).toBe(1);
+    expect(loaded.display.noteSize).toBe(1.2);
+  });
+
+  it('非法类型回退默认，越界 minimapScale 钳回 [0.5, 2]', () => {
+    const dirty = loadSettings(memStorage(JSON.stringify({
+      schemaVersion: 1,
+      display: {
+        minimap: 'false',
+        minimapScale: '200%',
+      },
+    })));
+    expect(dirty.display.minimap).toBe(true);
+    expect(dirty.display.minimapScale).toBe(1);
+
+    const low = loadSettings(memStorage(JSON.stringify({
+      schemaVersion: 1,
+      display: { minimapScale: 0.1 },
+    })));
+    expect(low.display.minimapScale).toBe(0.5);
+
+    const high = loadSettings(memStorage(JSON.stringify({
+      schemaVersion: 1,
+      display: { minimapScale: 5 },
+    })));
+    expect(high.display.minimapScale).toBe(2);
+
+    const valid = loadSettings(memStorage(JSON.stringify({
+      schemaVersion: 1,
+      display: { minimap: false, minimapScale: 1.5 },
+    })));
+    expect(valid.display.minimap).toBe(false);
+    expect(valid.display.minimapScale).toBe(1.5);
+  });
+
+  it('有效配置往返持久化保真且增量合并保持其它字段不变', () => {
+    const st = memStorage();
+    const next: AppSettings = {
+      ...defaultSettings(),
+      display: {
+        ...defaultSettings().display,
+        minimap: false,
+        minimapScale: 1.3,
+      },
+    };
+    saveSettings(next, st);
+    const loaded = loadSettings(st);
+    expect(loaded.display.minimap).toBe(false);
+    expect(loaded.display.minimapScale).toBe(1.3);
+
+    const updated = updateSettings(defaultSettings(), {
+      display: { minimap: false, minimapScale: 0.7 },
+    });
+    expect(updated.display.minimap).toBe(false);
+    expect(updated.display.minimapScale).toBe(0.7);
+    expect(updated.display.verticalRatio).toBe(1);
+  });
+});

@@ -1436,5 +1436,7 @@
   "community.account.err.unavailable": "Community features are unavailable right now",
   "community.account.err.generic": "Sign-in failed. Please try again later.",
   "settings.judgeLineOffset": "Judge line offset",
-  "settings.judgeLineOffset.hint": "Adjust the upward offset of the judgment line relative to the canvas bottom (0%~40%) to provide visual margin for passed notes"
+  "settings.judgeLineOffset.hint": "Adjust the upward offset of the judgment line relative to the canvas bottom (0%~40%) to provide visual margin for passed notes",
+  "settings.minimap": "Minimap",
+  "settings.minimapScale": "Minimap scale"
 }

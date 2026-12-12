@@ -7,6 +7,8 @@ import PatternLibraryDrawer from './PatternLibraryDrawer';
 import CurveOptionsCapsule from './CurveOptionsCapsule';
 import PatternPastePill from './PatternPastePill';
 import MirrorOptionsCapsule from './MirrorOptionsCapsule';
+import ChartMinimap from './ChartMinimap';
+import { MINIMAP_WIDTH } from '../../chart/minimap/minimapMapping';
 import './WorkspacePage.css';
 import { ChartCodeEditorProvider, useChartCodeEditor } from '../../chart/components/code-editor/ChartCodeEditorProvider';
 import FinalVirtualCanvas, { type FinalVirtualCanvasHandle } from '../../chart/components/canvas/FinalVirtualCanvas';
@@ -163,6 +165,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
   // 将来的预览页 consume 同一 interface。播放头秒数与播放状态仍写回 PlaybackContext（唯一真相源），
   // 会话不持第二份（见会话头注）。
   const judgeLineOffsetRatio = settings.display.judgeLineOffsetRatio ?? 0;
+  const minimapEnabled = settings.display.minimap !== false;
   const setSessionChartDuration = useCallback((sec: number) => audioSession.setChartDuration(sec), [audioSession]);
   const viewSession = useChartViewSession({
     containerRef: chartAreaRef,
@@ -178,6 +181,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
     onPlayingChange: setIsPlaying,
     onChartDurationChange: setSessionChartDuration,
     judgeLineOffsetRatio,
+    rightReservedWidth: minimapEnabled ? MINIMAP_WIDTH : 0,
   });
   const { surface, geometry, virtualHeight, isPlaying, togglePlay, seek, setScrubbing, jumpToMarker: sessionJumpToMarker, stopPlayback, resetToStart } = viewSession;
 
@@ -755,6 +759,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
                 readOnly={isReadOnly}
                 onReadonlyReject={triggerReadonlyPrompt}
                 judgeLineOffsetY={surface && judgeLineOffsetRatio > 0 ? Math.round(judgeLineOffsetRatio * surface.h) : undefined}
+                rightHudInset={minimapEnabled ? MINIMAP_WIDTH : 0}
               />
             </CrashBoundaryHost>
             <WorkspaceChartHeightContext.Provider value={surface?.h ?? null}>
@@ -762,6 +767,23 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
               <PatternPastePill />
               <MirrorOptionsCapsule />
             </WorkspaceChartHeightContext.Provider>
+            {minimapEnabled && surface && (
+              <ChartMinimap
+                canvasRef={virtualCanvasRef}
+                scrollHostRef={chartAreaRef}
+                geometry={geometry}
+                scrollModel={viewSession.scrollModel}
+                surface={surface}
+                notes={notes}
+                selectedItems={selectedItems}
+                beatDisplay={beatDisplay}
+                minimapScale={settings.display.minimapScale}
+                imageQuality={settings.display.imageQuality}
+                invertWheel={settings.display.invertWheel}
+                judgeLineOffsetPx={judgeLineOffsetRatio > 0 ? Math.round(judgeLineOffsetRatio * surface.h) : 0}
+                isPlaying={isPlaying}
+              />
+            )}
           </div>
         </div>
         <WorkspacePlayBar

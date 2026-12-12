@@ -17,6 +17,10 @@ import { DEFAULT_BEAT_SNAP, normalizeBeatSnap, DEFAULT_BEAT_SNAP_CYCLE_LIST, nor
 import { DEFAULT_PATTERN_SORT, normalizePatternSort, type PatternSortPreference } from '../patterns/library';
 import { detectOsLanguageTag, resolveUiLanguage, type UiLanguage } from '../i18n/resolveUiLanguage';
 import { type TimePrecision } from '../chart/geometry/TimeFormat';
+import {
+  MINIMAP_SCALE_DEFAULT,
+  normalizeMinimapScale,
+} from '../chart/minimap/minimapMapping';
 
 export type { TimePrecision } from '../chart/geometry/TimeFormat';
 export const TIME_PRECISIONS: readonly TimePrecision[] = ['standard', 'centisecond', 'millisecond'] as const;
@@ -190,6 +194,10 @@ export interface AppSettings {
     stretchCurveOnNodeDrag: boolean;
     /** 判定线向上偏移比例（issue 218）：0..0.4 画布高，默认 0 = 贴底原样 */
     judgeLineOffsetRatio: number;
+    /** 谱面画布小地图开关（issue 299）：默认开；关闭后卸载 */
+    minimap: boolean;
+    /** 小地图比例（倍率，issue 299）：0.5..2.0，默认 1 */
+    minimapScale: number;
   };
   /** 素材域（issue 29 音符皮肤）：六条目 → 皮肤包 id。包合法性由 renderer/noteSkin.ts 归一化（缺省/非法回退默认包） */
   visual: {
@@ -684,6 +692,8 @@ export function defaultSettings(osLanguage: string = detectOsLanguageTag()): App
       pinchMode: 'smooth',
       stretchCurveOnNodeDrag: false,
       judgeLineOffsetRatio: 0,
+      minimap: true,
+      minimapScale: MINIMAP_SCALE_DEFAULT,
     },
     visual: { noteSkin: { ...NOTE_SKIN_DEFAULT_SELECTION }, backgroundSkin: { enabled: false, opacity: DEFAULT_BACKGROUND_OPACITY, fit: DEFAULT_BACKGROUND_FIT, scope: DEFAULT_BACKGROUND_SCOPE } },
     curve: { ...DEFAULT_CURVE_CONFIG },
@@ -799,6 +809,8 @@ function mergeSettings(parsed: unknown, osLanguage: string): AppSettings {
         ? display.stretchCurveOnNodeDrag
         : defaults.display.stretchCurveOnNodeDrag,
       judgeLineOffsetRatio: clamp(display.judgeLineOffsetRatio, 0, 0.4, defaults.display.judgeLineOffsetRatio),
+      minimap: typeof display.minimap === 'boolean' ? display.minimap : defaults.display.minimap,
+      minimapScale: normalizeMinimapScale(display.minimapScale, defaults.display.minimapScale),
     },
     visual: { noteSkin, backgroundSkin },
     curve: normalizeCurveConfig(obj.curve),

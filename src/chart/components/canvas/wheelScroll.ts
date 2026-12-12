@@ -28,3 +28,40 @@ export const CTRL_WHEEL_ZOOM_OUT = 1 / CTRL_WHEEL_ZOOM_IN;
 export function ctrlWheelZoomFactor(deltaY: number): number {
   return deltaY > 0 ? CTRL_WHEEL_ZOOM_OUT : CTRL_WHEEL_ZOOM_IN;
 }
+
+export interface ChartWheelScrollOptions {
+  event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey' | 'preventDefault'>;
+  host: Pick<HTMLElement, 'scrollTop' | 'clientHeight' | 'getBoundingClientRect'>;
+  effectiveScale: number;
+  invertWheel: boolean;
+}
+
+/**
+ * 画布与小地图共用的非 Ctrl 滚轮滚动逻辑（issue 110 / 200 / 248 / 299）：
+ * - 未缩小、未反转、非 Shift 时不拦原生滚动，避免改动默认手感；
+ * - Shift+滚轮转回纵向（防止容器 overflowX:hidden 吞掉）；
+ * - 缩小时按 1/scale 加速；invertWheel 只翻方向、不改倍率，且不劫持触控板横向手势。
+ */
+export function applyChartWheelScroll(opts: ChartWheelScrollOptions): boolean {
+  const { event: e, host, effectiveScale, invertWheel: invert } = opts;
+  const boost = wheelScrollBoost(effectiveScale);
+  // 未缩小、未反转、非 Shift 时保持父容器原生滚动，避免改动默认手感
+  if (!e.shiftKey && !invert && boost === 1) return false;
+  const viewportPx = host.clientHeight || host.getBoundingClientRect().height || 1;
+
+  if (e.shiftKey) {
+    const raw = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    const rawDelta = Math.abs(wheelDeltaPx(raw, e.deltaMode, viewportPx));
+    if (rawDelta === 0) return false;
+    e.preventDefault();
+    const delta = invert ? -rawDelta : rawDelta;
+    host.scrollTop += delta * boost;
+    return true;
+  }
+
+  const deltaY = wheelDeltaPx(e.deltaY, e.deltaMode, viewportPx);
+  if (deltaY === 0) return false;
+  e.preventDefault();
+  host.scrollTop += (invert ? -deltaY : deltaY) * boost;
+  return true;
+}

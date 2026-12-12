@@ -203,6 +203,8 @@ interface Tile {
   /** 渲染该瓦片时的 surface 宽度（CSS 像素）：位图与当时的画布同宽。
    *  issue 36 F3a：surface 变化不再清空瓦片，blit 按此宽度缩放并绕当前宽度居中（X 精确）。 */
   surfaceW: number;
+  /** 渲染该瓦片时的轨道中心 X（issue 299：常规居中时等于 surfaceW/2；窄窗口左移时用于零重建对齐） */
+  trackCenterX?: number;
   bytes: number;
   empty: boolean;
   /** issue 146：内容已被音符变更作废（旧位图不代表当前 notes）。位图留着当过渡帧，
@@ -394,11 +396,20 @@ export function firstNonEmptyTileIdOf(rc: RenderCtx): number | null {
  * 时依然精确：bitmapX = tileW/2 + (vx − laneCenter)·refScale 经 blit 线性映射到
  * surfaceW/2 + (vx − laneCenter)·es，任意 k 下误差为 0（chrome 装饰在 X 求和中消去）。
  */
-export function tileBlitRect(tileId: number, es: number, refScale: number, anchorY: number, surfaceW: number, tileW: number = surfaceW) {
+export function tileBlitRect(
+  tileId: number,
+  es: number,
+  refScale: number,
+  anchorY: number,
+  surfaceW: number,
+  tileW: number = surfaceW,
+  curTrackCenterX: number = surfaceW / 2,
+  tileTrackCenterX: number = tileW / 2,
+) {
   const k = es / refScale;
   const destW = tileW * k;
   return {
-    x: (surfaceW - destW) / 2,
+    x: curTrackCenterX - tileTrackCenterX * k,
     y: anchorY - (tileId + 1) * TILE_PX * es,
     w: destW,
     h: TILE_PX * es,
@@ -574,6 +585,8 @@ export interface ClipTileDrawRectDevParams {
   anchorY: number;
   surfaceW: number;
   tileW: number;
+  curTrackCenterX?: number;
+  tileTrackCenterX?: number;
   viewWDev: number;
   viewHDev: number;
   bitmapW: number;
@@ -604,7 +617,16 @@ export function clipTileDrawRectDev(p: ClipTileDrawRectDevParams): TileDrawRect 
   }
   const offsetX = p.offsetX ?? 0;
   const offsetY = p.offsetY ?? 0;
-  const dest = tileBlitRect(p.tileId, p.es, p.refScale, p.anchorY, p.surfaceW, p.tileW);
+  const dest = tileBlitRect(
+    p.tileId,
+    p.es,
+    p.refScale,
+    p.anchorY,
+    p.surfaceW,
+    p.tileW,
+    p.curTrackCenterX,
+    p.tileTrackCenterX,
+  );
   if (dest.w <= 0 || dest.h <= 0) return null;
 
   const rawX0 = offsetX + dest.x * p.scaleX;
@@ -1093,8 +1115,10 @@ export function createNoteLayerCache(options: {
     const fakeSurface = { w: cssW, h: totalCssH };
     const fakeRc: RenderCtx = { ...rc, viewport: vp, surface: fakeSurface };
     const c = makeCoords(rc.geometry, vp, rc.beatDisplay, rc.notes, rc.display?.mirror === true);
+    const tileTrack = rc.geometry.trackGeometry(es);
+    const trackCenterX = tileTrack.trackStartX + tileTrack.totalTrackWidth / 2;
     // F1：瓦片不含选中态（选中/hover 高亮由主画布叠加层绘制，选择变化不再重建瓦片）
-    const tile: Tile = { canvas, refScale: es, surfaceW: cssW, bytes: bw * bh * 4, empty: false, bleedDev };
+    const tile: Tile = { canvas, refScale: es, surfaceW: cssW, trackCenterX, bytes: bw * bh * 4, empty: false, bleedDev };
     return {
       tile,
       collect() {
@@ -1271,6 +1295,8 @@ export function createNoteLayerCache(options: {
     const tileDpr = getEffectiveDpr(rc.dpr);
     const anisotropicScale = devTransform ? Math.abs(devTransform.scaleX - devTransform.scaleY) > 1e-5 : false;
     const effectiveDrawDpr = devTransform ? devTransform.scaleX : rc.dpr;
+    const curTrack = rc.geometry.trackGeometry(es);
+    const curTrackCenterX = curTrack.trackStartX + curTrack.totalTrackWidth / 2;
     if (devTransform) {
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1282,6 +1308,7 @@ export function createNoteLayerCache(options: {
       if (t.empty || !t.canvas) continue;
       if (isTileStale(t, es)) staleBlit = true;
       const bleedDev = t.bleedDev ?? 0;
+      const tileTrackCenterX = t.trackCenterX ?? (t.surfaceW / 2);
       let clipped: TileDrawRect | null;
       if (devTransform) {
         clipped = clipTileDrawRectDev({
@@ -1291,6 +1318,8 @@ export function createNoteLayerCache(options: {
           anchorY,
           surfaceW: rc.surface.w,
           tileW: t.surfaceW,
+          curTrackCenterX,
+          tileTrackCenterX,
           viewWDev,
           viewHDev,
           viewTopDev,
@@ -1304,7 +1333,7 @@ export function createNoteLayerCache(options: {
           bleedDev,
         });
       } else {
-        const r = tileBlitRect(id, es, t.refScale, anchorY, rc.surface.w, t.surfaceW);
+        const r = tileBlitRect(id, es, t.refScale, anchorY, rc.surface.w, t.surfaceW, curTrackCenterX, tileTrackCenterX);
         const coreH = t.canvas.height - 2 * bleedDev;
         clipped = clipTileDrawRect(r, rc.surface.w, rc.surface.h, t.canvas.width, coreH);
         if (clipped && bleedDev > 0) clipped.sy += bleedDev;

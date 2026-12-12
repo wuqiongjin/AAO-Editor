@@ -53,6 +53,8 @@ export interface UseChartViewSessionOptions {
   /** 谱面长度变更写回（无音频手动调长，经消费方写自己的真相源） */
   onChartDurationChange?: (sec: number) => void;
   judgeLineOffsetRatio?: number;
+  /** 右侧预留宽度（CSS px，issue 299 工作台小地图；默认 0） */
+  rightReservedWidth?: number;
 }
 
 /** 会话的对外面：视口四件 + 两个 DOM 直连 handler，播放面沿用协调器的（不逐字重抄一份）。 */
@@ -82,6 +84,7 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
   const {
     containerRef, canvasRef, notes, chartDuration, verticalRatio, scale, engine,
     live, active, onSecondsChange, onPlayingChange, onChartDurationChange, judgeLineOffsetRatio,
+    rightReservedWidth = 0,
   } = opts;
 
   // === 流 1：渲染面测量（候选 2 拆出，issue 36 / 38 不变量保留） ===
@@ -93,7 +96,7 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
 
   // === 流 2：布局轴几何唯一生命周期（issue 134：画布 + 滚动模型 bind 同一引用） ===
   const { geometry, chartEndKey } = useChartSpace({
-    notes, ctxDuration: chartDuration, surface, verticalRatio,
+    notes, ctxDuration: chartDuration, surface, verticalRatio, rightReservedWidth,
   });
 
   // === 流 3：滚动模型（候选 1 拆出；候选 2 再做生命周期封装） ===

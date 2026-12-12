@@ -18,18 +18,21 @@ export function obtainChartGeometry(
   chartLengthSeconds: number,
   surface: SurfaceSize,
   verticalRatio: number,
+  rightReservedWidth = 0,
 ): ChartGeometry {
+  const reserved = Number.isFinite(rightReservedWidth) && rightReservedWidth > 0 ? rightReservedWidth : 0;
   if (
     prev &&
     prev.chartLengthSeconds === chartLengthSeconds &&
     prev.surface.w === surface.w &&
     prev.surface.h === surface.h &&
     prev.verticalRatio === verticalRatio &&
+    prev.rightReservedWidth === reserved &&
     bpmEventsContentEqual(prev.bpmEvents, bpmEvents)
   ) {
     return prev;
   }
-  return new ChartGeometry(bpmEvents, { seconds: chartLengthSeconds }, surface, verticalRatio);
+  return new ChartGeometry(bpmEvents, { seconds: chartLengthSeconds }, surface, verticalRatio, reserved);
 }
 
 export interface UseChartSpaceOptions {
@@ -37,6 +40,8 @@ export interface UseChartSpaceOptions {
   ctxDuration: number;
   surface: SurfaceSize | null;
   verticalRatio: number;
+  /** 右侧预留宽度（CSS px，issue 299 工作台小地图；默认 0） */
+  rightReservedWidth?: number;
 }
 
 export interface UseChartSpaceReturn {
@@ -46,7 +51,7 @@ export interface UseChartSpaceReturn {
 }
 
 export function useChartSpace(opts: UseChartSpaceOptions): UseChartSpaceReturn {
-  const { notes, ctxDuration, surface, verticalRatio } = opts;
+  const { notes, ctxDuration, surface, verticalRatio, rightReservedWidth = 0 } = opts;
   const geometryHolder = useRef<ChartGeometry | null>(null);
 
   const geometry = useMemo(() => {
@@ -58,10 +63,11 @@ export function useChartSpace(opts: UseChartSpaceOptions): UseChartSpaceReturn {
       ctxDuration,
       surf,
       verticalRatio,
+      rightReservedWidth,
     );
     geometryHolder.current = next;
     return next;
-  }, [notes, ctxDuration, surface, verticalRatio]);
+  }, [notes, ctxDuration, surface, verticalRatio, rightReservedWidth]);
 
   const chartEndKey = useMemo(() => {
     const bpm = getBpmEvents(notes).map(e => `${e.beat}:${e.bpm}`).join(',');

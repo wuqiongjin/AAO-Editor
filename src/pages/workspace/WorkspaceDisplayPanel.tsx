@@ -262,6 +262,24 @@ const WorkspaceDisplayPanelBody = memo(function WorkspaceDisplayPanelBody({
             onChange={(imageQuality) => setDisplay({ imageQuality })}
           />
         </Row>
+        <Row label={t('settings.minimap')}>
+          <Toggle
+            label={t('settings.minimap')}
+            checked={display.minimap}
+            onChange={(minimap) => setDisplay({ minimap })}
+          />
+        </Row>
+        {display.minimap && (
+          <Row label={t('settings.minimapScale')}>
+            <Percent
+              label={t('settings.minimapScale')}
+              value={display.minimapScale}
+              min={50}
+              max={200}
+              onChange={(minimapScale) => setDisplay({ minimapScale })}
+            />
+          </Row>
+        )}
       </section>
 
       <section className="wdp__group" aria-label={t('workspace.displayGroup.playbackAndAudio')}>
