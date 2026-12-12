@@ -23,6 +23,33 @@ const VIEWPORT_MARGIN = 8;
 const ARROW_HALF = 5;
 const MAX_WIDTH = 260;
 
+// 票 298 #2：仅真实键盘焦点导航（Tab / 方向键等）才触发聚焦气泡；
+// 鼠标点击链路、Esc/Enter 关窗后的程序化回焦、以及初始聚焦均不误弹。
+const FOCUS_NAV_KEYS = new Set([
+  'Tab',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+  'F6',
+]);
+const CARET_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock']);
+
+const isEditableTarget = (target: EventTarget | null): boolean =>
+  target instanceof Element
+  && (target.matches('input, textarea, select') || target.closest('[contenteditable="true"], [contenteditable=""]') !== null);
+
+const isFocusNavKey = (e: KeyboardEvent): boolean => {
+  if (e.ctrlKey || e.metaKey || e.altKey || !FOCUS_NAV_KEYS.has(e.key)) return false;
+  if (CARET_KEYS.has(e.key) && isEditableTarget(e.target)) return false;
+  return true;
+};
+
 interface RectLike {
   left: number;
   right: number;
@@ -88,6 +115,7 @@ export default function TooltipLayer() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let observer: MutationObserver | null = null;
     let pointerDown = false;
+    let focusTipAllowed = false;
     let selfRemoval = false;
     // data-tooltip="off" 的触发元素：只摘原生 title 防 OS 灰框，不画自绘气泡（宿主另有提示）
     let silent = false;
@@ -113,14 +141,18 @@ export default function TooltipLayer() {
       stripped = false;
     };
 
-    const close = () => {
+    const hideBubble = () => {
       clearTimer();
+      showTip(null);
+    };
+
+    const close = () => {
+      hideBubble();
       disconnectObserver();
       restoreTitle();
       active = null;
       mode = null;
       silent = false;
-      showTip(null);
     };
 
     // 活动节点上的 title 变化：动态提示（BPM / 计数）被 React 写回时更新文字；
@@ -191,7 +223,12 @@ export default function TooltipLayer() {
       }, SHOW_DELAY_MS);
     };
 
+    const closeIfDetached = () => {
+      if (active && !active.isConnected) close();
+    };
+
     const onPointerOver = (e: PointerEvent) => {
+      closeIfDetached();
       const target = e.target;
       if (!(target instanceof Element)) return;
       // 已摘 title 的触发元素内部移动：closest 命中不到，靠 active 包含判断接住。
@@ -210,15 +247,17 @@ export default function TooltipLayer() {
       close();
     };
 
-    // 鼠标点击带来的 focus 不弹气泡：否则每点一下按钮，提示就常驻到失焦。
+    // 只有键盘导航键带来的 focus 才弹气泡；鼠标点击与关窗/选框后的程序化回焦一律不弹。
     const onFocusIn = (e: FocusEvent) => {
+      closeIfDetached();
       const target = e.target;
       if (!(target instanceof Element)) return;
       const trigger = target.closest<HTMLElement>('[title]');
 
       if (!trigger) {
         // 正被悬停的元素 title 已被摘掉：键盘聚焦到它时把 title 还回去，生命周期转交焦点。
-        if (active && active.contains(target) && mode === 'pointer' && !pointerDown) {
+        if (active && active.contains(target) && mode === 'pointer' && !pointerDown && focusTipAllowed) {
+          focusTipAllowed = false;
           if (silent) {
             // opt-out 元素：聚焦时只还 title，不补自绘气泡
             close();
@@ -232,7 +271,8 @@ export default function TooltipLayer() {
       if (trigger.getAttribute('data-tooltip') === 'off') return;
       const text = (trigger.getAttribute('title') ?? '').trim();
       if (!text) return;
-      if (pointerDown) return;
+      if (pointerDown || !focusTipAllowed) return;
+      focusTipAllowed = false;
 
       if (active === trigger) {
         if (mode === 'pointer') promoteToFocus(trigger, cachedTitle);
@@ -257,9 +297,16 @@ export default function TooltipLayer() {
       close();
     };
 
-    const onPointerDown = () => {
+    const onPointerDown = (e: PointerEvent) => {
       pointerDown = true;
-      if (active) close();
+      focusTipAllowed = false;
+      if (!active) return;
+      // 票 298 #1：指针仍在活动元素内部时只收气泡、不写回 title，防止未移出前冒出 OS 原生灰框
+      if (mode === 'pointer' && e.target instanceof Node && active.contains(e.target)) {
+        hideBubble();
+        return;
+      }
+      close();
     };
 
     const onPointerUp = () => {
@@ -267,8 +314,20 @@ export default function TooltipLayer() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!MODIFIER_KEYS.has(e.key)) {
+        focusTipAllowed = isFocusNavKey(e);
+      }
       // 只收气泡，不 stopPropagation / preventDefault：Esc 该关的 Dialog 照关。
-      if (e.key === 'Escape' && active) close();
+      if (e.key === 'Escape' && active) {
+        if (mode === 'pointer' && active.isConnected) hideBubble();
+        else close();
+      }
+    };
+
+    const onWindowBlur = () => {
+      pointerDown = false;
+      focusTipAllowed = false;
+      if (active) close();
     };
 
     const onScroll = () => {
@@ -283,10 +342,13 @@ export default function TooltipLayer() {
     document.addEventListener('pointerout', onPointerOut, true);
     document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('focusout', onFocusOut, true);
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown, true);
+    // 票 298 #2：window 捕获阶段先于 Dialog / Popover 等关窗监听（它们会 stopPropagation），
+    // 确保 Esc / Enter 关窗回焦前已同步记录非导航态。
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('pointerup', onPointerUp, true);
     window.addEventListener('pointercancel', onPointerUp, true);
+    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onResize);
 
@@ -295,10 +357,11 @@ export default function TooltipLayer() {
       document.removeEventListener('pointerout', onPointerOut, true);
       document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('focusout', onFocusOut, true);
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('pointerup', onPointerUp, true);
       window.removeEventListener('pointercancel', onPointerUp, true);
+      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
       clearTimer();

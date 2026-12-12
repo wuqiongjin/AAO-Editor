@@ -7,7 +7,9 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
 import TooltipLayer from '@/src/ui/TooltipLayer';
+import Dialog from '@/src/ui/Dialog';
 
 const tooltip = () => screen.queryByRole('tooltip');
 
@@ -36,6 +38,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function clickFocusable(el: HTMLElement) {
+  fireEvent.pointerDown(el);
+  act(() => {
+    el.focus();
+  });
+  fireEvent.pointerUp(el);
+  fireEvent.click(el);
+}
+
 describe('票 291 · 原生 title 接管', () => {
   it('悬停 300ms 后才出现；悬停期间 title 被摘除，离开恢复', () => {
     renderHarness(<button type="button" title="播放 / 暂停">play</button>);
@@ -59,6 +70,7 @@ describe('票 291 · 原生 title 接管', () => {
     renderHarness(<button type="button" title="打开设置">settings</button>);
     const btn = screen.getByRole('button');
 
+    fireEvent.keyDown(document, { key: 'Tab' });
     fireEvent.focusIn(btn);
     expect(tooltip()).toHaveTextContent('打开设置');
     expect(btn).toHaveAttribute('title', '打开设置');
@@ -87,7 +99,45 @@ describe('票 291 · 原生 title 接管', () => {
     expect(ev.defaultPrevented).toBe(false);
     // Esc 从按钮冒泡到 window：本层没有 stopPropagation，弹窗自己的监听照常收到
     expect(onWindowKey).toHaveBeenCalledTimes(1);
+    // 票 298 #1：指针仍在元素上时不提前写回 title，防 1s 后冒出原生灰框；真正离开才恢复
+    expect(btn).not.toHaveAttribute('title');
+
+    fireEvent.pointerOut(btn, { relatedTarget: document.body });
     expect(btn).toHaveAttribute('title', '撤销');
+  });
+
+  it('票 298 #1：左键点击触发元素内部只收气泡不还 title，离开后恢复；点别处立刻恢复', () => {
+    renderHarness(
+      <>
+        <span title="Bestdori v2">Bestdori v2</span>
+        <button type="button">other</button>
+      </>,
+    );
+    const badge = screen.getByText('Bestdori v2');
+    const other = screen.getByRole('button', { name: 'other' });
+
+    fireEvent.pointerOver(badge);
+    showAfterDelay();
+    expect(tooltip()).toHaveTextContent('Bestdori v2');
+    expect(badge).not.toHaveAttribute('title');
+
+    // 在元素内部按下左键：气泡收起，但指针未离开 → title 保持摘除（不漏 OS 灰框）
+    fireEvent.pointerDown(badge);
+    fireEvent.pointerUp(badge);
+    fireEvent.click(badge);
+    expect(tooltip()).toBeNull();
+    expect(badge).not.toHaveAttribute('title');
+
+    // 真正移出元素才写回 title
+    fireEvent.pointerOut(badge, { relatedTarget: document.body });
+    expect(badge).toHaveAttribute('title', 'Bestdori v2');
+
+    // 若点在别处：直接收起并写回 title
+    fireEvent.pointerOver(badge);
+    showAfterDelay();
+    fireEvent.pointerDown(other);
+    expect(tooltip()).toBeNull();
+    expect(badge).toHaveAttribute('title', 'Bestdori v2');
   });
 
   it('滚动 / pointerdown / resize 都会收起', () => {
@@ -158,6 +208,7 @@ describe('票 291 · 原生 title 接管', () => {
     fireEvent.pointerOver(btn);
     expect(btn).not.toHaveAttribute('title');
 
+    fireEvent.keyDown(document, { key: 'Tab' });
     fireEvent.focusIn(btn);
     expect(tooltip()).toBeNull();
     expect(btn).toHaveAttribute('title', '密码只发往站点');
@@ -215,6 +266,7 @@ describe('票 291 · 原生 title 接管', () => {
     renderHarness(<button type="button" title="BPM：120">bpm</button>);
     const btn = screen.getByRole('button');
 
+    fireEvent.keyDown(document, { key: 'Tab' });
     fireEvent.focusIn(btn);
     expect(tooltip()).toHaveTextContent('BPM：120');
 
@@ -239,6 +291,127 @@ describe('票 291 · 原生 title 接管', () => {
 
     unmount();
     expect(btn).toHaveAttribute('title', '重做');
+  });
+
+  it('票 298 #2：点击关闭 Dialog 归还焦点给触发钮时不误弹 tooltip；之后 Tab 导航仍正常弹', () => {
+    function DialogHost() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" title="打开完整谱面代码" onClick={() => setOpen(true)}>
+            {'{}'}
+          </button>
+          <button type="button" title="片段库">lib</button>
+          {open && (
+            <Dialog
+              title="谱面代码"
+              onClose={() => setOpen(false)}
+              footer={<button type="button" onClick={() => setOpen(false)}>关闭</button>}
+            >
+              <div>content</div>
+            </Dialog>
+          )}
+        </>
+      );
+    }
+
+    renderHarness(<DialogHost />);
+    const opener = screen.getByRole('button', { name: '{}' });
+    const lib = screen.getByRole('button', { name: 'lib' });
+
+    // 鼠标点击打开弹窗（opener 成为 Dialog 的 openerRef）
+    clickFocusable(opener);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    // 鼠标点击关闭按钮：pointerup 先把 pointerDown 复位，click 卸载 Dialog 并调 opener.focus()
+    clickFocusable(screen.getByRole('button', { name: '关闭' }));
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    expect(tooltip()).toBeNull();
+
+    // Esc 关窗归还焦点同样不误弹
+    clickFocusable(opener);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    expect(tooltip()).toBeNull();
+
+    // 之后键盘 Tab 导航到邻近按钮，tooltip 正常弹出且不摘 title；
+    // 且 Tab 权限在消费后不会滞留，后续无导航键的程序化 focus() 不会误弹
+    fireEvent.keyDown(document, { key: 'Tab' });
+    act(() => {
+      lib.focus();
+    });
+    expect(tooltip()).toHaveTextContent('片段库');
+    expect(lib).toHaveAttribute('title', '片段库');
+
+    act(() => {
+      opener.focus();
+    });
+    expect(tooltip()).toBeNull();
+  });
+
+  it('票 298 #2：胶囊/选框点击选项后程序化回焦触发钮不误弹 tooltip', () => {
+    function CapsuleHost() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" title="镜像" onClick={() => setOpen(true)}>mirror</button>
+          {open && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                screen.getByRole('button', { name: 'mirror' }).focus();
+              }}
+            >
+              左右翻转
+            </button>
+          )}
+        </>
+      );
+    }
+
+    renderHarness(<CapsuleHost />);
+    const pill = screen.getByRole('button', { name: 'mirror' });
+
+    clickFocusable(pill);
+    clickFocusable(screen.getByRole('button', { name: '左右翻转' }));
+
+    expect(document.activeElement).toBe(pill);
+    expect(tooltip()).toBeNull();
+  });
+
+  it('票 298 #2：输入框内按方向键移动光标后，程序化 focus() 触发钮不误弹 tooltip', () => {
+    renderHarness(
+      <>
+        <input type="text" aria-label="editor" />
+        <button type="button" title="打开设置">settings</button>
+      </>,
+    );
+    const input = screen.getByRole('textbox', { name: 'editor' });
+    const btn = screen.getByRole('button', { name: 'settings' });
+
+    act(() => {
+      input.focus();
+    });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    act(() => {
+      btn.focus();
+    });
+    expect(tooltip()).toBeNull();
+  });
+
+  it('票 298 #2：初始或无导航键的程序化 focus() 不误弹 tooltip', () => {
+    renderHarness(<button type="button" title="打开设置">settings</button>);
+    const btn = screen.getByRole('button');
+    act(() => {
+      btn.focus();
+    });
+    expect(tooltip()).toBeNull();
   });
 });
 
