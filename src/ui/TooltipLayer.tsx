@@ -330,8 +330,13 @@ export default function TooltipLayer() {
       if (active) close();
     };
 
-    const onScroll = () => {
-      if (active) close();
+    // 票 300：只收「会带着触发元素一起动」的滚动。播放 RAF 写画布滚动条属于无关滚动，
+    // 若照收会让气泡在播放中一闪即收、title 被写回后退化成 OS 灰框。
+    const onScroll = (e: Event) => {
+      if (!active) return;
+      const target = e.target;
+      if (target instanceof Node && !target.contains(active)) return;
+      close();
     };
 
     const onResize = () => {

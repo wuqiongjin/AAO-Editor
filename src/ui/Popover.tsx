@@ -8,7 +8,7 @@
 //   - 面板必须挂 `data-popover-layer`：宿主浮动面板自身的 `useDismissOnOutside` 会忽略它，
 //     否则点选项先把宿主面板收掉，click 落在已摘除的节点上（"点选项没反应"）。
 //   - `data-esc-layer` 只随面板存在：Dialog 的 Esc 看到它就让位，第一次 Esc 只关浮层。
-//   - 滚动即收（与原生 select 同口径），但浮层自己列表的滚动不算。
+//   - 滚动即收（与原生 select 同口径），但只认会带着触发钮一起动的滚动（浮层自己列表、票 300 的播放画布滚动都不算）。
 import {
   useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject,
 } from 'react';
@@ -103,15 +103,20 @@ export default function Popover({
   }, [open, requestClose]);
 
   // 宿主面板一滚就收（同原生 select）。面板自己的滚动不算——限高后列表要靠它滚。
+  // 票 300：只认「会带着触发钮一起动」的滚动。播放 RAF 每帧写画布滚动条的 scrollTop 是无关滚动
+  // （顶栏触发钮不动），若不排除，下拉展开后一帧就被收掉、选项点不中。
   useEffect(() => {
     if (!open) return;
     const onScroll = (e: Event) => {
-      if (panelRef.current && e.target instanceof Node && panelRef.current.contains(e.target)) return;
+      const target = e.target;
+      if (panelRef.current && target instanceof Node && panelRef.current.contains(target)) return;
+      const anchor = anchorRef.current;
+      if (anchor && target instanceof Node && !target.contains(anchor)) return;
       requestClose();
     };
     document.addEventListener('scroll', onScroll, true);
     return () => document.removeEventListener('scroll', onScroll, true);
-  }, [open, requestClose]);
+  }, [open, requestClose, anchorRef]);
 
   if (!open) return null;
 

@@ -153,6 +153,16 @@ describe('票 288 · 自绘下拉', () => {
       fireEvent.scroll(document.body);
       expect(screen.queryByRole('listbox')).toBeNull();
     });
+
+    it('无关容器的滚动不收（票 300：播放 RAF 写的是触发钮的兄弟容器）', () => {
+      renderSelect();
+      fireEvent.click(trigger());
+      const unrelatedHost = document.createElement('div');
+      document.body.appendChild(unrelatedHost);
+      fireEvent.scroll(unrelatedHost);
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      unrelatedHost.remove();
+    });
   });
 
   describe('键盘', () => {

@@ -140,7 +140,7 @@ describe('票 291 · 原生 title 接管', () => {
     expect(badge).toHaveAttribute('title', 'Bestdori v2');
   });
 
-  it('滚动 / pointerdown / resize 都会收起', () => {
+  it('页面滚动 / pointerdown / resize 都会收起', () => {
     renderHarness(<button type="button" title="提示">x</button>);
     const btn = screen.getByRole('button');
 
@@ -161,6 +161,28 @@ describe('票 291 · 原生 title 接管', () => {
     act(() => {
       window.dispatchEvent(new Event('resize'));
     });
+    expect(tooltip()).toBeNull();
+  });
+
+  it('无关容器滚动不收起；触发元素的祖先容器滚动仍收起（票 300）', () => {
+    renderHarness(
+      <div data-testid="host">
+        <button type="button" title="提示">x</button>
+      </div>,
+    );
+    const btn = screen.getByRole('button');
+
+    fireEvent.pointerOver(btn);
+    showAfterDelay();
+    const unrelatedHost = document.createElement('div');
+    document.body.appendChild(unrelatedHost);
+    act(() => { fireEvent.scroll(unrelatedHost); });
+    expect(tooltip()).not.toBeNull();
+    // 无关滚动只忽略关闭，title 仍保持摘除（否则会退回 OS 灰框，见票 298 #1）
+    expect(btn).not.toHaveAttribute('title');
+    unrelatedHost.remove();
+
+    act(() => { fireEvent.scroll(screen.getByTestId('host')); });
     expect(tooltip()).toBeNull();
   });
 
