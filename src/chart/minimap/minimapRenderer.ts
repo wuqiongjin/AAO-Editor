@@ -1,6 +1,8 @@
 // 谱面画布小地图渲染器（issue 299 切片 3）：
 // - 按布局轴 pos 投影（与画布同一 BpmTimeline 口径，倒流区自动折返；滑条带跨折返走 splitBandAtFolds）。
 // - 简化色块（Q10）：单键 / 滑键 / 技能键 / 左右方向键 / 滑条·长条 / SP 滑条 + 结束线；固定深色底。
+// - 形状编码（Q10' 2026-12-13）：颜色 + 形状双编码——方向键平箭头、flick 顶部尖角、
+//   滑条端点宽帽 / 中间结点缩小；flick/skill 只在端点表现（与画布 issue 145 #3 / 221 同口径）。
 // - 长谱面按 MINIMAP_CHUNK_HEIGHT（1024 CSS px）纵向分块懒光栅 + LRU 淘汰，只合成可见块。
 // - 失效依据仅含 notes / bpmEvents / chartLengthSeconds / pxPerSecond / density / (有 subBeat 时的 beatDisplay)：
 //   画布缩放、纵向比例、窗口高度、选区变化均不重绘音符分块。
@@ -34,7 +36,19 @@ const INNER_W = MINIMAP_WIDTH - PAD_X * 2; // 52px
 const LANE_W = INNER_W / LANES;
 const NOTE_PAD_X = 0.75;
 const NOTE_H = 2.5;
+/** 滑条端点（宽帽）高度；中间结点另有更小的尺寸 */
 const NODE_H = 2.2;
+/** 滑条中间结点（居中点）宽高：窄于带体（BAND_HALF_W × 2），天然落在带内 */
+const MID_NODE_W = 3;
+const MID_NODE_H = 2;
+/** 方向键本体高度（高于单键，形成"更重"的层级） */
+const DIRECTIONAL_H = 3.2;
+/** 方向键平箭头：尖端外凸量与锥长（锥长必须小于 length=1 的本体宽 5.93） */
+const DIRECTIONAL_TIP_OUT = 0.6;
+const DIRECTIONAL_TIP_LEN = 4;
+/** flick 顶部尖角（对应画布 flickTopDecorator） */
+const FLICK_SPIKE_W = 3.2;
+const FLICK_SPIKE_H = 2;
 const BAND_HALF_W = LANE_W * 0.34;
 const CHUNK_QUERY_PAD_PX = 6;
 
@@ -52,6 +66,8 @@ export const MINIMAP_COLORS = {
   slideBand: '#3ad668',
   slideBandSp: '#4ef07c',
   slideNode: '#63f58d',
+  /** flick 顶部尖角：近白粉，压在粉色横条上仍能读出形状 */
+  flickSpike: '#ffe3f1',
   selectionFill: 'rgba(56, 189, 248, 0.45)',
   selectionStroke: 'rgba(186, 230, 253, 0.9)',
   selectionBand: 'rgba(56, 189, 248, 0.55)',
@@ -69,8 +85,8 @@ export function resolveMinimapDensity(
 const laneLeft = (lane: number) => PAD_X + lane * LANE_W;
 const laneCenterX = (lane: number) => laneLeft(lane) + LANE_W / 2;
 
+/** 标记优先级（单键 / 滑条端点共用）：与画布一致，flick 优先于 skill。 */
 function noteColorOf(flick?: boolean, skill?: boolean, fallback: string = MINIMAP_COLORS.single): string {
-  // 与主画布 singleIconConfig / slideNodeIconConfig 同口径：flick 优先于 skill
   if (flick) return MINIMAP_COLORS.flick;
   if (skill) return MINIMAP_COLORS.skill;
   return fallback;
@@ -112,6 +128,58 @@ function drawFoldedBand(
   ctx.restore();
 }
 
+/** 方向键在横轴上的本体区间（不含箭头尖端）；length=0 时返回 null。 */
+function directionalSpanX(
+  lane: number,
+  type: 'LDirectional' | 'RDirectional',
+  length: number,
+): { x0: number; x1: number } | null {
+  const lanes = directionalLanes(lane, type, length);
+  if (lanes.length === 0) return null;
+  const minL = Math.min(...lanes);
+  const maxL = Math.max(...lanes);
+  return {
+    x0: laneLeft(minL) + NOTE_PAD_X,
+    x1: laneLeft(maxL) + LANE_W - NOTE_PAD_X,
+  };
+}
+
+/**
+ * 方向键平箭头多边形（Q10' 方案 B）：本体高度 DIRECTIONAL_H，指向侧收成尖端，
+ * 尖端只沿横向外凸 DIRECTIONAL_TIP_OUT（不改变纵向占位）。L/R 镜像，去掉颜色也能辨向。
+ * 导出仅为可测（与 resolveMinimapDensity 同款）。
+ */
+export function directionalArrowPolygon(
+  lane: number,
+  type: 'LDirectional' | 'RDirectional',
+  length: number,
+  y: number,
+): Array<[number, number]> {
+  const span = directionalSpanX(lane, type, length);
+  if (!span) return [];
+  const { x0, x1 } = span;
+  const top = y - DIRECTIONAL_H / 2;
+  const bottom = y + DIRECTIONAL_H / 2;
+  if (type === 'LDirectional') {
+    const taper = x0 + DIRECTIONAL_TIP_LEN;
+    return [
+      [x0 - DIRECTIONAL_TIP_OUT, y],
+      [taper, top],
+      [x1, top],
+      [x1, bottom],
+      [taper, bottom],
+    ];
+  }
+  const taper = x1 - DIRECTIONAL_TIP_LEN;
+  return [
+    [x1 + DIRECTIONAL_TIP_OUT, y],
+    [taper, top],
+    [x0, top],
+    [x0, bottom],
+    [taper, bottom],
+  ];
+}
+
 function drawDirectionalBar(
   ctx: CanvasRenderingContext2D,
   lane: number,
@@ -119,16 +187,31 @@ function drawDirectionalBar(
   length: number,
   y: number,
   color: string,
-  h: number = NOTE_H,
 ): void {
-  const lanes = directionalLanes(lane, type, length);
-  if (lanes.length === 0) return;
-  const minL = Math.min(...lanes);
-  const maxL = Math.max(...lanes);
-  const x0 = laneLeft(minL) + NOTE_PAD_X;
-  const x1 = laneLeft(maxL) + LANE_W - NOTE_PAD_X;
+  const points = directionalArrowPolygon(lane, type, length, y);
+  if (points.length === 0) return;
   ctx.fillStyle = color;
-  ctx.fillRect(x0, y - h / 2, Math.max(2, x1 - x0), h);
+  ctx.beginPath();
+  for (let i = 0; i < points.length; i++) {
+    const [px, py] = points[i]!;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** flick 顶部尖角（单键与滑条尾端点共用）：底边贴横条上沿，中心对齐车道。 */
+function drawFlickSpike(ctx: CanvasRenderingContext2D, lane: number, y: number, barH: number): void {
+  const cx = laneCenterX(lane);
+  const top = y - barH / 2;
+  ctx.fillStyle = MINIMAP_COLORS.flickSpike;
+  ctx.beginPath();
+  ctx.moveTo(cx - FLICK_SPIKE_W / 2, top);
+  ctx.lineTo(cx + FLICK_SPIKE_W / 2, top);
+  ctx.lineTo(cx, top - FLICK_SPIKE_H);
+  ctx.closePath();
+  ctx.fill();
 }
 
 interface ChunkEntry {
@@ -240,7 +323,13 @@ export function createMinimapNoteChunkCache(
         ? geometry.noteIndexesInPosRange(notes, beatDisplay, posMin, posMax, true)
         : [];
 
-      const slideNodes: { lane: number; y: number; color: string }[] = [];
+      const slideNodes: {
+        lane: number;
+        y: number;
+        color: string;
+        endpoint: boolean;
+        flickSpike: boolean;
+      }[] = [];
       const keyNotes: ChartNote[] = [];
 
       // 图层顺序与画布一致：滑条带 → 滑条可见结点 → 键型音符 → 起止线
@@ -252,18 +341,23 @@ export function createMinimapNoteChunkCache(
           if (conns.length === 0) continue;
           const sp = slideUsesSpBand(note.connections);
           const pts: BandPoint[] = [];
-          for (const cn of conns) {
+          const lastIndex = conns.length - 1;
+          for (let ci = 0; ci < conns.length; ci++) {
+            const cn = conns[ci]!;
             const pos = posOfBeat(cn.beat, cn.subBeat);
-            pts.push({ x: laneCenterX(cn.lane), y: yLocalOfPos(pos) });
-            if (!cn.hidden && pos >= 0) {
-              const y = yLocalOfPos(pos);
-              if (y >= -NODE_H && y <= cssH + NODE_H) {
-                slideNodes.push({
-                  lane: cn.lane,
-                  y,
-                  color: noteColorOf(cn.flick, cn.skill, MINIMAP_COLORS.slideNode),
-                });
-              }
+            const y = yLocalOfPos(pos);
+            pts.push({ x: laneCenterX(cn.lane), y });
+            if (cn.hidden || pos < 0) continue;
+            const isEndpoint = ci === 0 || ci === lastIndex;
+            // 与画布 slideNodeIconConfig 同口径（issue 145 #3 / 221）：
+            // 中间结点一律不吃 flick/skill；flick 只有尾端点表现；skill 只在端点表现。
+            const showFlick = isEndpoint && ci === lastIndex && cn.flick === true;
+            const color = isEndpoint
+              ? noteColorOf(showFlick, cn.skill, MINIMAP_COLORS.slideNode)
+              : MINIMAP_COLORS.slideNode;
+            const cullH = NODE_H + (showFlick ? FLICK_SPIKE_H : 0);
+            if (y >= -cullH && y <= cssH + cullH) {
+              slideNodes.push({ lane: cn.lane, y, color, endpoint: isEndpoint, flickSpike: showFlick });
             }
           }
           if (pts.length >= 2) {
@@ -283,7 +377,17 @@ export function createMinimapNoteChunkCache(
       const rectW = Math.max(2, LANE_W - NOTE_PAD_X * 2);
       for (const node of slideNodes) {
         ctx.fillStyle = node.color;
-        ctx.fillRect(laneLeft(node.lane) + NOTE_PAD_X, node.y - NODE_H / 2, rectW, NODE_H);
+        if (node.endpoint) {
+          ctx.fillRect(laneLeft(node.lane) + NOTE_PAD_X, node.y - NODE_H / 2, rectW, NODE_H);
+        } else {
+          ctx.fillRect(
+            laneCenterX(node.lane) - MID_NODE_W / 2,
+            node.y - MID_NODE_H / 2,
+            MID_NODE_W,
+            MID_NODE_H,
+          );
+        }
+        if (node.flickSpike) drawFlickSpike(ctx, node.lane, node.y, NODE_H);
       }
 
       for (const note of keyNotes) {
@@ -291,14 +395,16 @@ export function createMinimapNoteChunkCache(
           const pos = posOfBeat(note.beat, note.subBeat);
           if (pos < 0) continue;
           const y = yLocalOfPos(pos);
-          if (y < -NOTE_H || y > cssH + NOTE_H) continue;
+          const cullH = NOTE_H + (note.flick ? FLICK_SPIKE_H : 0);
+          if (y < -cullH || y > cssH + cullH) continue;
           ctx.fillStyle = noteColorOf(note.flick, note.skill, MINIMAP_COLORS.single);
           ctx.fillRect(laneLeft(note.lane) + NOTE_PAD_X, y - NOTE_H / 2, rectW, NOTE_H);
+          if (note.flick) drawFlickSpike(ctx, note.lane, y, NOTE_H);
         } else if (note.type === 'LDirectional' || note.type === 'RDirectional') {
           const pos = posOfBeat(note.beat, note.subBeat);
           if (pos < 0) continue;
           const y = yLocalOfPos(pos);
-          if (y < -NOTE_H || y > cssH + NOTE_H) continue;
+          if (y < -DIRECTIONAL_H || y > cssH + DIRECTIONAL_H) continue;
           const color = note.type === 'LDirectional' ? MINIMAP_COLORS.dirL : MINIMAP_COLORS.dirR;
           drawDirectionalBar(ctx, note.lane, note.type, note.length, y, color);
         }
@@ -433,7 +539,11 @@ export function drawMinimapSelection(
         if (pos < 0) continue;
         const y = yOf(pos);
         if (y < minY || y > maxY) continue;
-        drawDirectionalBar(ctx, note.lane, note.type, note.length, y, MINIMAP_COLORS.selectionStroke, selH);
+        // 选区高亮保持全车道宽矩形（不跟随形状缩小，避免选区更难看见）
+        const span = directionalSpanX(note.lane, note.type, note.length);
+        if (!span) continue;
+        ctx.fillStyle = MINIMAP_COLORS.selectionStroke;
+        ctx.fillRect(span.x0, y - selH / 2, Math.max(2, span.x1 - span.x0), selH);
       } else if (note.type === 'Slide' || note.type === 'Long') {
         const { conns } = displayConnections(note.connections);
         drawConnsBandHighlight(conns);

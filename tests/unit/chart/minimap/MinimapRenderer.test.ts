@@ -1,25 +1,37 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ChartGeometry } from '@/src/chart/geometry/ChartGeometry';
 import type { ChartNote, SelectionItem } from '@/src/chart/types';
-import { computeMinimapLayout, minimapPxPerSecond } from '@/src/chart/minimap/minimapMapping';
+import { computeMinimapLayout, minimapPxPerSecond, MINIMAP_WIDTH } from '@/src/chart/minimap/minimapMapping';
 import {
   MINIMAP_CHUNK_HEIGHT,
+  MINIMAP_COLORS,
   resolveMinimapDensity,
   createMinimapNoteChunkCache,
+  directionalArrowPolygon,
   drawMinimapSelection,
 } from '@/src/chart/minimap/minimapRenderer';
 
 function makeFakeCanvas() {
   const ops: string[] = [];
+  const fills: { x: number; y: number; w: number; h: number; fill: string }[] = [];
+  let currentFill = '';
   const ctx = {
-    fillStyle: '',
+    get fillStyle(): string {
+      return currentFill;
+    },
+    set fillStyle(value: string) {
+      currentFill = value;
+    },
     strokeStyle: '',
     lineWidth: 1,
     globalAlpha: 1,
     imageSmoothingEnabled: true,
     setTransform: vi.fn(),
     clearRect: vi.fn(),
-    fillRect: vi.fn((...args: number[]) => ops.push(`fillRect:${args.map((n) => Math.round(n)).join(',')}`)),
+    fillRect: vi.fn((...args: number[]) => {
+      ops.push(`fillRect:${args.map((n) => Math.round(n)).join(',')}`);
+      fills.push({ x: args[0]!, y: args[1]!, w: args[2]!, h: args[3]!, fill: currentFill });
+    }),
     beginPath: vi.fn(() => ops.push('beginPath')),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
@@ -34,9 +46,41 @@ function makeFakeCanvas() {
     width: 0,
     height: 0,
     ops,
+    fills,
     ctx,
     getContext: () => ctx,
   };
+}
+
+/** 30s / 18px·s⁻¹ 谱面的默认布局（新用例共用） */
+function makeLayout(geo: ChartGeometry, minimapHeight = 800) {
+  return computeMinimapLayout({
+    chartLengthSeconds: geo.chartLengthSeconds,
+    virtualPxPerSecond: geo.virtualPxPerSecond,
+    effectiveScale: 1,
+    minimapHeight,
+    pxPerSecond: minimapPxPerSecond(1),
+    scrollY: geo.chartEndVirtualY,
+  });
+}
+
+/** 把谱面合成一遍，返回所有音符分块（含 fills / ops 记录） */
+function blitToChunks(notes: ChartNote[], geo: ChartGeometry) {
+  const chunks: ReturnType<typeof makeFakeCanvas>[] = [];
+  const cache = createMinimapNoteChunkCache(() => {
+    const c = makeFakeCanvas();
+    chunks.push(c);
+    return c as unknown as HTMLCanvasElement;
+  });
+  const display = makeFakeCanvas();
+  cache.blitVisible(display.ctx, {
+    geometry: geo,
+    notes,
+    beatDisplay: 4,
+    layout: makeLayout(geo),
+    density: 1,
+  });
+  return chunks;
 }
 
 describe('minimapRenderer · ADR-0017 整数倍密度', () => {
@@ -215,5 +259,107 @@ describe('minimapRenderer · 分块离屏音符缓存与失效边界', () => {
     const fillCount = builtCanvases[0]!.ops.filter((op) => op === 'fill').length;
     // 2→8 向上、8→12 向下折返、12→16 再向上 → 至少 3 个单调 run
     expect(fillCount).toBeGreaterThanOrEqual(3);
+  });
+});
+
+/** 小地图车道宽（PAD_X = 4，7 车道） */
+const MINIMAP_LANE_W = (MINIMAP_WIDTH - 8) / 7;
+const minimapLaneLeft = (lane: number) => 4 + lane * MINIMAP_LANE_W;
+
+describe('minimapRenderer · Q10′ 方向键平箭头', () => {
+  it('L / R 镜像：尖端分别在最左 / 最右，纵向占位 = y ± DIRECTIONAL_H/2', () => {
+    const y = 100;
+    const l = directionalArrowPolygon(3, 'LDirectional', 1, y);
+    const r = directionalArrowPolygon(3, 'RDirectional', 1, y);
+    expect(l).toHaveLength(5);
+    expect(r).toHaveLength(5);
+    // 尖端是唯一的最左 / 最右点
+    expect(l[0]![0]).toBeLessThan(Math.min(...l.slice(1).map((p) => p[0])));
+    expect(r[0]![0]).toBeGreaterThan(Math.max(...r.slice(1).map((p) => p[0])));
+    // 尖端在中线，上下沿 = y ± 1.6（DIRECTIONAL_H = 3.2）
+    expect(l[0]![1]).toBe(y);
+    expect(r[0]![1]).toBe(y);
+    for (const p of [l[1]!, l[2]!]) expect(p[1]).toBeCloseTo(y - 1.6, 8);
+    for (const p of [l[3]!, l[4]!]) expect(p[1]).toBeCloseTo(y + 1.6, 8);
+  });
+
+  it('长度 > 1 时按 directionalLanes 跨车道；length=0 返回空', () => {
+    const y = 50;
+    const l3 = directionalArrowPolygon(5, 'LDirectional', 3, y);
+    // lane 5 → 3：右缘 = lane5 右侧减 pad，尖端 = lane3 左侧加 pad 再外凸 0.6
+    expect(l3[2]![0]).toBeCloseTo(minimapLaneLeft(5) + MINIMAP_LANE_W - 0.75, 8);
+    expect(l3[0]![0]).toBeCloseTo(minimapLaneLeft(3) + 0.75 - 0.6, 8);
+    expect(directionalArrowPolygon(3, 'LDirectional', 0, y)).toEqual([]);
+  });
+
+  it('渲染层确实走多边形路径（不再使用 fillRect）', () => {
+    const notes: ChartNote[] = [
+      { type: 'BPM', beat: 0, bpm: 120 },
+      { type: 'LDirectional', lane: 3, beat: 2, subBeat: 0, length: 1 },
+    ];
+    const geo = new ChartGeometry([{ beat: 0, bpm: 120 }], { seconds: 30 }, { w: 1000, h: 800 }, 1);
+    const ops = blitToChunks(notes, geo).flatMap((c) => c.ops);
+    expect(ops.filter((op) => op === 'beginPath').length).toBeGreaterThan(0);
+  });
+});
+
+describe('minimapRenderer · 滑条结点形状与标记规则', () => {
+  const bpm120 = [{ beat: 0, bpm: 120 }];
+  const endpointW = MINIMAP_LANE_W - 1.5;
+
+  it('端点保持宽帽、中间结点缩小；中间 flick/skill 忽略，起始端点 flick 忽略，尾端点 flick 优先', () => {
+    const notes: ChartNote[] = [
+      { type: 'BPM', beat: 0, bpm: 120 },
+      {
+        type: 'Slide',
+        connections: [
+          { lane: 1, beat: 2, subBeat: 0, flick: true, skill: true }, // 起始端点：flick 忽略，skill 表现
+          { lane: 3, beat: 4, subBeat: 0, flick: true, skill: true }, // 中间结点：全部忽略
+          { lane: 5, beat: 6, subBeat: 0, flick: true, skill: true }, // 尾端点：flick 优先
+        ],
+      },
+    ];
+    const geo = new ChartGeometry(bpm120, { seconds: 30 }, { w: 1000, h: 800 }, 1);
+    const nodes = blitToChunks(notes, geo)
+      .flatMap((c) => c.fills)
+      .filter((f) => f.h < 5 && f.w < 8);
+    expect(nodes).toHaveLength(3);
+    // 起始端点：宽帽 + skill（flick 被忽略）
+    expect(nodes[0]!.w).toBeCloseTo(endpointW, 6);
+    expect(nodes[0]!.fill).toBe(MINIMAP_COLORS.skill);
+    // 中间结点：缩小为居中点，且不吃 flick/skill
+    expect(nodes[1]!.w).toBeCloseTo(3, 6);
+    expect(nodes[1]!.h).toBeCloseTo(2, 6);
+    expect(nodes[1]!.fill).toBe(MINIMAP_COLORS.slideNode);
+    // 尾端点：宽帽 + flick 优先于 skill
+    expect(nodes[2]!.w).toBeCloseTo(endpointW, 6);
+    expect(nodes[2]!.fill).toBe(MINIMAP_COLORS.flick);
+  });
+
+  it('只剩 1 个可见结点的退化滑条按端点款绘制', () => {
+    const notes: ChartNote[] = [
+      { type: 'BPM', beat: 0, bpm: 120 },
+      { type: 'Slide', connections: [{ lane: 2, beat: 2, subBeat: 0 }] },
+    ];
+    const geo = new ChartGeometry(bpm120, { seconds: 30 }, { w: 1000, h: 800 }, 1);
+    const nodes = blitToChunks(notes, geo)
+      .flatMap((c) => c.fills)
+      .filter((f) => f.h < 5 && f.w < 8);
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]!.w).toBeCloseTo(endpointW, 6);
+    expect(nodes[0]!.fill).toBe(MINIMAP_COLORS.slideNode);
+  });
+
+  it('单键 flick 画顶部尖角；普通单键不画', () => {
+    const opsOf = (flick: boolean) => {
+      const notes: ChartNote[] = [
+        { type: 'BPM', beat: 0, bpm: 120 },
+        { type: 'Single', lane: 2, beat: 2, subBeat: 0, flick },
+      ];
+      const geo = new ChartGeometry(bpm120, { seconds: 30 }, { w: 1000, h: 800 }, 1);
+      return blitToChunks(notes, geo).flatMap((c) => c.ops);
+    };
+    expect(opsOf(false).filter((op) => op === 'beginPath')).toHaveLength(0);
+    expect(opsOf(true).filter((op) => op === 'beginPath').length).toBeGreaterThan(0);
   });
 });
