@@ -110,8 +110,12 @@ function materializeDiagnostics(
   if (rawIssues.length === 0) return [];
 
   const lineStarts = buildLineStarts(text);
-  const itemRanges: CharSpan[] | null = rootKind === 'array' && rawIssues.some((r) => r.localItemIndex >= 0)
-    ? scanArrayElementRanges(text)
+  let maxItemIndex = -1;
+  for (const r of rawIssues) {
+    if (r.localItemIndex > maxItemIndex) maxItemIndex = r.localItemIndex;
+  }
+  const itemRanges: CharSpan[] | null = rootKind === 'array' && maxItemIndex >= 0
+    ? scanArrayElementRanges(text, 0, text.length, maxItemIndex + 1)
     : null;
   const bareRange: CharSpan | null = rootKind === 'object'
     ? findBareObjectRange(text)

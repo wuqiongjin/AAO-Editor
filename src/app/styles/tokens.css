@@ -64,7 +64,6 @@
   --syntax-string: #15803d;
   --syntax-number: #a21caf;
   --syntax-bool: #0e7490;
-  --syntax-punct: #6e7781;
 
   /* ---- 谱面画布（固定深色，两主题一致） ---- */
   --canvas-bg: #0c0e11;
@@ -187,7 +186,6 @@
   --syntax-string: #7ee787;
   --syntax-number: #f0abfc;
   --syntax-bool: #22d3ee;
-  --syntax-punct: #6e7681;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4), 0 2px 4px rgba(0, 0, 0, 0.3);

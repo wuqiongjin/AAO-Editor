@@ -389,12 +389,11 @@
   background-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
-/* JSON 语法着色 + 配对括号 + 搜索匹配高亮（issue 297，全令牌无硬编码） */
+/* JSON 语法着色 + 配对括号 + 搜索匹配高亮（issue 297，全令牌无硬编码；底色维持 var(--text) 保可读性） */
 .chart-code-modal__cm-host .cm-syntax-key { color: var(--syntax-key); }
 .chart-code-modal__cm-host .cm-syntax-string { color: var(--syntax-string); }
 .chart-code-modal__cm-host .cm-syntax-number { color: var(--syntax-number); }
 .chart-code-modal__cm-host .cm-syntax-bool { color: var(--syntax-bool); font-weight: 600; }
-.chart-code-modal__cm-host .cm-syntax-punct { color: var(--syntax-punct); }
 
 .chart-code-modal__cm-host .cm-matchingBracket {
   background-color: color-mix(in srgb, var(--accent) 22%, transparent);

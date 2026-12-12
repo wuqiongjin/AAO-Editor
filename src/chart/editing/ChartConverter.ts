@@ -477,12 +477,12 @@ export interface ValidateChartCodeOptions {
 
 /** beat 必须是有限数字 */
 function checkBeat(
-    note: RawNote, noteIndex: number, connIndex: number | undefined, label: string, noteType: DiagnosticNoteType, errors: ValidationError[]
+    note: RawNote, noteIndex: number, connIndex: number | undefined, getLabel: () => string, noteType: DiagnosticNoteType, errors: ValidationError[]
 ): void {
     if (typeof note.beat !== 'number' || !Number.isFinite(note.beat)) {
         errors.push({
             noteIndex, connIndex, field: 'beat',
-            reason: t('validate.beatMustBeNumber', { label }), expected: t('validate.expectedFiniteBeat'),
+            reason: t('validate.beatMustBeNumber', { label: getLabel() }), expected: t('validate.expectedFiniteBeat'),
             noteType,
             ruleId: 'chart/beat-number',
         });
@@ -491,13 +491,13 @@ function checkBeat(
 
 /** lane 必须是有限数字（可越界，ADR-0014） */
 function checkLane(
-    note: RawNote, noteIndex: number, connIndex: number | undefined, label: string, noteType: DiagnosticNoteType, errors: ValidationError[]
+    note: RawNote, noteIndex: number, connIndex: number | undefined, getLabel: () => string, noteType: DiagnosticNoteType, errors: ValidationError[]
 ): void {
     if (typeof note.lane !== 'number' || !Number.isFinite(note.lane)) {
         const beat = finiteBeatOf(note);
         errors.push({
             noteIndex, connIndex, field: 'lane',
-            reason: t('validate.laneRange', { label, min: LANE_MIN, max: LANE_MAX }), expected: t('validate.expectedFiniteBeat'),
+            reason: t('validate.laneRange', { label: getLabel(), min: LANE_MIN, max: LANE_MAX }), expected: t('validate.expectedFiniteBeat'),
             ...(beat !== undefined ? { beat } : {}),
             noteType,
             ruleId: 'chart/lane-number',
@@ -506,12 +506,12 @@ function checkLane(
 }
 
 /** 非滑条类型不得残留 connections（字段集必须与 type 匹配，issue 59 §1.2） */
-function checkNoConnections(note: RawNote, noteIndex: number, label: string, noteType: DiagnosticNoteType, errors: ValidationError[]): void {
+function checkNoConnections(note: RawNote, noteIndex: number, getLabel: () => string, noteType: DiagnosticNoteType, errors: ValidationError[]): void {
     if (note.connections !== undefined) {
         const beat = finiteBeatOf(note);
         errors.push({
             noteIndex, field: 'connections',
-            reason: t('validate.noConnections', { label }),
+            reason: t('validate.noConnections', { label: getLabel() }),
             expected: t('validate.noConnectionsExpected'),
             ...(beat !== undefined ? { beat } : {}),
             noteType,
@@ -600,6 +600,12 @@ export function validateChartCode(
         };
     }
 
+    const bpmLabel = () => t('validate.label.bpm');
+    const singleLabel = () => t('validate.label.single');
+    const dirLabel = () => t('validate.label.directional');
+    const slideLabel = () => t('validate.label.slide');
+    const longLabel = () => t('validate.label.long');
+
     for (let i = 0; i < chartCode.length; i++) {
         const raw: unknown = chartCode[i];
 
@@ -619,11 +625,11 @@ export function validateChartCode(
             continue;
         }
 
-        const beat = finiteBeatOf(note);
         switch (note.type) {
             case "BPM":
-                checkBeat(note, i, undefined, t('validate.label.bpm'), 'BPM', errors);
+                checkBeat(note, i, undefined, bpmLabel, 'BPM', errors);
                 if (typeof note.bpm !== 'number' || !Number.isFinite(note.bpm)) {
+                    const beat = finiteBeatOf(note);
                     errors.push({
                         noteIndex: i, field: 'bpm',
                         reason: t('validate.bpmNotFinite'),
@@ -633,6 +639,7 @@ export function validateChartCode(
                         ruleId: 'chart/bpm-not-finite',
                     });
                 } else if (note.bpm === 0) {
+                    const beat = finiteBeatOf(note);
                     errors.push({
                         noteIndex: i, field: 'bpm',
                         reason: t('validate.bpmNotZero'),
@@ -645,15 +652,16 @@ export function validateChartCode(
                 break;
 
             case "Single":
-                checkBeat(note, i, undefined, t('validate.label.single'), 'Single', errors);
-                checkLane(note, i, undefined, t('validate.label.single'), 'Single', errors);
-                checkNoConnections(note, i, t('validate.label.single'), 'Single', errors);
+                checkBeat(note, i, undefined, singleLabel, 'Single', errors);
+                checkLane(note, i, undefined, singleLabel, 'Single', errors);
+                checkNoConnections(note, i, singleLabel, 'Single', errors);
                 break;
 
             case "Directional":
-                checkBeat(note, i, undefined, t('validate.label.directional'), 'Directional', errors);
-                checkLane(note, i, undefined, t('validate.label.directional'), 'Directional', errors);
+                checkBeat(note, i, undefined, dirLabel, 'Directional', errors);
+                checkLane(note, i, undefined, dirLabel, 'Directional', errors);
                 if (typeof note.direction !== 'string') {
+                    const beat = finiteBeatOf(note);
                     errors.push({
                         noteIndex: i, field: 'direction',
                         reason: t('validate.dirInvalid'), expected: t('validate.dirExpected'),
@@ -663,6 +671,7 @@ export function validateChartCode(
                     });
                 }
                 if (typeof note.width !== 'number' || !Number.isFinite(note.width) || !Number.isInteger(note.width) || note.width < 1) {
+                    const beat = finiteBeatOf(note);
                     errors.push({
                         noteIndex: i, field: 'width',
                         reason: t('validate.widthPosInt'), expected: t('validate.widthPosIntExpected'),
@@ -671,25 +680,27 @@ export function validateChartCode(
                         ruleId: 'bestdori-v2/directional-width-pos-int',
                     });
                 }
-                checkNoConnections(note, i, t('validate.label.directional'), 'Directional', errors);
+                checkNoConnections(note, i, dirLabel, 'Directional', errors);
                 break;
 
             // Slide / Long 同构（Bestdori 一等类型，同一套规则）
             case "Slide":
             case "Long": {
-                const noteType = note.type === "Long" ? "Long" : "Slide";
-                const label = note.type === "Long" ? t('validate.label.long') : t('validate.label.slide');
+                const isLong = note.type === "Long";
+                const noteType = isLong ? "Long" : "Slide";
+                const getSlideLabel = isLong ? longLabel : slideLabel;
                 const conns = note.connections;
                 if (!Array.isArray(conns)) {
                     errors.push({
                         noteIndex: i, field: 'connections',
-                        reason: t('validate.connectionsArray', { label }), expected: t('validate.connectionsExpected'),
+                        reason: t('validate.connectionsArray', { label: getSlideLabel() }), expected: t('validate.connectionsExpected'),
                         noteType,
                         ruleId: 'chart/slide-conns',
                     });
                     break;
                 }
-                conns.forEach((rawConn: unknown, connIndex: number) => {
+                for (let connIndex = 0; connIndex < conns.length; connIndex++) {
+                    const rawConn: unknown = conns[connIndex];
                     if (rawConn === null || typeof rawConn !== 'object') {
                         errors.push({
                             noteIndex: i, connIndex,
@@ -697,15 +708,17 @@ export function validateChartCode(
                             noteType: slideNodeTypeOf(noteType, false),
                             ruleId: 'chart/conn-object',
                         });
-                        return;
+                        continue;
                     }
                     const conn = rawConn as RawNote;
                     const isHidden = conn.hidden === true;
                     const connType = slideNodeTypeOf(noteType, isHidden);
-                    const nodeLabel = isHidden ? t('validate.label.hiddenNode', { label }) : t('validate.label.node', { label });
-                    checkBeat(conn, i, connIndex, nodeLabel, connType, errors);
-                    checkLane(conn, i, connIndex, nodeLabel, connType, errors);
-                });
+                    const getNodeLabel = () => isHidden
+                        ? t('validate.label.hiddenNode', { label: getSlideLabel() })
+                        : t('validate.label.node', { label: getSlideLabel() });
+                    checkBeat(conn, i, connIndex, getNodeLabel, connType, errors);
+                    checkLane(conn, i, connIndex, getNodeLabel, connType, errors);
+                }
                 break;
             }
 
@@ -720,7 +733,8 @@ export function validateChartCode(
                 }
                 break;
 
-            default:
+            default: {
+                const beat = finiteBeatOf(note);
                 errors.push({
                     noteIndex: i,
                     field: 'type',
@@ -730,6 +744,7 @@ export function validateChartCode(
                     ruleId: 'chart/unknown-type',
                 });
                 break;
+            }
         }
     }
 
@@ -739,9 +754,13 @@ export function validateChartCode(
     // 谱面域规则（issue 49）：越出值域的值走 warnings，不进 errors。同一处已被
     // 结构错误点名的（如 width 非数字已在 errors 里）不重复报——警告只补
     // 「结构合法但值域外」的增量信息。
-    const warnings = checkChartDomainRules(chartCode).filter(
-        w => !errors.some(e => e.noteIndex === w.noteIndex && e.connIndex === w.connIndex && e.field === w.field),
-    );
+    const rawWarnings = checkChartDomainRules(chartCode);
+    const warnings = errors.length === 0
+        ? rawWarnings
+        : (() => {
+            const errKeys = new Set(errors.map(e => `${e.noteIndex}:${e.connIndex ?? ''}:${e.field ?? ''}`));
+            return rawWarnings.filter(w => !errKeys.has(`${w.noteIndex}:${w.connIndex ?? ''}:${w.field ?? ''}`));
+        })();
 
     return {
         valid: errors.length === 0,

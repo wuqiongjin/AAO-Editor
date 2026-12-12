@@ -96,3 +96,23 @@ describe('谱面代码弹窗 · 滚动条唯一性与自然断行护栏（issue 
     expect(cmBox).toMatch(/if \(view\.state\.readOnly\) return false/);
   });
 });
+
+describe('谱面代码弹窗 · 语法着色基础色（issue 297 全灰回退）', () => {
+  const modalCss = stripComments(readSource('src/chart/components/code-editor/ChartCodeEditorModal.css'));
+  const cmBox = stripComments(readSource('src/chart/components/code-editor/CodeMirrorBox.tsx'));
+
+  it('不给 .cm-line 统一设置 color：窗口未覆盖时必须保持 var(--text)，不得整屏回退成标点冷灰', () => {
+    // 修复前：`[data-syntax-highlight="true"] .cm-line { color: var(--syntax-punct); }`
+    // 一旦可视窗口未覆盖（首帧 / 大文档滚动），所有未着色正文都会被压成冷灰。
+    expect(modalCss).not.toMatch(/\.cm-line\s*\{[^}]*\bcolor\s*:/);
+    expect(modalCss).not.toMatch(/--syntax-punct/);
+  });
+
+  it('key/string/number/bool 四类令牌样式仍在，标点不再产出独立 span（走正文色）', () => {
+    for (const cls of ['key', 'string', 'number', 'bool']) {
+      expect(modalCss).toMatch(new RegExp(`\\.cm-syntax-${cls}\\s*\\{`));
+    }
+    expect(modalCss).not.toMatch(/\.cm-syntax-punct\s*\{/);
+    expect(cmBox).not.toMatch(/cm-syntax-punct/);
+  });
+});

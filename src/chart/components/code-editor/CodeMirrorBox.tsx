@@ -152,106 +152,357 @@ const diagGutterExtension: Extension = [
   }),
 ];
 
-// ---- O(visibleRanges) 视口局部 JSON 词法着色（仅扫可见行 + 64 字符前瞻，零 JSON.parse） ----
+// ---- O(visibleRanges) 视口局部 JSON 词法着色（带缓冲复用，标点继承底色减半 DOM 节点，零 JSON.parse） ----
 const syntaxKeyDec = Decoration.mark({ class: 'cm-syntax-key' });
 const syntaxStringDec = Decoration.mark({ class: 'cm-syntax-string' });
 const syntaxNumberDec = Decoration.mark({ class: 'cm-syntax-number' });
 const syntaxBoolDec = Decoration.mark({ class: 'cm-syntax-bool' });
-const syntaxPunctDec = Decoration.mark({ class: 'cm-syntax-punct' });
+
+const MAX_FULL_LINE_HIGHLIGHT_CHARS = 1200;
+const MAX_SYNTAX_WINDOW_CHARS = 8000;
+const SYNTAX_OVERSCAN_PX = 240;
+const MEGA_LINE_SNAP_LOOKBACK = 96;
+const SCROLL_WINDOW_TRIGGER_PX = 120;
+const HORIZ_WINDOW_TRIGGER_PX = 160;
+const APPROX_MONO_CHAR_PX = 7.2;
+const refreshSyntaxEffect = StateEffect.define<null>();
+const JSON_NUMBER_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+const JSON_BOOL_RE = /(?:true|false|null)(?![A-Za-z0-9_])/y;
 
 function isJsonTokenBoundary(slice: string, index: number): boolean {
   const prev = index > 0 ? slice.charCodeAt(index - 1) : 32;
   return prev <= 32 || prev === 58 || prev === 44 || prev === 91 || prev === 123;
 }
 
+/** 从超长行切片起点向前微调最多 96 字符至 `{` 或 `,"` 边界，保证视口局部着色从完整 JSON 令牌起手 */
+function snapJsonTokenStart(doc: EditorState['doc'], lineFrom: number, rawFrom: number): number {
+  if (rawFrom <= lineFrom) return lineFrom;
+  const probeStart = Math.max(lineFrom, rawFrom - MEGA_LINE_SNAP_LOOKBACK);
+  const seg = doc.sliceString(probeStart, rawFrom);
+  for (let i = seg.length - 1; i >= 0; i--) {
+    const ch = seg.charCodeAt(i);
+    if (ch === 123 /* { */ || ch === 91 /* [ */) return probeStart + i;
+    if (ch === 44 /* , */ && i + 1 < seg.length) {
+      const next = seg.charCodeAt(i + 1);
+      if (next === 34 || next === 123 || next === 91 || (next >= 48 && next <= 57) || next === 45) {
+        return probeStart + i + 1;
+      }
+    }
+  }
+  return rawFrom;
+}
+
+interface MeasuredSyntaxWindow {
+  doc: EditorState['doc'];
+  visFrom: number;
+  visTo: number;
+  scrollTop: number;
+  scrollLeft: number;
+  clientHeight: number;
+  clientWidth: number;
+  wrapping: boolean;
+  /** 超长行（> MAX_FULL_LINE_HIGHLIGHT_CHARS）的精确屏幕切片区间，key = line.from */
+  longLineSlices: Map<number, { from: number; to: number }>;
+}
+
+function measureWindowKeyChanged(
+  prev: MeasuredSyntaxWindow | null,
+  next: MeasuredSyntaxWindow,
+): boolean {
+  if (!prev || prev.doc !== next.doc) return true;
+  if (prev.wrapping !== next.wrapping) return true;
+  if (prev.visFrom !== next.visFrom || prev.visTo !== next.visTo) return true;
+  if (prev.longLineSlices.size !== next.longLineSlices.size) return true;
+  for (const [k, v] of next.longLineSlices) {
+    const pv = prev.longLineSlices.get(k);
+    if (!pv || pv.from !== v.from || pv.to !== v.to) return true;
+  }
+  return false;
+}
+
 const viewportJsonHighlightPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    cachedRanges: { from: number; to: number }[] = [];
+    measuredWindow: MeasuredSyntaxWindow | null = null;
+    pendingWindow: MeasuredSyntaxWindow | null = null;
+    hasClippedWindow = false;
+    lastWinTop = 0;
+    lastWinLeft = 0;
+    pendingMeasureRaf: number | null = null;
+    measureDispatchRaf: number | null = null;
+    destroyed = false;
+    onScrollerScroll: () => void;
+    scheduleMeasure: () => void;
+    measureSpec: {
+      key: unknown;
+      read: (v: EditorView) => boolean;
+      write: (changed: boolean, v: EditorView) => void;
+    };
+    view: EditorView;
     constructor(view: EditorView) {
+      this.view = view;
+      const measureKey = {};
+      this.measureSpec = {
+        key: measureKey,
+        read: (v: EditorView) => {
+          if (this.destroyed) return false;
+          const doc = v.state.doc;
+          const scroller = v.scrollDOM;
+          const scrollerHeight = scroller.clientHeight;
+          const scrollerWidth = scroller.clientWidth;
+          if (scrollerHeight <= 0 || doc.length === 0) return false;
+          const scrollerTop = scroller.scrollTop;
+          const scrollerLeft = scroller.scrollLeft;
+          const wrapping = v.lineWrapping;
+
+          const topBlock = v.lineBlockAtHeight(Math.max(0, scrollerTop - SYNTAX_OVERSCAN_PX));
+          const botBlock = v.lineBlockAtHeight(scrollerTop + scrollerHeight + SYNTAX_OVERSCAN_PX);
+          const visFrom = topBlock.from;
+          const visTo = botBlock.to;
+          const longLineSlices = new Map<number, { from: number; to: number }>();
+
+          const colStart = !wrapping
+            ? Math.max(0, Math.floor(scrollerLeft / APPROX_MONO_CHAR_PX) - 32)
+            : 0;
+          const colSpan = !wrapping
+            ? Math.max(240, Math.ceil(scrollerWidth / APPROX_MONO_CHAR_PX) + 96)
+            : 0;
+
+          let pos = visFrom;
+          while (pos <= visTo && pos < doc.length) {
+            const ln = doc.lineAt(pos);
+            if (ln.length > MAX_FULL_LINE_HIGHLIGHT_CHARS) {
+              if (!wrapping) {
+                const hFrom = Math.min(ln.to, ln.from + colStart);
+                const hTo = Math.min(ln.to, ln.from + colStart + colSpan);
+                const snapped = snapJsonTokenStart(doc, ln.from, hFrom);
+                if (hTo > snapped) {
+                  longLineSlices.set(ln.from, { from: snapped, to: hTo });
+                }
+              } else {
+                const block = v.lineBlockAt(ln.from);
+                const blockH = Math.max(1, block.height);
+                const fracStart = Math.max(0, Math.min(1, (scrollerTop - SYNTAX_OVERSCAN_PX - block.top) / blockH));
+                const fracEnd = Math.max(fracStart, Math.min(1, (scrollerTop + scrollerHeight + SYNTAX_OVERSCAN_PX - block.top) / blockH));
+                let winFrom = ln.from + Math.floor(fracStart * ln.length);
+                let winTo = ln.from + Math.ceil(fracEnd * ln.length);
+                if (winTo - winFrom > MAX_SYNTAX_WINDOW_CHARS) {
+                  const mid = (winFrom + winTo) >> 1;
+                  winFrom = mid - (MAX_SYNTAX_WINDOW_CHARS >> 1);
+                  winTo = mid + (MAX_SYNTAX_WINDOW_CHARS >> 1);
+                }
+                winFrom = Math.max(ln.from, winFrom);
+                winTo = Math.min(ln.to, Math.max(winFrom + 1, winTo));
+                const snapped = snapJsonTokenStart(doc, ln.from, winFrom);
+                const finalTo = Math.min(ln.to, Math.max(snapped + 1, winTo));
+                longLineSlices.set(ln.from, { from: snapped, to: finalTo });
+              }
+            }
+            pos = ln.to + 1;
+          }
+
+          const nextWin: MeasuredSyntaxWindow = {
+            doc,
+            visFrom,
+            visTo,
+            scrollTop: scrollerTop,
+            scrollLeft: scrollerLeft,
+            clientHeight: scrollerHeight,
+            clientWidth: scrollerWidth,
+            wrapping,
+            longLineSlices,
+          };
+          const changed = measureWindowKeyChanged(this.measuredWindow, nextWin);
+          this.pendingWindow = nextWin;
+          return changed;
+        },
+        write: (changed: boolean, v: EditorView) => {
+          if (!changed || this.destroyed || !this.pendingWindow) return;
+          this.measuredWindow = this.pendingWindow;
+          if (this.measureDispatchRaf === null) {
+            this.measureDispatchRaf = requestAnimationFrame(() => {
+              this.measureDispatchRaf = null;
+              if (!this.destroyed) {
+                v.dispatch({ effects: refreshSyntaxEffect.of(null) });
+              }
+            });
+          }
+        },
+      };
+      this.scheduleMeasure = () => {
+        if (this.pendingMeasureRaf !== null || this.destroyed) return;
+        this.pendingMeasureRaf = requestAnimationFrame(() => {
+          this.pendingMeasureRaf = null;
+          if (!this.destroyed) {
+            this.view.requestMeasure(this.measureSpec);
+          }
+        });
+      };
+      this.onScrollerScroll = () => {
+        if (!this.hasClippedWindow) return;
+        const scroller = this.view.scrollDOM;
+        const topDelta = Math.abs(scroller.scrollTop - this.lastWinTop);
+        const leftDelta = Math.abs(scroller.scrollLeft - this.lastWinLeft);
+        if (topDelta < SCROLL_WINDOW_TRIGGER_PX && leftDelta < HORIZ_WINDOW_TRIGGER_PX) return;
+        this.scheduleMeasure();
+      };
+      this.view.scrollDOM.addEventListener('scroll', this.onScrollerScroll, { passive: true });
       this.decorations = this.tokenizeVisible(view);
+      this.scheduleMeasure();
+    }
+    destroy() {
+      this.destroyed = true;
+      if (this.pendingMeasureRaf !== null) cancelAnimationFrame(this.pendingMeasureRaf);
+      if (this.measureDispatchRaf !== null) cancelAnimationFrame(this.measureDispatchRaf);
+      this.view.scrollDOM.removeEventListener('scroll', this.onScrollerScroll);
     }
     update(update: ViewUpdate) {
-      if (update.docChanged || update.viewportChanged) {
+      const needRefresh = update.transactions.some((tr) =>
+        tr.effects.some((ef) => ef.is(refreshSyntaxEffect)),
+      );
+      if (needRefresh) {
+        this.cachedRanges = [];
         this.decorations = this.tokenizeVisible(update.view);
+        return;
+      }
+      if (update.docChanged) {
+        this.cachedRanges = [];
+        this.measuredWindow = null;
+        this.decorations = this.tokenizeVisible(update.view);
+        this.scheduleMeasure();
+        return;
+      }
+      if (update.viewportChanged || update.geometryChanged) {
+        this.scheduleMeasure();
+        const visible = update.view.visibleRanges;
+        const covered =
+          !this.hasClippedWindow &&
+          visible.every((vr) =>
+            this.cachedRanges.some((cr) => cr.from <= vr.from && vr.to <= cr.to),
+          );
+        if (!covered) {
+          this.decorations = this.tokenizeVisible(update.view);
+        }
       }
     }
     tokenizeVisible(view: EditorView): DecorationSet {
       const doc = view.state.doc;
       const builder = new RangeSetBuilder<Decoration>();
-      let lastCovered = 0;
-      for (const { from: vFrom, to: vTo } of view.visibleRanges) {
-        const lineStart = Math.max(lastCovered, doc.lineAt(vFrom).from);
-        const lineEnd = doc.lineAt(vTo).to;
-        if (lineEnd <= lineStart) continue;
-        lastCovered = lineEnd;
-        const lookaheadEnd = Math.min(doc.length, lineEnd + 64);
-        const slice = doc.sliceString(lineStart, lookaheadEnd);
-        const limit = lineEnd - lineStart;
-        let i = 0;
+      const visible = view.visibleRanges;
+      const mw = this.measuredWindow && this.measuredWindow.doc === doc ? this.measuredWindow : null;
+      const visFromBound = mw ? mw.visFrom : 0;
+      const visToBound = mw ? mw.visTo : doc.length;
+      let clipped = Boolean(mw && (mw.visFrom > 0 || mw.visTo < doc.length || mw.longLineSlices.size > 0));
 
-        while (i < limit) {
-          const ch = slice.charCodeAt(i);
-          if (ch === 34 /* " */) {
-            const start = i;
-            i++;
-            while (i < slice.length) {
-              const c = slice.charCodeAt(i);
-              if (c === 92 /* \ */) {
-                i += 2;
+      const nextCached: { from: number; to: number }[] = [];
+      let lastCovered = 0;
+      let remainingBudget = mw ? MAX_SYNTAX_WINDOW_CHARS * 2 : MAX_SYNTAX_WINDOW_CHARS;
+
+      for (const { from: rawVFrom, to: rawVTo } of visible) {
+        if (remainingBudget <= 0) break;
+        const vFrom = Math.max(rawVFrom, visFromBound);
+        const vTo = Math.min(rawVTo, visToBound);
+        if (vTo <= vFrom) continue;
+
+        let pos = Math.max(lastCovered, vFrom);
+        while (pos < vTo && remainingBudget > 0) {
+          const ln = doc.lineAt(pos);
+          let scanFrom: number;
+          let scanTo: number;
+          if (ln.length <= MAX_FULL_LINE_HIGHLIGHT_CHARS) {
+            scanFrom = Math.max(lastCovered, ln.from);
+            scanTo = ln.to;
+          } else {
+            const measuredSlice = mw?.longLineSlices.get(ln.from);
+            if (measuredSlice) {
+              scanFrom = Math.max(lastCovered, measuredSlice.from);
+              scanTo = measuredSlice.to;
+              clipped = true;
+            } else {
+              // 测量尚未落地的首帧兜底：不触碰布局读取，只着可见窗口头部安全切片
+              const rawStart = Math.max(lastCovered, Math.max(ln.from, vFrom));
+              scanFrom = Math.max(lastCovered, snapJsonTokenStart(doc, ln.from, rawStart));
+              scanTo = Math.min(ln.to, vTo, scanFrom + Math.min(MAX_SYNTAX_WINDOW_CHARS, remainingBudget));
+              clipped = true;
+            }
+          }
+          pos = ln.to + 1;
+          if (scanTo <= scanFrom) continue;
+          if (scanTo - scanFrom > remainingBudget) {
+            scanTo = scanFrom + remainingBudget;
+          }
+          remainingBudget -= scanTo - scanFrom;
+          lastCovered = scanTo;
+          nextCached.push({ from: scanFrom, to: scanTo });
+
+          const lookaheadEnd = Math.min(doc.length, scanTo + 64);
+          const slice = doc.sliceString(scanFrom, lookaheadEnd);
+          const limit = scanTo - scanFrom;
+          let i = 0;
+
+          while (i < limit) {
+            const ch = slice.charCodeAt(i);
+            if (ch === 34 /* " */) {
+              const start = i;
+              i++;
+              while (i < slice.length) {
+                const c = slice.charCodeAt(i);
+                if (c === 92 /* \ */) {
+                  i += 2;
+                  continue;
+                }
+                if (c === 34 /* " */) {
+                  i++;
+                  break;
+                }
+                if (c === 10 || c === 13) break;
+                i++;
+              }
+              let j = i;
+              while (j < slice.length) {
+                const wc = slice.charCodeAt(j);
+                if (wc === 32 || wc === 9 || wc === 10 || wc === 13) j++;
+                else break;
+              }
+              const isKey = j < slice.length && slice.charCodeAt(j) === 58 /* : */;
+              builder.add(
+                scanFrom + start,
+                scanFrom + Math.min(i, limit),
+                isKey ? syntaxKeyDec : syntaxStringDec,
+              );
+              continue;
+            }
+            if (((ch >= 48 && ch <= 57) || ch === 45 /* - */) && isJsonTokenBoundary(slice, i)) {
+              JSON_NUMBER_RE.lastIndex = i;
+              const m = JSON_NUMBER_RE.exec(slice);
+              if (m) {
+                const end = Math.min(limit, i + m[0].length);
+                builder.add(scanFrom + i, scanFrom + end, syntaxNumberDec);
+                i += m[0].length;
                 continue;
               }
-              if (c === 34 /* " */) {
-                i++;
-                break;
+            }
+            if ((ch === 116 /* t */ || ch === 102 /* f */ || ch === 110 /* n */) && isJsonTokenBoundary(slice, i)) {
+              JSON_BOOL_RE.lastIndex = i;
+              const m = JSON_BOOL_RE.exec(slice);
+              if (m) {
+                const end = Math.min(limit, i + m[0].length);
+                builder.add(scanFrom + i, scanFrom + end, syntaxBoolDec);
+                i += m[0].length;
+                continue;
               }
-              if (c === 10 || c === 13) break;
-              i++;
             }
-            let j = i;
-            while (j < slice.length) {
-              const wc = slice.charCodeAt(j);
-              if (wc === 32 || wc === 9 || wc === 10 || wc === 13) j++;
-              else break;
-            }
-            const isKey = j < slice.length && slice.charCodeAt(j) === 58 /* : */;
-            builder.add(
-              lineStart + start,
-              lineStart + Math.min(i, limit),
-              isKey ? syntaxKeyDec : syntaxStringDec,
-            );
-            continue;
-          }
-          if (
-            ch === 123 /* { */ ||
-            ch === 125 /* } */ ||
-            ch === 91 /* [ */ ||
-            ch === 93 /* ] */ ||
-            ch === 58 /* : */ ||
-            ch === 44 /* , */
-          ) {
-            builder.add(lineStart + i, lineStart + i + 1, syntaxPunctDec);
             i++;
-            continue;
           }
-          if (((ch >= 48 && ch <= 57) || ch === 45 /* - */) && isJsonTokenBoundary(slice, i)) {
-            const m = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(slice.slice(i));
-            if (m) {
-              builder.add(lineStart + i, lineStart + i + m[0].length, syntaxNumberDec);
-              i += m[0].length;
-              continue;
-            }
-          }
-          if ((ch === 116 /* t */ || ch === 102 /* f */ || ch === 110 /* n */) && isJsonTokenBoundary(slice, i)) {
-            const m = /^(?:true|false|null)(?![A-Za-z0-9_])/.exec(slice.slice(i));
-            if (m) {
-              builder.add(lineStart + i, lineStart + i + m[0].length, syntaxBoolDec);
-              i += m[0].length;
-              continue;
-            }
-          }
-          i++;
         }
       }
+      this.hasClippedWindow = clipped || doc.length > MAX_SYNTAX_WINDOW_CHARS;
+      if (mw) {
+        this.lastWinTop = mw.scrollTop;
+        this.lastWinLeft = mw.scrollLeft;
+      }
+      this.cachedRanges = nextCached;
       return builder.finish();
     }
   },
@@ -595,21 +846,61 @@ function createSearchPanel(
     repAllBtn.disabled = disabled;
   };
 
+  let cachedDoc: EditorState['doc'] | null = null;
+  let cachedQuery: SearchQuery | null = null;
+  let cachedMatches: { from: number; to: number }[] = [];
+  let cachedCapped = false;
+
+  const findActiveIndex = (from: number, to: number): number => {
+    let lo = 0;
+    let hi = cachedMatches.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const m = cachedMatches[mid]!;
+      if (m.from === from && m.to === to) return mid + 1;
+      if (m.from < from || (m.from === from && m.to < to)) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return 0;
+  };
+
   const refreshCount = (state: EditorState) => {
     const q = getSearchQuery(state);
-    if (!q.search) {
-      countEl.textContent = '';
-      countEl.classList.remove('is-empty');
+    if (!q.search || !q.valid) {
+      cachedDoc = state.doc;
+      cachedQuery = q;
+      cachedMatches = [];
+      cachedCapped = false;
+      countEl.textContent = q.search && !q.valid ? '0/0' : '';
+      countEl.classList.toggle('is-empty', Boolean(q.search && !q.valid));
       setSearchButtonsDisabled(true);
       return;
     }
-    const { active, total, capped } = countSearchMatches(state, q);
+    if (cachedDoc !== state.doc || !cachedQuery || !q.eq(cachedQuery)) {
+      cachedDoc = state.doc;
+      cachedQuery = q;
+      cachedMatches = [];
+      cachedCapped = false;
+      const cursor = q.getCursor(state.doc);
+      let step = cursor.next();
+      while (!step.done) {
+        if (cachedMatches.length >= MAX_MATCH_COUNT_SCAN) {
+          cachedCapped = true;
+          break;
+        }
+        cachedMatches.push({ from: step.value.from, to: step.value.to });
+        step = cursor.next();
+      }
+    }
+    const total = cachedMatches.length;
     if (total === 0) {
       countEl.textContent = '0/0';
       countEl.classList.add('is-empty');
       setSearchButtonsDisabled(true);
     } else {
-      const totalStr = capped ? '999+' : String(total);
+      const sel = state.selection.main;
+      const active = findActiveIndex(sel.from, sel.to);
+      const totalStr = cachedCapped ? '999+' : String(total);
       countEl.textContent = active > 0 ? `${active}/${totalStr}` : totalStr;
       countEl.classList.remove('is-empty');
       setSearchButtonsDisabled(false);
@@ -778,15 +1069,21 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     offsetY: number;
     frac: number;
     pointerId: number;
+    trackTop: number;
+    maxThumbTop: number;
+    thumbHeight: number;
+    scrollRaf: number | null;
     settleRaf: number | null;
-    lastAppliedMaxScroll: number;
   }>({
     active: false,
     offsetY: 0,
     frac: 0,
     pointerId: -1,
+    trackTop: 0,
+    maxThumbTop: 0,
+    thumbHeight: 0,
+    scrollRaf: null,
     settleRaf: null,
-    lastAppliedMaxScroll: -1,
   });
   const syncScrollThumbRef = useRef<() => void>(() => {});
 
@@ -940,17 +1237,20 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
         return;
       }
       track.dataset.visible = 'true';
+      if (Math.abs(dragState.thumbHeight - m.thumbHeight) > 0.5) {
+        dragState.thumbHeight = m.thumbHeight;
+        thumb.style.height = `${m.thumbHeight}px`;
+      }
+      dragState.maxThumbTop = m.maxThumbTop;
       const frac = dragState.active
         ? dragState.frac
         : Math.max(0, Math.min(1, scroller.scrollTop / m.maxScroll));
       const thumbTop = frac * m.maxThumbTop;
-      thumb.style.height = `${m.thumbHeight}px`;
       thumb.style.transform = `translate3d(0, ${thumbTop}px, 0)`;
 
-      // 拖拽期间若 CM6 测量换行导致 scrollHeight 变化，用同 frac 温和对齐 scrollTop（不移动手里的滑块）
-      if (dragState.active && Math.abs(m.maxScroll - dragState.lastAppliedMaxScroll) > 2) {
-        dragState.lastAppliedMaxScroll = m.maxScroll;
-        scroller.scrollTop = dragState.frac >= 0.999 ? m.maxScroll : dragState.frac * m.maxScroll;
+      // 拖拽途中不反抢 CM6 scrollAnchor 的居中微调，仅在拖到底部 100% 时确保精准触底
+      if (dragState.active && dragState.frac >= 0.999 && Math.abs(m.maxScroll - scroller.scrollTop) > 1) {
+        scroller.scrollTop = m.maxScroll;
       }
     };
 
@@ -964,7 +1264,6 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
 
     const onNativeScroll = () => {
       if (dragState.active) {
-        // 拖拽中 CM6 异步测量可能会改写 scrollHeight，保持滑块锁定指针的同时同步新比例
         syncScrollThumbRef.current();
         return;
       }
@@ -973,7 +1272,7 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     scroller.addEventListener('scroll', onNativeScroll, { passive: true });
 
     const resizeObs = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(() => { applyScrollThumb(); })
+      ? new ResizeObserver(() => { syncScrollThumbRef.current(); })
       : null;
     resizeObs?.observe(scroller);
     resizeObs?.observe(view.contentDOM);
@@ -986,6 +1285,7 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
 
     return () => {
       if (scrollSyncRaf !== null) cancelAnimationFrame(scrollSyncRaf);
+      if (dragState.scrollRaf !== null) cancelAnimationFrame(dragState.scrollRaf);
       if (dragState.settleRaf !== null) cancelAnimationFrame(dragState.settleRaf);
       scroller.removeEventListener('scroll', onNativeScroll);
       resizeObs?.disconnect();
@@ -1007,6 +1307,10 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
       const drag = scrollDragRef.current;
       drag.active = false;
       drag.pointerId = -1;
+      if (drag.scrollRaf !== null) {
+        cancelAnimationFrame(drag.scrollRaf);
+        drag.scrollRaf = null;
+      }
       if (drag.settleRaf !== null) {
         cancelAnimationFrame(drag.settleRaf);
         drag.settleRaf = null;
@@ -1165,7 +1469,7 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     },
   }), [initialText]);
 
-  const applyThumbPointer = (clientY: number) => {
+  const flushDragScroll = () => {
     const view = viewRef.current;
     const track = vTrackRef.current;
     const thumb = vThumbRef.current;
@@ -1176,14 +1480,42 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     if (!m.visible) return;
 
     const drag = scrollDragRef.current;
-    const clampedTop = Math.max(0, Math.min(m.maxThumbTop, clientY - trackRect.top - drag.offsetY));
-    const frac = m.maxThumbTop > 0 ? clampedTop / m.maxThumbTop : 0;
+    drag.trackTop = trackRect.top;
+    drag.maxThumbTop = m.maxThumbTop;
+    if (Math.abs(drag.thumbHeight - m.thumbHeight) > 0.5) {
+      drag.thumbHeight = m.thumbHeight;
+      thumb.style.height = `${m.thumbHeight}px`;
+    }
+    scroller.scrollTop = drag.frac >= 0.999 ? m.maxScroll : drag.frac * m.maxScroll;
+  };
+
+  const applyThumbPointer = (clientY: number, immediateScroll = false) => {
+    const thumb = vThumbRef.current;
+    if (!thumb) return;
+    const drag = scrollDragRef.current;
+    const clampedTop = Math.max(0, Math.min(drag.maxThumbTop, clientY - drag.trackTop - drag.offsetY));
+    const frac = drag.maxThumbTop > 0 ? clampedTop / drag.maxThumbTop : 0;
 
     drag.frac = frac;
-    drag.lastAppliedMaxScroll = m.maxScroll;
-    thumb.style.height = `${m.thumbHeight}px`;
     thumb.style.transform = `translate3d(0, ${clampedTop}px, 0)`;
-    scroller.scrollTop = frac >= 0.999 ? m.maxScroll : frac * m.maxScroll;
+
+    if (immediateScroll) {
+      if (drag.scrollRaf !== null) {
+        cancelAnimationFrame(drag.scrollRaf);
+        drag.scrollRaf = null;
+      }
+      flushDragScroll();
+      return;
+    }
+
+    if (drag.scrollRaf === null) {
+      drag.scrollRaf = requestAnimationFrame(() => {
+        drag.scrollRaf = null;
+        if (scrollDragRef.current.active) {
+          flushDragScroll();
+        }
+      });
+    }
   };
 
   const handleTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1210,10 +1542,15 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     drag.active = true;
     drag.offsetY = offsetY;
     drag.pointerId = event.pointerId;
-    drag.lastAppliedMaxScroll = m.maxScroll;
+    drag.trackTop = trackRect.top;
+    drag.maxThumbTop = m.maxThumbTop;
+    if (Math.abs(drag.thumbHeight - m.thumbHeight) > 0.5) {
+      drag.thumbHeight = m.thumbHeight;
+      thumb.style.height = `${m.thumbHeight}px`;
+    }
     track.classList.add('is-dragging');
     track.setPointerCapture?.(event.pointerId);
-    applyThumbPointer(event.clientY);
+    applyThumbPointer(event.clientY, true);
   };
 
   const handleTrackPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1227,6 +1564,11 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     if (!drag.active || drag.pointerId !== event.pointerId) return;
     drag.active = false;
     drag.pointerId = -1;
+    if (drag.scrollRaf !== null) {
+      cancelAnimationFrame(drag.scrollRaf);
+      drag.scrollRaf = null;
+      flushDragScroll();
+    }
     const track = vTrackRef.current;
     track?.classList.remove('is-dragging');
     if (track?.hasPointerCapture?.(event.pointerId)) {
@@ -1254,6 +1596,7 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
       className="chart-code-modal__cm-host"
       data-testid="chart-code-cm-host"
       data-word-wrap={wordWrap ? 'true' : 'false'}
+      data-syntax-highlight={syntaxHighlight ? 'true' : 'false'}
     >
       {wordWrap && (
         <div

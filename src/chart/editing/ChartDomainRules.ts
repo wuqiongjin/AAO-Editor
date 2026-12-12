@@ -37,9 +37,9 @@ function checkLaneRules(
 ): void {
     const lane = obj.lane;
     if (typeof lane !== 'number' || !Number.isFinite(lane)) return;
-    const beat = finiteBeatOf(obj);
     // 结点对象视图中隐藏结点以顶层 { type: "Single", hidden: true } 形态投影，须认 obj.hidden === true
     if (obj.hidden !== true && !Number.isInteger(lane)) {
+        const beat = finiteBeatOf(obj);
         issues.push({
             noteIndex,
             ...(connIndex !== undefined ? { connIndex } : {}),
@@ -51,6 +51,7 @@ function checkLaneRules(
         });
     }
     if (lane < LANE_BOUNDS_MIN || lane > LANE_BOUNDS_MAX) {
+        const beat = finiteBeatOf(obj);
         issues.push({
             noteIndex,
             ...(connIndex !== undefined ? { connIndex } : {}),

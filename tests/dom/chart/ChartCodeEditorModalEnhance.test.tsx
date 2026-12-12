@@ -281,12 +281,14 @@ describe('issue 297 · 查找替换、只读保护、Esc 栈序、着色与波�
       { type: 'BPM', beat: 0, bpm: 160 },
       { type: 'Single', beat: 1, lane: 2.5 },
     ]);
-    const { cmDom, view } = await openModalAndWaitReady(h);
+    const { host, cmDom, view } = await openModalAndWaitReady(h);
 
     // 等首轮开窗校验（200ms）落地后再断言波浪线
     await screen.findByRole('button', { name: /1 处警告/ }, { timeout: 3000 });
 
-    // 默认开启着色与标错 → DOM 存在语法令牌与警告波浪线
+    // 默认开启着色与标错 → 标点继承底色不建 span，键/值令牌与警告波浪线正常存在
+    expect(host).toHaveAttribute('data-syntax-highlight', 'true');
+    expect(cmDom.querySelector('.cm-syntax-punct')).toBeNull();
     expect(cmDom.querySelector('.cm-syntax-key')).not.toBeNull();
     expect(cmDom.querySelector('.cm-syntax-number')).not.toBeNull();
     expect(cmDom.querySelector('.cm-diag-squiggle--warning')).not.toBeNull();
@@ -324,6 +326,7 @@ describe('issue 297 · 查找替换、只读保护、Esc 栈序、着色与波�
     const syntaxSwitch = within(settingsPopover).getByRole('switch', { name: '代码着色' });
     fireEvent.click(syntaxSwitch);
     expect(syntaxSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(host).toHaveAttribute('data-syntax-highlight', 'false');
     expect(cmDom.querySelector('.cm-syntax-key')).toBeNull();
 
     // 切换「代码区标错」到「关闭」→ 波浪线消失，再切「仅标出」→ 恢复
@@ -353,5 +356,29 @@ describe('issue 297 · 查找替换、只读保护、Esc 栈序、着色与波�
       expect(screen.getByRole('button', { name: '校验通过（点击查看）' })).toBeInTheDocument();
     });
     expect(cmDom.querySelector('.cm-diag-squiggle--warning')).toBeNull();
+  });
+
+  it('单行超长滑条着色截断上限与 CursorPosReadout 独立更新不丢行列读数', async () => {
+    const megaConns = Array.from({ length: 1200 }, (_, i) => ({
+      beat: Number((1 + i * 0.125).toFixed(3)),
+      lane: i % 7,
+      ...(i > 0 && i < 1199 ? { hidden: true } : {}),
+    }));
+    const h = setupModal([
+      { type: 'BPM', beat: 0, bpm: 160 },
+      { type: 'Slide', connections: megaConns } as unknown as ChartNote,
+    ]);
+    const { cmDom, view } = await openModalAndWaitReady(h);
+
+    // 即便单行超过 50,000 字符，语法高亮节点数量也必须受视口窗口上限约束（不得全行物化数千 <span>）
+    const tokenCount = cmDom.querySelectorAll('.cm-syntax-key, .cm-syntax-string, .cm-syntax-number, .cm-syntax-bool').length;
+    expect(tokenCount).toBeGreaterThan(20);
+    expect(tokenCount).toBeLessThan(3500);
+
+    // 移动光标仍正确刷新独立 CursorPosReadout 读数
+    act(() => {
+      view.dispatch({ selection: { anchor: 10 } });
+    });
+    expect(screen.getByTitle('当前光标位置')).toHaveTextContent(/行 2, 列 \d+/);
   });
 });

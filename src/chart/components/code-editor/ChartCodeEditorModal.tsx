@@ -15,9 +15,11 @@
 import {
     Fragment,
     Suspense,
+    forwardRef,
     lazy,
     useCallback,
     useEffect,
+    useImperativeHandle,
     useMemo,
     useRef,
     useState,
@@ -113,6 +115,28 @@ const EMPTY_REPORT = (ruleSetId: string, ruleSetLabel: string): DiagnosticReport
     warningCount: 0,
 });
 
+interface CursorPosReadoutHandle {
+    setPos(line: number, col: number): void;
+}
+
+/** 光标行列叶子组件：独立持有 state，防止每次移动光标/搜索跳转整棵弹窗重渲染 */
+const CursorPosReadout = forwardRef<CursorPosReadoutHandle>(function CursorPosReadout(_, ref) {
+    const [pos, setPos] = useState({ line: 1, col: 1 });
+    useImperativeHandle(ref, () => ({
+        setPos(line: number, col: number) {
+            setPos((prev) => (prev.line === line && prev.col === col ? prev : { line, col }));
+        },
+    }), []);
+    return (
+        <span
+            className="chart-code-modal__cursor"
+            title={t('chartCode.cursorPosTitle')}
+        >
+            {t('chartCode.cursorPos', pos)}
+        </span>
+    );
+});
+
 export default function ChartCodeEditorModal({ target, readOnly, onReadonlyReject }: Props) {
     const { notes, handleNotesChange, selectedItems, chartCodeFidelity, applyChartCodeToCanvas } = useEditing();
     const { canPlay, isPlaying } = usePlaybackState();
@@ -149,7 +173,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     openPopoverRef.current = openPopover;
     const [activeFilter, setActiveFilter] = useState<DiagnosticFilter>('all');
     const [activeDiagId, setActiveDiagId] = useState<string | null>(null);
-    const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+    const cursorReadoutRef = useRef<CursorPosReadoutHandle>(null);
 
     // 两处确认改成「先问后做」：弹窗等用户点键，待办先存在这里，确认了才往下走
     const [askClose, setAskClose] = useState(false);
@@ -404,7 +428,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     }, [clearOpenValidateTimer, runDiagnostics, scheduler]);
 
     const handleCursorChange = useCallback((line: number, col: number) => {
-        setCursorPos((prev) => (prev.line === line && prev.col === col ? prev : { line, col }));
+        cursorReadoutRef.current?.setPos(line, col);
     }, []);
 
     // 对象视图回写被拒（如删光最后一条 BPM）：把错误物化进诊断浮层并弹 toast
@@ -862,12 +886,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                         </ActionBtn>
                         {isDirty && <span className="chart-code-modal__dirty">{t('chartCode.dirty')}</span>}
                         <span className="dialog__spacer" />
-                        <span
-                            className="chart-code-modal__cursor"
-                            title={t('chartCode.cursorPosTitle')}
-                        >
-                            {t('chartCode.cursorPos', { line: cursorPos.line, col: cursorPos.col })}
-                        </span>
+                        <CursorPosReadout ref={cursorReadoutRef} />
                         <ActionBtn onClick={requestClose}>{t('chartCode.close')}</ActionBtn>
                     </>
                 )}
@@ -1001,7 +1020,7 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
                         </div>
 
                         <div className="chart-code-modal__diag-list">
-                            {visibleDiagnostics.length === 0 ? (
+                            {openPopover !== 'diagnostics' ? null : visibleDiagnostics.length === 0 ? (
                                 <div className="chart-code-modal__diag-empty">
                                     <span className="chart-code-modal__diag-empty-icon">
                                         <Check size={15} aria-hidden="true" />

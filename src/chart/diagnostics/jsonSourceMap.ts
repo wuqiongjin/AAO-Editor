@@ -23,15 +23,12 @@ function skipWs(text: string, from: number, limit = text.length): number {
 function skipStringEnd(text: string, quotePos: number, limit = text.length): number {
   let i = quotePos + 1;
   while (i < limit) {
-    const ch = text.charCodeAt(i);
-    if (ch === 92 /* \ */) {
-      i += 2;
-      continue;
-    }
-    if (ch === 34 /* " */) {
-      return i + 1;
-    }
-    i++;
+    const q = text.indexOf('"', i);
+    if (q < 0 || q >= limit) return limit;
+    let bs = 0;
+    for (let k = q - 1; k >= i && text.charCodeAt(k) === 92 /* \ */; k--) bs++;
+    if ((bs & 1) === 0) return q + 1;
+    i = q + 1;
   }
   return limit;
 }
@@ -56,19 +53,17 @@ function skipCompositeEnd(text: string, openPos: number, limit = text.length): n
   return limit;
 }
 
-/** 构造换行起始偏移索引表，供 O(log L) offset → (line, col) 查询 */
+/** 构造换行起始偏移索引表，供 O(log L) offset → (line, col) 查询（原生 indexOf 跳跃，适配 1w+ 音符） */
 export function buildLineStarts(text: string): Int32Array {
-  let count = 1;
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 10) count++;
+  const arr: number[] = [0];
+  let pos = 0;
+  while (true) {
+    const nl = text.indexOf('\n', pos);
+    if (nl < 0) break;
+    arr.push(nl + 1);
+    pos = nl + 1;
   }
-  const starts = new Int32Array(count);
-  starts[0] = 0;
-  let p = 1;
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 10) starts[p++] = i + 1;
-  }
-  return starts;
+  return Int32Array.from(arr);
 }
 
 /** 二分查找 1-based 行号与列号 */
@@ -92,8 +87,10 @@ export function scanArrayElementRanges(
   text: string,
   fromOffset = 0,
   endOffset = text.length,
+  maxItems = Infinity,
 ): CharSpan[] {
   const ranges: CharSpan[] = [];
+  if (maxItems <= 0) return ranges;
   let i = skipWs(text, fromOffset, endOffset);
   if (i >= endOffset || text.charCodeAt(i) !== 91 /* [ */) return ranges;
   i++;
@@ -105,11 +102,7 @@ export function scanArrayElementRanges(
     const ch = text.charCodeAt(i);
     if (ch === 34 /* " */) {
       if (depth === 0 && itemStart < 0) itemStart = i;
-      const next = skipStringEnd(text, i, endOffset);
-      if (depth === 0 && itemStart === i) {
-        // 顶层标量字符串元素结束位置由逗号或 ] 决定，继续扫
-      }
-      i = next;
+      i = skipStringEnd(text, i, endOffset);
       continue;
     }
     if (ch === 123 /* { */ || ch === 91 /* [ */) {
@@ -130,6 +123,7 @@ export function scanArrayElementRanges(
       if (depth > 0) depth--;
       if (depth === 0 && itemStart >= 0) {
         ranges.push({ start: itemStart, end: i + 1 });
+        if (ranges.length >= maxItems) break;
         itemStart = -1;
       }
       i++;
@@ -140,6 +134,7 @@ export function scanArrayElementRanges(
         let end = i;
         while (end > itemStart && isWhitespace(text.charCodeAt(end - 1))) end--;
         ranges.push({ start: itemStart, end });
+        if (ranges.length >= maxItems) break;
         itemStart = -1;
       }
       i++;

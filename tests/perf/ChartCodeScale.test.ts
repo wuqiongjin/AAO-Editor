@@ -17,6 +17,7 @@ import {
   parseCodeText,
 } from '@/src/chart/editing/ChartConverter';
 import { diagnoseChartCodeText } from '@/src/chart/diagnostics/engine';
+import { buildLineStarts } from '@/src/chart/diagnostics/jsonSourceMap';
 import { applyChartCode, createChartEditingState } from '@/src/chart/editing/ChartEditingState';
 import { currentHistory } from '@/src/chart/editing/History';
 import type { ChartNote } from '@/src/chart/types';
@@ -129,5 +130,24 @@ describe('谱面代码 · 大谱面预算（5000 音符）', () => {
     const smallMs = minCpuMs(() => applyChartCode(smallState, smallRoundTrip, ''));
     const bigMs = minCpuMs(() => applyChartCode(bigState, bigRoundTrip, ''));
     expect(bigMs).toBeLessThan(Math.max(5, smallMs * 25));
+  });
+
+  // 2026-12-12 issue 297 10k + 256KB 超长滑条回归守卫：
+  // 禁止 validateChartCode 对正常音符/滑条结点急切拼 t() 文案，禁止 buildLineStarts 退回 charCodeAt 双趟慢扫
+  it('10,000 音符 + 4,500 结点超长滑条：parse+校验与首错源码行号索引在预算内', () => {
+    const chart10k = makeChart(10_000);
+    chart10k.push({
+      type: 'Slide',
+      connections: Array.from({ length: 4500 }, (_, k) => ({
+        beat: 2500 + k * 0.0625,
+        lane: k % 7,
+        hidden: k > 0 && k < 4499,
+      })),
+    } as unknown as ChartNote);
+    const text10k = chartCodeToCompactJSON(convertNotesToChartCode(chart10k));
+    expect(text10k.length).toBeGreaterThan(900_000);
+
+    expect(minCpuMs(() => diagnoseChartCodeText(text10k, { scope: 'chart' }))).toBeLessThan(80);
+    expect(minCpuMs(() => buildLineStarts(text10k))).toBeLessThan(10);
   });
 });
