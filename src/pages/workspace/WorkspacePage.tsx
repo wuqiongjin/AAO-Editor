@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Lock, Copy, X, LoaderCircle } from 'lucide-react';
 import WorkspaceTopBar from './WorkspaceTopBar';
@@ -26,7 +26,7 @@ import {
 import PlaybackMarkerButton from '../../playback/PlaybackMarkerButton';
 import { useEditing, useUI, useConfig, usePlaybackState, useAudioSession, useCurrentProject } from '../../app/ProviderTree';
 import { useAudioBridge } from '../../audio/useAudioBridge';
-import { useChartViewSession } from '../../playback/useChartViewSession';
+import { useChartViewSession, OVERLAY_SCROLLBAR_SLOT_WIDTH } from '../../playback/useChartViewSession';
 import { useChartProjectPersistence } from '../../project/useChartProjectPersistence';
 import { useShortcutDispatch } from '../../settings/useShortcutDispatch';
 import { resolveEscapeTarget } from '../../chart/editing/CanvasGesture';
@@ -52,6 +52,7 @@ import Dialog from '../../ui/Dialog';
 import ActionBtn from '../../ui/ActionBtn';
 
 const NOOP = () => {};
+const preventShieldPointer = (e: React.SyntheticEvent) => { e.preventDefault(); };
 
 /** 工作台激活就绪态下预热一次通用弹窗壳（Dialog）样式与 GPU 光栅缓存，完成后立即卸载 */
 function WorkspaceDialogPrewarm({ active }: { active: boolean }) {
@@ -184,6 +185,31 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
     rightReservedWidth: minimapEnabled ? MINIMAP_WIDTH : 0,
   });
   const { surface, geometry, virtualHeight, isPlaying, togglePlay, seek, setScrubbing, jumpToMarker: sessionJumpToMarker, stopPlayback, resetToStart } = viewSession;
+
+  // 票 301：仅在开播或渲染面尺寸变化时一次性读取原生滚动条槽宽，播放帧零布局读取；
+  // 经典滚动条精确贴合其宽度（0px 压画布/小地图），叠加滚动条兜底 14px。
+  const scrollbarShieldRef = useRef<HTMLDivElement>(null);
+  const [scrollbarShieldWidth, setScrollbarShieldWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!isPlaying) return;
+    const el = chartAreaRef.current;
+    if (!el) return;
+    const sw = Math.max(0, el.offsetWidth - el.clientWidth);
+    setScrollbarShieldWidth(sw > 0 ? sw : OVERLAY_SCROLLBAR_SLOT_WIDTH);
+  }, [isPlaying, surface]);
+  useEffect(() => {
+    if (!isPlaying) return;
+    const shield = scrollbarShieldRef.current;
+    if (!shield) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey) {
+        virtualCanvasRef.current?.zoomByWheelDelta?.(e.deltaY);
+      }
+    };
+    shield.addEventListener('wheel', onWheel, { passive: false });
+    return () => shield.removeEventListener('wheel', onWheel);
+  }, [isPlaying]);
 
   // === 会话流 3：音频桥接（订阅 session 变化，副作用单向写回 PlaybackContext） ===
   // 单一稳定回调：避免 useAudioBridge 内部 useEffect 因新引用反复触发
@@ -723,68 +749,74 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
           />
         )}
 
-        {/* 谱面画布滚动容器 */}
-        <div ref={chartAreaRef} className="ws-chart-area" onScroll={viewSession.onScrollbarScroll}>
-          <div className="virtual-content" style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: '100%',
-            height: virtualHeight > 0 ? `${virtualHeight}px` : 'auto',
-            pointerEvents: 'none'
-          }} />
+        {/* 谱面画布滚动容器 + 票 301 播放期右侧滚动条兄弟挡板（data-playing 仅作只读标记，供诊断探针使用） */}
+        <div className="ws-chart-stage">
+          <div
+            ref={chartAreaRef}
+            className="ws-chart-area"
+            data-playing={isPlaying ? 'true' : undefined}
+            onScroll={viewSession.onScrollbarScroll}
+          >
+            <div className="virtual-content" style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              height: virtualHeight > 0 ? `${virtualHeight}px` : 'auto',
+              pointerEvents: 'none'
+            }} />
 
-          <div style={{
-            position: 'sticky',
-            top: '0px',
-            width: '100%',
-            height: '100%',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            backgroundColor: 'var(--canvas-bg)',
-            padding: '0',
-            boxSizing: 'border-box',
-            zIndex: 1
-          }}>
-            <CrashBoundaryHost scope="canvas" pageId="workspace">
-              <FinalVirtualCanvas
-                ref={virtualCanvasRef}
-                projectId={projectId}
-                scrollHostRef={chartAreaRef}
-                onScrollChange={viewSession.onCanvasScrollChange}
-                geometry={geometry}
-                surface={surface}
-                active={active && !preparing}
-                readOnly={isReadOnly}
-                onReadonlyReject={triggerReadonlyPrompt}
-                judgeLineOffsetY={surface && judgeLineOffsetRatio > 0 ? Math.round(judgeLineOffsetRatio * surface.h) : undefined}
-                rightHudInset={minimapEnabled ? MINIMAP_WIDTH : 0}
-              />
-            </CrashBoundaryHost>
-            <WorkspaceChartHeightContext.Provider value={surface?.h ?? null}>
-              <CurveOptionsCapsule />
-              <PatternPastePill />
-              <MirrorOptionsCapsule />
-            </WorkspaceChartHeightContext.Provider>
-            {minimapEnabled && surface && (
-              <ChartMinimap
-                canvasRef={virtualCanvasRef}
-                scrollHostRef={chartAreaRef}
-                geometry={geometry}
-                scrollModel={viewSession.scrollModel}
-                surface={surface}
-                notes={notes}
-                selectedItems={selectedItems}
-                beatDisplay={beatDisplay}
-                minimapScale={settings.display.minimapScale}
-                imageQuality={settings.display.imageQuality}
-                invertWheel={settings.display.invertWheel}
-                judgeLineOffsetPx={judgeLineOffsetRatio > 0 ? Math.round(judgeLineOffsetRatio * surface.h) : 0}
-                isPlaying={isPlaying}
-              />
-            )}
+            <div className="ws-chart-sticky">
+              <CrashBoundaryHost scope="canvas" pageId="workspace">
+                <FinalVirtualCanvas
+                  ref={virtualCanvasRef}
+                  projectId={projectId}
+                  scrollHostRef={chartAreaRef}
+                  onScrollChange={viewSession.onCanvasScrollChange}
+                  geometry={geometry}
+                  surface={surface}
+                  active={active && !preparing}
+                  readOnly={isReadOnly}
+                  onReadonlyReject={triggerReadonlyPrompt}
+                  judgeLineOffsetY={surface && judgeLineOffsetRatio > 0 ? Math.round(judgeLineOffsetRatio * surface.h) : undefined}
+                  rightHudInset={minimapEnabled ? MINIMAP_WIDTH : 0}
+                />
+              </CrashBoundaryHost>
+              <WorkspaceChartHeightContext.Provider value={surface?.h ?? null}>
+                <CurveOptionsCapsule />
+                <PatternPastePill />
+                <MirrorOptionsCapsule />
+              </WorkspaceChartHeightContext.Provider>
+              {minimapEnabled && surface && (
+                <ChartMinimap
+                  canvasRef={virtualCanvasRef}
+                  scrollHostRef={chartAreaRef}
+                  geometry={geometry}
+                  scrollModel={viewSession.scrollModel}
+                  surface={surface}
+                  notes={notes}
+                  selectedItems={selectedItems}
+                  beatDisplay={beatDisplay}
+                  minimapScale={settings.display.minimapScale}
+                  imageQuality={settings.display.imageQuality}
+                  invertWheel={settings.display.invertWheel}
+                  judgeLineOffsetPx={judgeLineOffsetRatio > 0 ? Math.round(judgeLineOffsetRatio * surface.h) : 0}
+                  isPlaying={isPlaying}
+                />
+              )}
+            </div>
           </div>
+          {isPlaying && (
+            <div
+              ref={scrollbarShieldRef}
+              className="ws-scrollbar-shield"
+              data-testid="ws-scrollbar-shield"
+              aria-hidden="true"
+              style={{ width: scrollbarShieldWidth > 0 ? `${scrollbarShieldWidth}px` : undefined }}
+              onMouseDown={preventShieldPointer}
+              onContextMenu={preventShieldPointer}
+            />
+          )}
         </div>
         <WorkspacePlayBar
           isPlaying={ctxIsPlaying}

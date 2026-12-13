@@ -877,29 +877,42 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
     // issue 158：右键 begin 已 attachWindow，松手走 session.end（有框=框删 / 无框=点删）。
     // 不再另挂一套 mouseup，避免与 window 手势双提交。
 
+    // issue 90/218/301：缩放锚定判定线；播放中同步补偿 scrollYRef 消除判定线偏移首帧跳动
+    const judgeLineScaleDelta = useCallback((fromScale: number, toScale: number) => {
+        const dOff = (judgeLineOffsetY ?? 0) * (1 / toScale - 1 / fromScale);
+        if (dOff !== 0 && playbackActiveRef.current) scrollYRef.current += dOff;
+        return dOff;
+    }, [judgeLineOffsetY]);
+    const syncViewportScale = useCallback((es: number) => {
+        const dOff = judgeLineScaleDelta(viewport.scale, es);
+        setViewport((p) => (Math.abs(p.scale - es) > 1e-9 ? { ...p, scale: es, scrollY: p.scrollY + dOff } : p));
+    }, [viewport.scale, judgeLineScaleDelta]);
+
     const zoomByWheelDelta = useCallback((deltaY: number) => {
         const zoomFactor = ctrlWheelZoomFactor(deltaY);
         const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, viewport.scale * zoomFactor));
         const effNewScale = geometry.effectiveScale(newScale);
         // issue 144：钳住不动不改数字
         if (Math.abs(effNewScale - viewport.scale) < 1e-9) return;
-        // issue 90/218：缩放锚定判定线
-        const off = judgeLineOffsetY ?? 0;
-        const sy = off > 0 ? viewport.scrollY + off * (1 / effNewScale - 1 / viewport.scale) : viewport.scrollY;
-        setViewport(prev => ({ ...prev, scrollY: sy, scale: effNewScale }));
+        const dOff = judgeLineScaleDelta(viewport.scale, effNewScale);
+        setViewport(prev => ({ ...prev, scrollY: prev.scrollY + dOff, scale: effNewScale }));
         // 回写工具栏缩放数字（issue 10 回归修复）：ui.scale 与 viewport.scale 保持同一生效值
         prevScalePropRef.current = effNewScale;
         lastScaleChangeAtRef.current = performance.now();
         setScale(effNewScale);
         // 缩放手势窗口（issue 10）：手势中瓦片只按比例 blit；停止 250ms 后 settle 一次高清重渲
         armZoomGesture(lastScaleChangeAtRef.current);
-    }, [geometry, viewport.scale, viewport.scrollY, judgeLineOffsetY, setScale, armZoomGesture]);
+    }, [geometry, viewport.scale, judgeLineScaleDelta, setScale, armZoomGesture]);
 
     const handleWheel = useCallback((e: WheelEvent) => {
-        // Ctrl+滚轮 = 缩放；普通滚动交给共用滚动函数 / 父容器原生
+        // Ctrl+滚轮 = 缩放；播放中禁用非 Ctrl 普通滚轮（ADR-0004 §1 / issue 301）
         if (e.ctrlKey) {
             e.preventDefault();
             zoomByWheelDelta(e.deltaY);
+            return;
+        }
+        if (isPlayingRef.current || playbackActiveRef.current) {
+            e.preventDefault();
             return;
         }
 
@@ -1159,9 +1172,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         }
         const es = geometry.effectiveScale(Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale)));
         if (Math.abs(viewport.scale - es) > 1e-9) {
-            setViewport((prev) =>
-                Math.abs(prev.scale - es) > 1e-9 ? { ...prev, scale: es } : prev
-            );
+            syncViewportScale(es);
             return; // 待重渲染后再绘制
         }
         const chartEndChanged = prevLayoutChartEndRef.current !== chartEndVirtualY;
@@ -1173,7 +1184,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         const snap = layoutSnapshotRef.current;
         if (snap && !shouldRenderCanvasOnLayoutChange(lastLayoutRenderRef, snap)) return;
         renderCanvas();
-    }, [renderCanvas, viewport.scale, geometry, chartEndVirtualY, scale, armZoomGesture]);
+    }, [renderCanvas, viewport.scale, geometry, chartEndVirtualY, scale, armZoomGesture, syncViewportScale]);
 
     // 回到工作台强制补一帧（issue 29 用户反馈2）：五页保活挂载（AppShell），离开工作台期间的背景皮肤的
     // 换图/开关/透明度变化不经过任何画布交互路径，可能停在旧帧直到用户滚动。经 ref 取最新 renderCanvas，
@@ -1242,10 +1253,10 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         if (Math.abs(effective - scale) > 1e-9 && geometry.fitScale() >= 1) setScale(effective);
     }, [scale, geometry, setScale, judgeLineOffsetY]);
 
-    // 通知滚动变化
+    // 通知滚动变化（issue 301：播放期 viewport.scrollY 冻结在开播前旧值，上报实时 scrollYRef 防止缩放拽回旧位）
     useEffect(() => {
         if (onScrollChange) {
-            onScrollChange(viewport.scrollY, viewport.virtualHeight);
+            onScrollChange(playbackActiveRef.current ? scrollYRef.current : viewport.scrollY, viewport.virtualHeight);
         }
     }, [viewport.scrollY, viewport.virtualHeight, onScrollChange]);
 
