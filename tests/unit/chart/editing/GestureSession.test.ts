@@ -1849,4 +1849,35 @@ describe('issue 286 #5/#6 · 播放自动滚动不吞单击 & 右键框删出画
     const unboxedOut = s.end(up({ x: -10, y: p.y }, { button: 2 }));
     expect(unboxedOut.ops).toHaveLength(0);
   });
+
+  it('issue 305：GestureSession 粘贴在 chartEndBeat 未被测试覆写时透传 chartLengthSeconds，覆写时保持兼容', () => {
+    // 1. geometry 与 chartEndBeat 一致（100 拍 @ 120 BPM = 50s）：在 beat 96 (48s) 贴总跨度 8 拍、净时长 0s 倒流组 → 成功
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, {
+      armedTool: 'paste',
+      surface: TALL_SURFACE,
+      clipboard: [single(0, 1), bpmNote(2, -120), bpmNote(6, 120), single(8, 2)],
+    });
+    const { host } = makeHost();
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const p = at(1, 96);
+    press(s, p, virt);
+    const okRes = s.end(up(p));
+    expect(okRes.ops.some((op) => op.t === 'setNotes')).toBe(true);
+
+    // 2. 单测显式覆写 chartEndBeat（与 geometry.chartEndBeat 不一致）→ 尊重覆写的 chartEndBeat
+    const smallerBeat = 86; // < geometry.chartEndBeat (100)，但 86 + 8 = 94 > overridden chartEndBeat (90)
+    const pOver = at(1, smallerBeat);
+    s.bindWorld({
+      ...world,
+      chartEndBeat: 90,
+    });
+    press(s, pOver, virt);
+    const overriddenRes = s.end(up(pOver));
+    expect(overriddenRes.ops).toEqual([
+      { t: 'setSelection', items: [] },
+      { t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' },
+    ]);
+  });
 });

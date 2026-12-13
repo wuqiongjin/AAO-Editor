@@ -7,6 +7,7 @@ import type { BpmNote, ChartNote } from '../types';
 import { indexOfFirstBpm } from './BpmPredecessor';
 import { indexOfTrailingNegativeBpm } from './BpmTail';
 import { trueBeat } from './ChartEndBounds';
+import { bpmTimelineChanged, PASTE_END_TIME_EPS as TIME_EPS } from './PasteEndBounds';
 
 export type PasteWarningKey =
   | 'pasteToast.pastEnd'
@@ -20,28 +21,7 @@ export interface PasteWarningNotice {
   tone: 'warn' | 'danger';
 }
 
-const TIME_EPS = 1e-6;
 const BEAT_EPS = 1e-9;
-
-function extractSortedBpms(notes: readonly ChartNote[]): { beat: number; bpm: number }[] {
-  const out: { beat: number; bpm: number }[] = [];
-  for (const n of notes) {
-    if (n.type === 'BPM' && Number.isFinite(n.beat) && Number.isFinite(n.bpm)) {
-      out.push({ beat: n.beat, bpm: n.bpm });
-    }
-  }
-  return out.sort((a, b) => a.beat - b.beat);
-}
-
-function bpmTimelineChanged(notes: readonly ChartNote[], newNotes: readonly ChartNote[]): boolean {
-  const before = extractSortedBpms(notes);
-  const after = extractSortedBpms(newNotes);
-  if (before.length !== after.length) return true;
-  for (let i = 0; i < before.length; i++) {
-    if (before[i]!.beat !== after[i]!.beat || before[i]!.bpm !== after[i]!.bpm) return true;
-  }
-  return false;
-}
 
 function hasAnyNegativeBpm(notes: readonly ChartNote[]): boolean {
   for (const note of notes) {

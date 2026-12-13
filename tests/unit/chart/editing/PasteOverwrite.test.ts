@@ -77,6 +77,120 @@ describe('pasteChartNotes - 首尾悬空 hidden 越界（issue 271）', () => {
   });
 });
 
+describe('pasteChartNotes - 落子后秒域与区间峰值校验（issue 305）', () => {
+  const single = (beat: number, lane: number): ChartNote => ({ type: 'Single', beat, lane, subBeat: 0 });
+  const bpm = (beat: number, value: number): ChartNote => ({ type: 'BPM', beat, bpm: value });
+
+  it('先正后负再正的倒流片段：拍数超粘贴前 chartEndBeat 但落子后全在总时长内 → 放行', () => {
+    // 30s @ 120 BPM → 旧 chartEndBeat = 60；在 beat 50 (25s) 贴入总跨度 12 拍但净时长 0s 的倒流片段
+    const notes: ChartNote[] = [bpm(0, 120)];
+    const payload: ChartNote[] = [
+      single(0, 1),
+      bpm(4, -120),
+      single(6, 2),
+      bpm(10, 120),
+      single(12, 3), // 平移后 beat 62 > 60，但 t(54)=27s, t(60)=24s, t(62)=25s <= 30s
+    ];
+    const r = pasteChartNotes(notes, payload, 50, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(r.rejected).toBeUndefined();
+    expect(r.written.length).toBeGreaterThan(0);
+  });
+
+  it('中间折返峰值或两点直滑条跨段带体峰值冲出总时长（即使首尾结点与新 chartEndBeat 都在界内）→ 拒绝', () => {
+    const notes: ChartNote[] = [bpm(0, 120)];
+    // 在 beat 58 (29s) 贴入：+4 拍@120 到 beat 62 (31s > 30s)，再 -6 拍@-120 回 beat 68 (28s)，再 +2 拍@120 到 beat 70 (29s)
+    // 两点直滑条 [0, 12] 首尾都在 29s，且新 chartEndBeat = 72 >= 70，但中间 beat 62 带体峰值 31s > 30s
+    const payload: ChartNote[] = [
+      {
+        type: 'Slide',
+        connections: [
+          { beat: 0, lane: 1, subBeat: 0 },
+          { beat: 12, lane: 3, subBeat: 0 },
+        ],
+      },
+      bpm(4, -120),
+      bpm(10, 120),
+    ];
+    const r = pasteChartNotes(notes, payload, 58, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(r.rejected).toBe('past-end');
+    expect(r.newNotes).toBe(notes);
+    expect(r.written).toEqual([]);
+  });
+
+  it('高 BPM 变快片段（拍数超旧 chartEndBeat 但秒数界内）放行；低 BPM 变慢片段（拍数未超但秒数超界）拒绝', () => {
+    const notes: ChartNote[] = [bpm(0, 120)];
+    // ① 240 BPM 占 6 拍 = 1.5s，贴在 beat 56 (28s) → 29.5s <= 30s（尽管 beat 62 > 60）
+    const fastOk = pasteChartNotes(notes, [bpm(0, 240), single(0, 1), single(6, 2)], 56, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(fastOk.rejected).toBeUndefined();
+
+    // ② 60 BPM 占 3 拍 = 3s，贴在 beat 56 (28s) → 31s > 30s（尽管 beat 59 <= 60）
+    const slowBad = pasteChartNotes(notes, [bpm(0, 60), single(0, 1), single(3, 2)], 56, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(slowBad.rejected).toBe('past-end');
+  });
+
+  it('末条负 BPM 片段自身全部音符在总时长内 → 放行（不因 newChartEndBeat 倒退误拒）', () => {
+    const notes: ChartNote[] = [bpm(0, 120)];
+    // beat 58(29s) 写入 -120，成员延到 beat 62(27s <= 30s)，不仅超过旧 chartEndBeat(60) 且落子后末段斜率为负
+    const payload: ChartNote[] = [bpm(0, -120), single(0, 1), single(4, 2)];
+    const r = pasteChartNotes(notes, payload, 58, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(r.rejected).toBeUndefined();
+  });
+
+  it('既有音符被新 BPM 推过 END 线 → 拒绝；存量已越界音符在未恶化/不改 BPM 粘贴时放行', () => {
+    // ① 既有音符在 beat 58 (29s <= 30s)，前面贴入 60 BPM 且未恢复 → 推过 30s → 拒绝
+    const notesWithTail: ChartNote[] = [bpm(0, 120), single(58, 4)];
+    const pushBad = pasteChartNotes(notesWithTail, [bpm(0, 60), single(0, 1)], 10, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(pushBad.rejected).toBe('past-end');
+
+    // ② 存量已越界（beat 64 = 32s > 30s）：不含 BPM 粘贴 → 放行；加速缩小越界 → 放行；进一步推远 → 拒绝
+    const preOverflow: ChartNote[] = [bpm(0, 120), single(64, 4)];
+    const plainOk = pasteChartNotes(preOverflow, [single(0, 1)], 10, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(plainOk.rejected).toBeUndefined();
+
+    const pullInOk = pasteChartNotes(preOverflow, [bpm(0, 240), single(0, 1)], 10, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(pullInOk.rejected).toBeUndefined();
+
+    const worsenBad = pasteChartNotes(preOverflow, [bpm(0, 60), single(0, 1)], 10, 1, {
+      chartEndBeat: 60,
+      beatDisplay: 4,
+      chartLengthSeconds: 30,
+    });
+    expect(worsenBad.rejected).toBe('past-end');
+  });
+});
+
 describe('pasteChartNotes - 空位粘贴', () => {
   it('空位粘贴单键：新增且无重叠', () => {
     const clipboard: ChartNote[] = [{ type: 'Single', beat: 5, lane: 1, subBeat: 0 }];

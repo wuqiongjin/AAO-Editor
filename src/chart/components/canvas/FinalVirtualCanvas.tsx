@@ -1059,17 +1059,17 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                 chartEndBeat, beatDisplay, selectedItems,
             }));
         },
-        // issue 73：Ctrl+V 执行键 —— 与「粘贴」工具单击共用 clickOps 的 paste 行，
-        // 故"整组越出谱面末端 = 拒绝整组"的判定与鼠标路径同源（原先走 Editor 的 paste() 绕过了矩阵）
+        // issue 73 / 305：Ctrl+V 执行键 —— 与「粘贴」工具单击共用 clickOps 的 paste 行与 geometry.isBeyondEnd 落点闸门
         execPaste: () => {
             if (readOnly) { onReadonlyReject?.(); return; }
             const cursor = cursorChartPos();
-            if (!canPlaceAtCursor(cursor, chartEndBeat)) return;
+            if (!cursor || geometry.isBeyondEnd(cursor.beat)) return;
             applyOps(clickOps({
                 tool: 'paste', notes, hit: null,
                 pos: { beat: cursor.beat, lane: cursor.lane },
                 slideBuffer: null, lastBpm: lastBpmRef.current, clipboard, pastePattern,
                 chartEndBeat, beatDisplay, selectedItems,
+                chartLengthSeconds: geometry.chartLengthSeconds,
             }));
         },
         // issue 270 §3 / issue 281：Ctrl+K —— 上下翻转。有选区翻选区；无选区回落到实时悬停对象

@@ -228,6 +228,8 @@ export interface ClickInput {
   pastePattern?: PatternPasteRequest | null;
   /** 谱面末端（ADR-0005 §5）；issue 73：粘贴按**整组**校验末端，与放置同口径 */
   chartEndBeat: number;
+  /** issue 305：显式谱面总时长（秒）；传入时粘贴越界按落子后秒域与区间峰值校验 */
+  chartLengthSeconds?: number;
   /** 子拍细分（subBeat 的单位分母）；粘贴的末端校验需要它折算真实拍位 */
   beatDisplay: number;
   /** 当前选区（issue 88 / 254）：命中 ∈ 选区或被子件所属的整条 `{kind:'note'}` 覆盖 → 整片；否则只作用被点那一个 */
@@ -245,7 +247,7 @@ export interface ClickInput {
 
 /** §2 单击矩阵（工具族行 × 音符/空白列）；指针行不走此函数（指针行在画布侧 selectItemAtPoint） */
 export function clickOps(input: ClickInput): MatrixOp[] {
-  const { tool, notes, hit, pos, slideBuffer, lastBpm, clipboard, pastePattern, chartEndBeat, beatDisplay, selectedItems } = input;
+  const { tool, notes, hit, pos, slideBuffer, lastBpm, clipboard, pastePattern, chartEndBeat, chartLengthSeconds, beatDisplay, selectedItems } = input;
   const mirror = input.mirror ?? null;
   // §2 原则 6：**非指针态单击画布 = 新意图 → 清空选区**，与落点是否合法、动作是否生效无关
   // （含"点轨道外/谱面末端外"这种非法落点：动作按 §1 无事发生，但选中态照样取消——
@@ -317,7 +319,7 @@ export function clickOps(input: ClickInput): MatrixOp[] {
     if (payload.length === 0) return [clearSel]; // 空剪贴板 / 空片段：只清选区
     // 选区 = 实际写入/改动的下标（重叠替换与拆条会让下标不连续，不能用 newStartIndex+i）
     const { newNotes, written, rejected } = pasteChartNotes(notes, payload, pos.beat, pos.lane,
-      { chartEndBeat, beatDisplay });
+      { chartEndBeat, beatDisplay, chartLengthSeconds });
     // issue 73 / 304：整组越出谱面末端 → 拒绝整组（清选区，不写谱面，弹越界提示）
     if (rejected === 'past-end') {
       return [clearSel, { t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' }];

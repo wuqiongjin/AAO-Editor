@@ -486,3 +486,166 @@ describe('issue 304 · 粘贴 BPM 与时间轴风险 Toast 提示', () => {
     expect(toastOf(spDipOps)).toBeUndefined();
   });
 });
+
+describe('issue 305 · 片段粘贴带负 BPM 时的落子后秒域边界', () => {
+  const toastOf = (ops: ReturnType<typeof clickOps>) => ops.find(o => o.t === 'toast');
+
+  it('先正后负再正的倒流片段贴在中后段：拍数超旧 chartEndBeat 但全在总时长内 → 含 BPM 成功、不含 BPM 被拒', () => {
+    // 10s @ 120 BPM → chartEndBeat = 20；片段跨度 8 拍，含 BPM 净耗时 = +2 - 4 + 1 = -1s
+    const backflowPattern = makePattern({
+      notes: [single(0, 1), single(4, 2), single(8, 3)],
+      bpmContext: {
+        startBpm: 120,
+        events: [{ deltaBeat: 2, bpm: -120 }, { deltaBeat: 6, bpm: 120 }],
+      },
+    });
+    // 贴在 beat 16 (8s)：含 BPM 后各拍时间 = 8s / 9s / 8s / 7s <= 10s → 成功
+    const withBpmOps = clickOps(input({
+      notes: [bpm(0, 120)],
+      pos: { beat: 16, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: backflowPattern, withBpm: true },
+    }));
+    expect(pastedNotes(withBpmOps)).not.toBeNull();
+    expect(toastOf(withBpmOps)).toBeUndefined();
+
+    // 不含 BPM 时按 120 BPM 走满 8 拍 → beat 24 = 12s > 10s → 拒绝并弹 pastEnd
+    const plainOps = clickOps(input({
+      notes: [bpm(0, 120)],
+      pos: { beat: 16, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: backflowPattern, withBpm: false },
+    }));
+    expect(pastedNotes(plainOps)).toBeNull();
+    expect(toastOf(plainOps)).toEqual({ t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' });
+  });
+
+  it('末条负 BPM 片段贴在总时长内 → 放行并继续弹出 trailingBpmNegative；落入 t < 0 → 放行并弹 notesBeforeOrigin', () => {
+    const negTail = makePattern({
+      notes: [single(0, 1), single(4, 2)],
+      bpmContext: { startBpm: -120, events: [] },
+    });
+    // beat 18 (9s) -> beat 22 (7s <= 10s)：放行 + trailingBpmNegative
+    const tailOps = clickOps(input({
+      notes: [bpm(0, 120)],
+      pos: { beat: 18, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: negTail, withBpm: true },
+    }));
+    expect(pastedNotes(tailOps)).not.toBeNull();
+    expect(toastOf(tailOps)).toEqual({ t: 'toast', key: 'pasteToast.trailingBpmNegative', tone: 'danger' });
+
+    // beat 2 (1s) 写入 -120 延到 beat 6 (-1s < 0)：放行 + notesBeforeOrigin
+    const originPattern = makePattern({
+      notes: [single(0, 1), single(4, 2)],
+      bpmContext: { startBpm: -120, events: [{ deltaBeat: 4, bpm: 120 }] },
+    });
+    const beforeOriginOps = clickOps(input({
+      notes: [bpm(0, 120)],
+      pos: { beat: 2, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: originPattern, withBpm: true },
+    }));
+    expect(pastedNotes(beforeOriginOps)).not.toBeNull();
+    expect(toastOf(beforeOriginOps)).toEqual({ t: 'toast', key: 'pasteToast.notesBeforeOrigin', tone: 'warn' });
+  });
+
+  it('既有音符被新 BPM 推过 END 线 → 拒绝并弹 pastEnd', () => {
+    const notes = [bpm(0, 120), single(18, 4)]; // single@18 = 9s <= 10s
+    const slowPattern = makePattern({
+      notes: [single(0, 1)],
+      bpmContext: { startBpm: 60, events: [] }, // beat 4(2s) 改 60 BPM → single@18 = 2s + 14s = 16s > 10s
+    });
+    const ops = clickOps(input({
+      notes,
+      pos: { beat: 4, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: slowPattern, withBpm: true },
+    }));
+    expect(pastedNotes(ops)).toBeNull();
+    expect(toastOf(ops)).toEqual({ t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' });
+  });
+
+  it('中间折返峰值或两点直滑条跨段带体峰值冲出总时长 → 拒绝并弹 pastEnd', () => {
+    // beat 18 (9s): +2 拍@120 到 20 (10s) -> +2 拍@120 到 22 (11s > 10s) -> -6 拍@-120 到 28 (8s) -> +2 拍@120 到 30 (9s)
+    const spanPeakSlide: ChartNote = {
+      type: 'Slide',
+      connections: [
+        { beat: 0, lane: 1 },
+        { beat: 12, lane: 3 },
+      ],
+    };
+    const peakPattern = makePattern({
+      notes: [spanPeakSlide],
+      bpmContext: {
+        startBpm: 120,
+        events: [{ deltaBeat: 4, bpm: -120 }, { deltaBeat: 10, bpm: 120 }],
+      },
+    });
+    const ops = clickOps(input({
+      notes: [bpm(0, 120)],
+      pos: { beat: 18, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: peakPattern, withBpm: true },
+    }));
+    expect(pastedNotes(ops)).toBeNull();
+    expect(toastOf(ops)).toEqual({ t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' });
+  });
+
+  it('高 BPM 变快片段放行、低 BPM 变慢片段拒绝；存量越界在未恶化/不含 BPM 时放行不死锁', () => {
+    // ① 240 BPM 占 6 拍 = 1.5s，贴在 beat 16 (8s) → 9.5s <= 10s（拍数 22 > 旧 chartEndBeat 20）→ 成功
+    const fastPattern = makePattern({
+      notes: [single(0, 1), single(6, 2)],
+      bpmContext: { startBpm: 240, events: [] },
+    });
+    const fastOps = clickOps(input({
+      notes: [bpm(0, 120)],
+      pos: { beat: 16, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: fastPattern, withBpm: true },
+    }));
+    expect(pastedNotes(fastOps)).not.toBeNull();
+
+    // ② 60 BPM 占 3 拍 = 3s，贴在 beat 16 (8s) → 11s > 10s（拍数 19 <= 旧 chartEndBeat 20）→ 拒绝
+    const slowPattern = makePattern({
+      notes: [single(0, 1), single(3, 2)],
+      bpmContext: { startBpm: 60, events: [] },
+    });
+    const slowOps = clickOps(input({
+      notes: [bpm(0, 120)],
+      pos: { beat: 16, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: slowPattern, withBpm: true },
+    }));
+    expect(pastedNotes(slowOps)).toBeNull();
+    expect(toastOf(slowOps)).toEqual({ t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' });
+
+    // ③ 存量已越界（single@24 = 12s > 10s）：不含 BPM 或加速缩小越界 → 放行不死锁
+    const preOverflow = [bpm(0, 120), single(24, 5)];
+    const plainOk = clickOps(input({
+      notes: preOverflow,
+      pos: { beat: 4, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: slowPattern, withBpm: false },
+    }));
+    expect(pastedNotes(plainOk)).not.toBeNull();
+
+    const pullInOk = clickOps(input({
+      notes: preOverflow,
+      pos: { beat: 4, lane: 1 },
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      pastePattern: { pattern: makePattern({ notes: [single(0, 1)], bpmContext: { startBpm: 240, events: [] } }), withBpm: true },
+    }));
+    expect(pastedNotes(pullInOk)).not.toBeNull();
+  });
+});

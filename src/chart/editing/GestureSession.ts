@@ -1005,6 +1005,7 @@ export class GestureSession {
         clipboard: w.clipboard,
         pastePattern: w.pastePattern,
         chartEndBeat: w.chartEndBeat,
+        chartLengthSeconds: w.chartEndBeat === w.geometry.chartEndBeat ? w.geometry.chartLengthSeconds : undefined,
         beatDisplay: w.beatDisplay,
         selectedItems: w.selectedItems,
         curveDraft: w.curveDraft,

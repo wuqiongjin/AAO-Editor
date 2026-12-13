@@ -264,6 +264,38 @@ describe('§2 paste 工具单击', () => {
       { t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' },
     ]);
   });
+
+  it('issue 305：传入 chartLengthSeconds 时按落子后秒域校验 past-end', () => {
+    const notes: ChartNote[] = [bpm(0, 120)];
+    // 10s @ 120 BPM → 旧 chartEndBeat = 20；在 beat 16 (8s) 贴入总跨度 6 拍但净时长 0s 的先正后负再正组
+    const folded = [single(0, 0), bpm(2, -120), bpm(5, 120), single(6, 1)];
+    const ok = clickOps(input({
+      tool: 'paste',
+      notes,
+      clipboard: folded,
+      pos: sp(16, 1),
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      beatDisplay: 4,
+    }));
+    expect(ok.some(o => o.t === 'setNotes')).toBe(true);
+
+    // 同一位置若中间峰值冲出 10s（beat 16 + 5 拍@120 = 10.5s > 10s），尽管末尾折回 → 拒绝并弹 pastEnd
+    const peakOverflow = [single(0, 0), bpm(5, -120), bpm(8, 120), single(9, 1)];
+    const bad = clickOps(input({
+      tool: 'paste',
+      notes,
+      clipboard: peakOverflow,
+      pos: sp(16, 1),
+      chartEndBeat: 20,
+      chartLengthSeconds: 10,
+      beatDisplay: 4,
+    }));
+    expect(bad).toEqual([
+      { t: 'setSelection', items: [] },
+      { t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' },
+    ]);
+  });
 });
 
 // ══════════════════ §2 单击矩阵·动作工具行（T/Q，Model A）══════════════════

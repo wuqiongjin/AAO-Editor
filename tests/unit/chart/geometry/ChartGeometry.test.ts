@@ -457,3 +457,31 @@ describe('issue 299 · rightReservedWidth（工作台小地图右侧预留）', 
     expect(tg.trackStartX + tg.totalTrackWidth).toBeCloseTo(190, 8);
   });
 });
+
+describe('issue 305 · isBeyondEnd 按布局坐标判定倒流折返峰与末条负 BPM', () => {
+  it('chartEndBeat >= startBeat 时，冲出 END 线的中间折返峰仍判越界', () => {
+    // 0..64@120 = 32s (> 30s), 64..74@-120 = 27s, 74..80@120 = 30s → chartEndBeat = 80
+    const g = new ChartGeometry(
+      [{ beat: 0, bpm: 120 }, { beat: 64, bpm: -120 }, { beat: 74, bpm: 120 }],
+      { seconds: 30 },
+      surface(),
+    );
+    expect(g.chartEndBeat).toBeCloseTo(80, 6);
+    expect(g.isBeyondEnd(60)).toBe(false);
+    expect(g.isBeyondEnd(64)).toBe(true);
+    expect(g.isBeyondEnd(74)).toBe(false);
+    expect(g.isBeyondEnd(80)).toBe(false);
+    expect(g.isBeyondEnd(80.25)).toBe(true);
+  });
+
+  it('末条负 BPM 导致 chartEndBeat 倒退时，合法区间仍判为未越界', () => {
+    const g = new ChartGeometry(
+      [{ beat: 0, bpm: 120 }, { beat: 20, bpm: -120 }],
+      { seconds: 30 },
+      surface(),
+    );
+    expect(g.isBeyondEnd(10)).toBe(false);
+    expect(g.isBeyondEnd(20)).toBe(false);
+    expect(g.isBeyondEnd(25)).toBe(false);
+  });
+});

@@ -120,3 +120,4 @@ Related: [73](./73-粘贴越出谱面末端应拒绝整组.md) · [142](./142-�
   2. `PasteToast.ts` 滑条仅检查非 `hidden` 可击打结点（对齐 `CONTEXT.md`「首条 BPM 之前的击打物」），不再因内部 `hidden` 曲线点落入 `t < 0` 误报，并移除重复的 `visibleConnections` 回退；
   3. `zh-CN.json` / `en.json` 中 `pasteToast.trailingBpmNegative` 去掉实现细节词 `"Bestdori"` 改写为实机/导出语境；`ToolActionMatrix.ts` 复用 `PasteToastNotice['tone']`；`FinalVirtualCanvas.tsx` 改用 `if (!readOnly)` 避免 `toast` 短路后续 op；补齐 `tests/dom/chart/FinalVirtualCanvasPasteToast.test.tsx` 运行时 `readOnly` 锁测；
   4. 用户复核后（2026-12-13）：将纯逻辑分析文件 `PasteToast.ts` 重命名为 `PasteWarning.ts`（`resolvePasteWarning`）避免与 `src/ui/Toast.tsx` 混淆；精简全部 5 条 `pasteToast.*` 文案，去掉括号补课与操作教程尾巴，只保留直接事实与后果。
+  5. 2026-12-13 后续修订（[305](./305-粘贴past-end改按落子后秒域与区间峰值校验.md)）：上述 Q2「维持粘贴前 `groupMaxBeat <= chartEndBeat`」及自检 #2 记述的 `execPaste` 历史不对称已由 issue 305 修订替换（改按落子后秒域与区间峰值校验，并统一 `execPaste` 走 `geometry.isBeyondEnd`），Q1 / Q3～Q10 Toast 机制保持不变。
