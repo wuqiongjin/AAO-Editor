@@ -20,7 +20,7 @@ function rule(css: string, selector: string): string {
 describe('basic-editor 242 · 缓动页图形化选型结构', () => {
   it('缓动族网格 5 列 × 2 行、自身不滚（两行铺满即免滚动条）', () => {
     const grid = rule(PANEL_CSS, '.ccp__easing-grid');
-    expect(grid).toMatch(/grid-template-columns:\s*repeat\(5,\s*1fr\)/);
+    expect(grid).toMatch(/grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
     expect(grid).not.toMatch(/overflow/);
     expect(grid).not.toMatch(/max-height/);
   });

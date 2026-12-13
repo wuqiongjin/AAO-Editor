@@ -101,12 +101,18 @@ describe('basic-editor 242 · 顶栏档位/自由与面板控件字号压得住�
     expect(declared('.ccp__card-sub')).toBe(10.5);
   });
 
-  it('英文分类名装不进等宽格：`[lang="en"]` 下 Tab 按内容分配宽度', () => {
-    // 实测「Gluten / Chain」12.5px 宽 84.7px，等宽格可用 73px（会被截成 `Gluten / C…`）；
-    // 放开后四格 45 / 74.8 / 74.4 / 113.9，最长那格拿到 110px。中文四个词长度相近，仍走等宽。
-    const tabs = rules(readStripped(PANEL_CSS)).filter((r) => r.selector.includes('.ccp__tab'));
-    expect(tabs.find((r) => r.selector === '.ccp__tab')?.body).toMatch(/flex:\s*1 1 0/);
-    expect(tabs.find((r) => r.selector === "[lang='en'] .ccp__tab")?.body).toMatch(/flex:\s*1 1 auto/);
+  it('分类 Tab 跨语言统一按内容分配宽度并用加粗伪元素占位，不写 [lang] 语言特判', () => {
+    // 各语言（中/英/日等）分类标签长度差异大，统一 `flex: 1 1 auto; min-width: 0`，
+    // 同时用 `::after { content: attr(data-label); font-weight: 600 }` 预占激活态宽度，消除切换微抖。
+    const panel = readStripped(PANEL_CSS);
+    expect(panel).not.toMatch(/\[lang\s*=/);
+    const tabs = rules(panel).filter((r) => r.selector.includes('.ccp__tab'));
+    expect(tabs.find((r) => r.selector === '.ccp__tab')?.body).toMatch(/flex:\s*1 1 auto/);
+    expect(tabs.find((r) => r.selector === '.ccp__tab')?.body).toMatch(/min-width:\s*0/);
+    const after = tabs.find((r) => r.selector === '.ccp__tab::after')?.body ?? '';
+    expect(after).toMatch(/content:\s*attr\(data-label\)/);
+    expect(after).toMatch(/font-weight:\s*600/);
+    expect(readStripped('src/pages/workspace/CurveConfigPanel.tsx')).toMatch(/data-label=\{label\}/);
   });
 
   it('激活态的加粗不被字号块（同为 0,2,0）盖掉', () => {

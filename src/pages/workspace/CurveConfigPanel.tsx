@@ -355,18 +355,22 @@ export default memo(function CurveConfigPanel({
 
       <div className="ccp__template" hidden={!templateActive}>
         <div className="ccp__tabs" role="tablist" aria-label={t('curve.templateShort')}>
-          {TEMPLATE_CATEGORY_FILTERS.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              role="tab"
-              aria-selected={category === cat}
-              className={`ccp__tab${category === cat ? ' is-active' : ''}`}
-              onClick={() => onChange({ ...config, templateCategory: cat })}
-            >
-              {t(`curve.cat.${cat}` as MessageKey)}
-            </button>
-          ))}
+          {TEMPLATE_CATEGORY_FILTERS.map((cat) => {
+            const label = t(`curve.cat.${cat}` as MessageKey);
+            return (
+              <button
+                key={cat}
+                type="button"
+                role="tab"
+                aria-selected={category === cat}
+                data-label={label}
+                className={`ccp__tab${category === cat ? ' is-active' : ''}`}
+                onClick={() => onChange({ ...config, templateCategory: cat })}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
         {/* 4 列 SVG 缩略图网格 */}

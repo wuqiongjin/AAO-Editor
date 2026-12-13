@@ -89,8 +89,11 @@
   border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 }
 
+/* 各语言分类名长度差异大（如英文「Gluten / Chain」84.7px、日文同样偏长），统一按内容分配
+   剩余宽度并保留 `min-width: 0`（窄到极限时仍可省略）；同时用加粗伪元素占位避免切换
+   激活态 `font-weight: 600` 时 Tab 宽度微抖，不写针对单语言的 `[lang=...]` 特判。 */
 .ccp__tab {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
   height: 26px;
   padding: 0 2px 5px;
@@ -107,22 +110,27 @@
   text-overflow: ellipsis;
 }
 
+.ccp__tab::after {
+  content: attr(data-label);
+  display: block;
+  font-weight: 600;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .ccp .ccp__tab.is-active {
   color: var(--text);
   font-weight: 600;
   border-bottom-color: var(--accent);
 }
 
-/* 英文分类名比中文长得多：「Gluten / Chain」在 12.5px 下要 84.7px，等宽格只有 73px，
-   会被省略成「Gluten / C…」。英文界面改成按内容分配宽度——中文四个词长度相近，等宽更好看，
-   没必要为最长的那种语言牺牲另一种的排布；`min-width: 0` 仍在，窄到极限时照旧可缩。 */
-[lang='en'] .ccp__tab {
-  flex: 1 1 auto;
-}
-
 .ccp__grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  /* 必须用 minmax(0, 1fr) + 卡片 min-width: 0：1fr 默认下限是 auto，单行不换行的长英文/日文
+     卡名会反向撑宽所在列，导致「全部」与无长词分类之间切换时四列横向跳动。 */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
   max-height: 228px;
   overflow-y: auto;
@@ -147,8 +155,9 @@ html.has-classic-scrollbar .ccp__grid {
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-width: 0;
   gap: 3px;
-  padding: 6px 4px 5px;
+  padding: 6px 2px 5px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--curve-stage-bg);
@@ -346,7 +355,7 @@ html.has-classic-scrollbar .ccp__grid {
    设了反而会在短窗下多出一条与面板滚动打架的内层滚动条。 */
 .ccp__easing-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 5px;
   padding: 2px;
 }
