@@ -1438,7 +1438,8 @@ function renderSlideGhost(
   ctx.globalAlpha = ghost.icon;
   conns.forEach((conn, i) => {
     if (conn.hidden) return; // 与 renderSlideBody 同口径：重合衔接点不画图标（幽灵 = 实绘同形）
-    const cpt = c.virtualToCanvas(c.getNoteVirtualX(conn.lane), c.getNoteVirtualY(conn.beat, conn.subBeat || 0));
+    const cpt = noteCanvasPosIfVisible(c, rc, conn.lane, conn.beat, conn.subBeat);
+    if (!cpt) return; // issue 63 / 302：时间原点之前（pos < 0）的结点图标不画（与 renderSlideBody / renderSpanBands 同口径）
     // issue 65①：端点/中间结点各取各自款式（旧实现一律端点款 → 中间结点在幽灵里像单键）
     const icon = slideNodeIconConfig(rc, conn, i === ends.first, i === ends.last);
     renderSpriteGhost(ctx, rc, icon, cpt.x, cpt.y, SLIDE_ICON_SIZE, SLIDE_HEIGHT_SCALE);
@@ -1447,9 +1448,11 @@ function renderSlideGhost(
   const dec = rc.noteIcons.flickTopDecorator;
   const tail = conns[ends.last]!;
   if (dec && tail.flick) {
-    const cpt = c.virtualToCanvas(c.getNoteVirtualX(tail.lane), c.getNoteVirtualY(tail.beat, tail.subBeat || 0));
-    const anchor = flickDecoratorAnchor(rc, tail.lane, cpt.x, cpt.y);
-    rc.spriteIcon.renderDecorator(ctx, anchor, dec, noteSpriteScale(rc));
+    const cpt = noteCanvasPosIfVisible(c, rc, tail.lane, tail.beat, tail.subBeat);
+    if (cpt) {
+      const anchor = flickDecoratorAnchor(rc, tail.lane, cpt.x, cpt.y);
+      rc.spriteIcon.renderDecorator(ctx, anchor, dec, noteSpriteScale(rc));
+    }
   }
   ctx.restore();
 }
@@ -1458,7 +1461,8 @@ function renderSlideGhost(
 function renderNoteGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx, note: ChartNote, ghost: GhostAlpha) {
   const icons = rc.noteIcons;
   if (note.type === "Single") {
-    const cpt = c.virtualToCanvas(c.getNoteVirtualX(note.lane), c.getNoteVirtualY(note.beat, note.subBeat || 0));
+    const cpt = noteCanvasPosIfVisible(c, rc, note.lane, note.beat, note.subBeat);
+    if (!cpt) return; // issue 63 / 302：时间原点之前（pos < 0）的幽灵图标不画（与 renderNotesBody 同口径）
     // issue 147：选款并入 `singleIconConfig`（含色觉辅助的虚拍款），与实绘共用一份优先级，
     // 不再在这里重写一遍标记链（重写过一次就已经漂过一次的方向）。
     const icon = singleIconConfig(rc, note);
@@ -1472,7 +1476,8 @@ function renderNoteGhost(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx
     }
     ctx.restore();
   } else if (note.type === "LDirectional" || note.type === "RDirectional") {
-    const cpt = c.virtualToCanvas(c.getNoteVirtualX(note.lane), c.getNoteVirtualY(note.beat, note.subBeat || 0));
+    const cpt = noteCanvasPosIfVisible(c, rc, note.lane, note.beat, note.subBeat);
+    if (!cpt) return;
     // issue 29：与 renderNotes 同构（扁平本体 ×N + 外侧箭头）；侧别交给 dirSideOf（镜像会互换）
     const len = note.length;
     ctx.save();
@@ -1803,10 +1808,16 @@ export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: 
       // 倒流区片段尤其明显 —— 不合并 BPM 的话幽灵永远朝正方向延伸，折返形状完全出不来
       //（落子结果是折的、预览是直的，用户 2026-10-31 报的就是这条）。
       const bpmGhosts = shifted.filter((n): n is BpmNote => n.type === 'BPM');
-      const ghostCoords = bpmGhosts.length > 0 ? makeCoords(previewGeometry(rc, bpmGhosts), rc.viewport, rc.beatDisplay, rc.notes) : c;
+      // issue 302：c 与 rc.geometry 必须同源指向落子后几何 —— renderSpanBands / noteCanvasPosIfVisible
+      // 直接读 rc.geometry.timeline；只换 ghostCoords 不换 rc.geometry 会导致滑条带体仍按原时间线直绘、不随负 BPM 折返。
+      const ghostGeometry = bpmGhosts.length > 0 ? previewGeometry(rc, bpmGhosts) : null;
+      const ghostCoords = ghostGeometry
+        ? makeCoords(ghostGeometry, rc.viewport, rc.beatDisplay, rc.notes, rc.display?.mirror === true)
+        : c;
+      const ghostRc = ghostGeometry ? { ...rc, geometry: ghostGeometry } : rc;
       for (const n of shifted) {
-        if (n.type === 'BPM') renderBpmGhost(ctx, ghostCoords, rc, n);
-        else renderNoteGhost(ctx, ghostCoords, rc, n, TOOL_GHOST);
+        if (n.type === 'BPM') renderBpmGhost(ctx, ghostCoords, ghostRc, n);
+        else renderNoteGhost(ctx, ghostCoords, ghostRc, n, TOOL_GHOST);
       }
       return;
     }
@@ -1840,7 +1851,13 @@ function previewGeometry(rc: RenderCtx, bpmGhosts: readonly BpmNote[]): ChartGeo
     ...(rc.notes.filter((n): n is BpmNote => n.type === 'BPM' && !patched.has(n.beat))),
     ...bpmGhosts,
   ].sort((a, b) => a.beat - b.beat);
-  return new ChartGeometry(merged, { seconds: rc.geometry.chartLengthSeconds }, rc.surface, rc.geometry.verticalRatio);
+  return new ChartGeometry(
+    merged,
+    { seconds: rc.geometry.chartLengthSeconds },
+    rc.surface,
+    rc.geometry.verticalRatio,
+    rc.geometry.rightReservedWidth,
+  );
 }
 
 /**
