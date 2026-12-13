@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import ConfirmDialog from '@/src/ui/ConfirmDialog';
+import Dialog from '@/src/ui/Dialog';
 
 function renderDialog() {
   const onConfirm = vi.fn();
@@ -189,5 +190,64 @@ describe('issue 13 · 自绘确认弹窗', () => {
     const descId = dialog.getAttribute('aria-describedby');
     expect(descId).toBeTruthy();
     expect(document.getElementById(descId as string)).toHaveTextContent('删除工程「测试」？');
+  });
+
+  it('issue 303：播放态打开弹窗锁存 data-no-enter-anim，暂停时不撤销；非播放态打开不锁存', () => {
+    try {
+      document.documentElement.dataset.wsPlaying = 'true';
+      const first = render(
+        <ConfirmDialog
+          title="删除工程"
+          message="删除工程「测试」？"
+          confirmLabel="删除"
+          onConfirm={() => {}}
+          onCancel={() => {}}
+        />,
+      );
+      expect(scrim()).toHaveAttribute('data-no-enter-anim', 'true');
+
+      delete document.documentElement.dataset.wsPlaying;
+      expect(scrim()).toHaveAttribute('data-no-enter-anim', 'true');
+      first.unmount();
+
+      renderDialog();
+      expect(scrim()).not.toHaveAttribute('data-no-enter-anim');
+    } finally {
+      delete document.documentElement.dataset.wsPlaying;
+    }
+  });
+
+  it('issue 303：Dialog hidden 预热态不提前锁存，scrimRef 透传且 hidden 复用切换时清理锁存', () => {
+    try {
+      const extRef = { current: null as HTMLDivElement | null };
+      document.documentElement.dataset.wsPlaying = 'true';
+      const { rerender } = render(
+        <Dialog hidden scrimRef={extRef} title="预热" footer={<button type="button">关闭</button>} onClose={() => {}} />,
+      );
+      expect(extRef.current).not.toBeNull();
+      expect(extRef.current).not.toHaveAttribute('data-no-enter-anim');
+
+      // 播放中从 hidden 切换为可见：锁存
+      rerender(
+        <Dialog hidden={false} scrimRef={extRef} title="预热" footer={<button type="button">关闭</button>} onClose={() => {}} />,
+      );
+      expect(extRef.current).toHaveAttribute('data-no-enter-anim', 'true');
+
+      // 暂停时不撤销
+      delete document.documentElement.dataset.wsPlaying;
+      expect(extRef.current).toHaveAttribute('data-no-enter-anim', 'true');
+
+      // 隐藏再在非播放态重新显示：清理锁存
+      rerender(
+        <Dialog hidden scrimRef={extRef} title="预热" footer={<button type="button">关闭</button>} onClose={() => {}} />,
+      );
+      expect(extRef.current).not.toHaveAttribute('data-no-enter-anim');
+      rerender(
+        <Dialog hidden={false} scrimRef={extRef} title="预热" footer={<button type="button">关闭</button>} onClose={() => {}} />,
+      );
+      expect(extRef.current).not.toHaveAttribute('data-no-enter-anim');
+    } finally {
+      delete document.documentElement.dataset.wsPlaying;
+    }
   });
 });

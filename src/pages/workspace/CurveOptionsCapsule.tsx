@@ -15,6 +15,7 @@ import { curveConfigSummary } from './curveLabels';
 import { useCapsuleMaxHeight } from './useCapsuleMaxHeight';
 import { useCapsuleWheelContainment } from './useCapsuleWheelContainment';
 import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
+import { useSuppressEnterAnimOnPlay } from '../../ui/useSuppressEnterAnimOnPlay';
 import './CanvasCapsule.css';
 import './CurveOptionsCapsule.css';
 
@@ -90,6 +91,7 @@ export default memo(function CurveOptionsCapsule() {
   const toggle = useCallback(() => setCurveCapsuleOpen(!open), [open, setCurveCapsuleOpen]);
   useCapsuleMaxHeight(rootRef, visible);
   useCapsuleWheelContainment(rootRef, visible);
+  useSuppressEnterAnimOnPlay(rootRef, visible);
 
   // 即使胶囊首次挂载时就已处于展开态，也要对隐藏的子页签（如形状模板 / 缓动）完成分帧预热，
   // 且用户中途切入工具或切换页签时保留可见态并仅补预热剩余 `[hidden]` 子页签。

@@ -579,9 +579,9 @@
   }
 }
 
-/* issue 265：工作台播放态下压在画布上的弹窗直接干净上屏，避免 8 帧半透明合成动画争抢 */
-:root[data-ws-playing="true"] .dialog,
-:root[data-ws-playing="true"] .dialog__scrim {
+/* issue 265 / 303：工作台播放态下打开弹窗直接干净上屏，且仅在打开瞬间锁存，避免播放→暂停时重放动画 */
+.dialog__scrim[data-no-enter-anim="true"],
+.dialog__scrim[data-no-enter-anim="true"] .dialog {
   animation: none;
 }
 

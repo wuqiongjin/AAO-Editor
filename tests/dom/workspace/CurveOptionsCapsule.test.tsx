@@ -920,4 +920,28 @@ describe('issue 179 · 曲线选项胶囊', () => {
     fireEvent.doubleClick(within(form()).getByText('精度'));
     expect(stored().precision).toBe(16);
   }, 15_000);
+
+  it('issue 303：播放态切入曲线胶囊锁存 data-no-enter-anim，暂停时不撤销；非播放态切入不锁存', () => {
+    try {
+      const { container } = setup({ layout: { curveCapsuleOpen: true } });
+      const capsuleRoot = () => container.querySelector('.ccap.coc') as HTMLElement;
+
+      // 1. 播放中切入曲线工具：首次显示瞬间锁存 data-no-enter-anim="true"
+      document.documentElement.dataset.wsPlaying = 'true';
+      arm('curve');
+      expect(capsuleRoot()).toHaveAttribute('data-no-enter-anim', 'true');
+
+      // 2. 暂停（移除 data-ws-playing）时仍保留锁存，避免重放 ccap-pop 导致展开面板闪烁
+      delete document.documentElement.dataset.wsPlaying;
+      expect(capsuleRoot()).toHaveAttribute('data-no-enter-anim', 'true');
+
+      // 3. 切走再在非播放态切回曲线工具：清除锁存，恢复正常入场动效
+      arm('single');
+      expect(capsuleRoot()).not.toHaveAttribute('data-no-enter-anim');
+      arm('curve');
+      expect(capsuleRoot()).not.toHaveAttribute('data-no-enter-anim');
+    } finally {
+      delete document.documentElement.dataset.wsPlaying;
+    }
+  });
 });

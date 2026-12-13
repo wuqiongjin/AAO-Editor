@@ -8,6 +8,7 @@
 // 层次（面板宽度 / 圆角 / 阴影 / 动效 / 遮罩）全在 ui.css，组件只管结构与行为。
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useSuppressEnterAnimOnPlay } from './useSuppressEnterAnimOnPlay';
 import './ui.css';
 
 export type DialogSize = 'sm' | 'md' | 'lg' | 'xl';
@@ -54,6 +55,9 @@ export default function Dialog({
   const labelId = useId();
   const descId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
+  const localScrimRef = useRef<HTMLDivElement>(null);
+  const resolvedScrimRef = scrimRef ?? localScrimRef;
+  useSuppressEnterAnimOnPlay(resolvedScrimRef, !hidden);
   // 键盘监听只挂一次：回调走 ref 读最新的 onClose，免得换 props 就重挂
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -101,7 +105,7 @@ export default function Dialog({
 
   return createPortal(
     <div
-      ref={scrimRef}
+      ref={resolvedScrimRef}
       className={`dialog__scrim${raised ? ' dialog__scrim--raised' : ''}`}
       onMouseDown={closeOnScrim && !hidden ? onClose : undefined}
       hidden={hidden}

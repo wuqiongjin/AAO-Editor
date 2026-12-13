@@ -146,4 +146,25 @@ describe('issue 186 · 片段粘贴胶囊', () => {
     click('card');
     expect(pill()).toHaveAttribute('aria-expanded', 'false');
   });
+
+  it('issue 303：播放态进粘贴胶囊锁存 data-no-enter-anim，暂停时不撤销；非播放态进态不锁存', () => {
+    try {
+      setup();
+      const root = () => document.querySelector('.ccap.ppp') as HTMLElement;
+
+      document.documentElement.dataset.wsPlaying = 'true';
+      click('card');
+      expect(root()).toHaveAttribute('data-no-enter-anim', 'true');
+
+      delete document.documentElement.dataset.wsPlaying;
+      expect(root()).toHaveAttribute('data-no-enter-anim', 'true');
+
+      click('tool:single');
+      expect(root()).not.toHaveAttribute('data-no-enter-anim');
+      click('card');
+      expect(root()).not.toHaveAttribute('data-no-enter-anim');
+    } finally {
+      delete document.documentElement.dataset.wsPlaying;
+    }
+  });
 });

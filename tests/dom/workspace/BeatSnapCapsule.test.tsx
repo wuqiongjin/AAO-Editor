@@ -90,4 +90,25 @@ describe('issue 178 · 节拍吸附胶囊', () => {
     fireEvent.keyDown(customInput(), { key: 'Escape' });
     expect(queryDialog()).not.toBeInTheDocument();
   });
+
+  it('issue 303：播放态打开节拍吸附弹层锁存 data-no-enter-anim，暂停时不撤销；关闭再开恢复', () => {
+    try {
+      setup();
+      const pop = () => document.querySelector('.bsc__pop') as HTMLElement;
+
+      document.documentElement.dataset.wsPlaying = 'true';
+      fireEvent.click(pill());
+      expect(pop()).toHaveAttribute('data-no-enter-anim', 'true');
+
+      delete document.documentElement.dataset.wsPlaying;
+      expect(pop()).toHaveAttribute('data-no-enter-anim', 'true');
+
+      fireEvent.mouseDown(document.body);
+      expect(pop()).not.toHaveAttribute('data-no-enter-anim');
+      fireEvent.click(pill());
+      expect(pop()).not.toHaveAttribute('data-no-enter-anim');
+    } finally {
+      delete document.documentElement.dataset.wsPlaying;
+    }
+  });
 });
