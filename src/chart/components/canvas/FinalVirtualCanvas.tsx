@@ -31,6 +31,7 @@ import { countChartNotes, countNotesUpToPos } from '../../editing/NoteEditing';
 import { buildPatternPastePayload } from '../../../patterns/paste';
 import { parseBpmInput } from '../../editing/BpmInput';
 import { t } from '../../../i18n';
+import { showToast } from '../../../ui/Toast';
 import {
   hitPlaybackMarkerAt, hitBpmGutterAt,
   isInsideSurface,
@@ -533,6 +534,9 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             else if (op.t === 'openNoteCode') openNoteCode(op.target);
             else if (op.t === 'openBpmGroupCode') openBpmGroupCode({ memberIndexes: op.memberIndexes });
             else if (op.t === 'closeBpmEditor') setBpmEdit(null);
+            else if (op.t === 'toast') {
+                if (!readOnly) showToast(t(op.key), op.tone);
+            }
         }
     };
 

@@ -30,6 +30,10 @@ describe('issue 186 · 画布接线', () => {
     expect(render).toContain('rc.pastePayloadAt(pos.preciseBeat)');
     expect(render).toContain('renderBpmGhost(');
   });
+
+  it('issue 304 · applyOps 消费粘贴风险/越界 toast op，且受 readOnly 门控', () => {
+    expect(canvas).toMatch(/op\.t === 'toast'[\s\S]{0,120}if \(!readOnly\) showToast\(t\(op\.key\), op\.tone\)/);
+  });
 });
 
 describe('issue 186 · 页面接线', () => {

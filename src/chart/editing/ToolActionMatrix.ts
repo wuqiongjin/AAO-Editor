@@ -17,6 +17,8 @@ import { timeMirrorSelection, verticalMirrorTargets, type MirrorMode } from './T
 
 export type { MirrorMode } from './TimeMirror';
 import { buildPatternPastePayload, type PatternPasteRequest } from '../../patterns/paste';
+import { resolvePasteWarning, type PasteWarningKey, type PasteWarningNotice } from './PasteWarning';
+export type { PasteWarningKey } from './PasteWarning';
 import { curveBoxOps, curveToolClickOps, type CurveConfig, type CurveDraft } from './CurveTool';
 // 对象视图目标（issue 59 §4）在 NoteCodeOps 定义（回写走同一类型），转出供 op 与调用方使用
 import { noteCodeTargetForHit, type NoteCodeTarget } from './NoteCodeOps';
@@ -56,7 +58,8 @@ export type MatrixOp =
   | { t: 'setCurveBuffer'; draft: CurveDraft | null } // issue 09 S2：曲线草稿（组件侧 state，不入历史）
   | { t: 'openBpmEditor'; beat: number; value: string } // §5 就地编辑
   | { t: 'openNoteCode'; target: NoteCodeTarget }        // issue 59 §3：打开该音符/结点的代码弹窗
-  | { t: 'openBpmGroupCode'; memberIndexes: number[] };  // issue 264：打开同位BPM 视图
+  | { t: 'openBpmGroupCode'; memberIndexes: number[] }   // issue 264：打开同位BPM 视图
+  | { t: 'toast'; key: PasteWarningKey; tone: PasteWarningNotice['tone'] }; // issue 304：粘贴越界 / 含 BPM 风险提示
 
 const isKeyTool = (tool: MatrixTool): tool is 'single' | 'flick' | 'skill' | 'ldirectional' | 'rdirectional' =>
   tool === 'single' || tool === 'flick' || tool === 'skill' || tool === 'ldirectional' || tool === 'rdirectional';
@@ -315,13 +318,19 @@ export function clickOps(input: ClickInput): MatrixOp[] {
     // 选区 = 实际写入/改动的下标（重叠替换与拆条会让下标不连续，不能用 newStartIndex+i）
     const { newNotes, written, rejected } = pasteChartNotes(notes, payload, pos.beat, pos.lane,
       { chartEndBeat, beatDisplay });
-    // issue 73：整组越出谱面末端 → 拒绝整组（只清选区，不写谱面）
+    // issue 73 / 304：整组越出谱面末端 → 拒绝整组（清选区，不写谱面，弹越界提示）
+    if (rejected === 'past-end') {
+      return [clearSel, { t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' }];
+    }
     if (rejected) return [clearSel];
     // BPM / System 不进选区（issue 71）：剪贴板里本来就没有它们，但片段粘贴会把 BPM 一起写进去
     const items = written
       .filter(i => isSelectableNote(newNotes[i]))
       .map(i => ({ kind: 'note' as const, noteIndex: i }));
-    return [{ t: 'setNotes', notes: newNotes }, { t: 'setSelection', items }];
+    const ops: MatrixOp[] = [{ t: 'setNotes', notes: newNotes }, { t: 'setSelection', items }];
+    const toast = resolvePasteWarning(notes, newNotes, written, pos.beat, beatDisplay);
+    if (toast) ops.push({ t: 'toast', key: toast.key, tone: toast.tone });
+    return ops;
   }
   if (tool === 'noteCode') {
     // §3「音符代码」：点音符 = 打开该音符/结点的代码（点击优先于选区，粒度沿用 findItemAt）；

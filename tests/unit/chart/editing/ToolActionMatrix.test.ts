@@ -257,9 +257,12 @@ describe('§2 paste 工具单击', () => {
     // ① 组尾恰好 = 末端 → 正常粘贴
     const ok = clickOps(input({ ...base, pos: sp(9, 1) }));
     expect(ok[0]?.t).toBe('setNotes');
-    // ② 锚点在界内、组尾越界 → 拒绝（只清选区）
+    // ② 锚点在界内、组尾越界 → 拒绝（清选区 + 提示超出谱面长度）
     const bad = clickOps(input({ ...base, pos: sp(9.5, 1) })); // 组尾 10.5 > 10
-    expect(bad).toEqual([{ t: 'setSelection', items: [] }]);
+    expect(bad).toEqual([
+      { t: 'setSelection', items: [] },
+      { t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' },
+    ]);
   });
 });
 
