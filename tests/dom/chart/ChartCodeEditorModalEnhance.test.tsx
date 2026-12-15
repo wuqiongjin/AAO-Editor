@@ -72,15 +72,17 @@ async function openModalAndWaitReady(
   act(() => {
     openFn();
   });
-  const host = await screen.findByTestId('chart-code-cm-host');
-  const cmDom = host.querySelector('.cm-editor') as HTMLElement;
-  expect(cmDom).not.toBeNull();
-  const view = EditorView.findFromDOM(cmDom)!;
-  expect(view).not.toBeNull();
   await vi.waitFor(() => {
     expect(screen.getByRole('button', { name: '复制' })).toBeEnabled();
     expect(screen.queryByText('校验中…')).toBeNull();
+    const hostEl = screen.getByTestId('chart-code-cm-host');
+    const editorEl = hostEl.querySelector('.cm-editor') as HTMLElement | null;
+    expect(editorEl).not.toBeNull();
+    expect(EditorView.findFromDOM(editorEl!)).not.toBeNull();
   });
+  const host = screen.getByTestId('chart-code-cm-host');
+  const cmDom = host.querySelector('.cm-editor') as HTMLElement;
+  const view = EditorView.findFromDOM(cmDom)!;
   return { host, cmDom, view };
 }
 
@@ -283,15 +285,17 @@ describe('issue 297 · 查找替换、只读保护、Esc 栈序、着色与波�
     ]);
     const { host, cmDom, view } = await openModalAndWaitReady(h);
 
-    // 等首轮开窗校验（200ms）落地后再断言波浪线
-    await screen.findByRole('button', { name: /1 处警告/ }, { timeout: 3000 });
+    // 等首轮开窗校验（200ms）及 CM6 诊断 effect 落地后再断言波浪线
+    await vi.waitFor(() => {
+      expect(screen.getByRole('button', { name: /1 处警告/ })).toBeInTheDocument();
+      expect(cmDom.querySelector('.cm-diag-squiggle--warning')).not.toBeNull();
+    }, { timeout: 3000 });
 
     // 默认开启着色与标错 → 标点继承底色不建 span，键/值令牌与警告波浪线正常存在
     expect(host).toHaveAttribute('data-syntax-highlight', 'true');
     expect(cmDom.querySelector('.cm-syntax-punct')).toBeNull();
     expect(cmDom.querySelector('.cm-syntax-key')).not.toBeNull();
     expect(cmDom.querySelector('.cm-syntax-number')).not.toBeNull();
-    expect(cmDom.querySelector('.cm-diag-squiggle--warning')).not.toBeNull();
 
     // 验证同区间 error 覆盖 warning 波浪线渲染
     act(() => {
@@ -303,8 +307,10 @@ describe('issue 297 · 查找替换、只读保护、Esc 栈序、着色与波�
         },
       });
     });
-    await screen.findByRole('button', { name: /1 处错误/ }, { timeout: 3000 });
-    expect(cmDom.querySelector('.cm-diag-squiggle--error')).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(screen.getByRole('button', { name: /1 处错误/ })).toBeInTheDocument();
+      expect(cmDom.querySelector('.cm-diag-squiggle--error')).not.toBeNull();
+    }, { timeout: 3000 });
     act(() => {
       view.dispatch({
         changes: {
@@ -314,7 +320,10 @@ describe('issue 297 · 查找替换、只读保护、Esc 栈序、着色与波�
         },
       });
     });
-    await screen.findByRole('button', { name: /1 处警告/ }, { timeout: 3000 });
+    await vi.waitFor(() => {
+      expect(screen.getByRole('button', { name: /1 处警告/ })).toBeInTheDocument();
+      expect(cmDom.querySelector('.cm-diag-squiggle--warning')).not.toBeNull();
+    }, { timeout: 3000 });
 
     // 展开设置面板（SegmentedControl 随展开按需挂载）
     fireEvent.click(screen.getByRole('button', { name: '编辑器设置' }));
@@ -354,8 +363,8 @@ describe('issue 297 · 查找替换、只读保护、Esc 栈序、着色与波�
     });
     await vi.waitFor(() => {
       expect(screen.getByRole('button', { name: '校验通过（点击查看）' })).toBeInTheDocument();
-    });
-    expect(cmDom.querySelector('.cm-diag-squiggle--warning')).toBeNull();
+      expect(cmDom.querySelector('.cm-diag-squiggle--warning')).toBeNull();
+    }, { timeout: 3000 });
   });
 
   it('单行超长滑条着色截断上限与 CursorPosReadout 独立更新不丢行列读数', async () => {

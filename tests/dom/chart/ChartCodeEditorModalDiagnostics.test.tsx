@@ -68,16 +68,18 @@ async function openModalAndWaitReady(
   act(() => {
     openFn();
   });
-  const host = await screen.findByTestId('chart-code-cm-host');
-  const cmDom = host.querySelector('.cm-editor') as HTMLElement;
-  expect(cmDom).not.toBeNull();
-  const view = EditorView.findFromDOM(cmDom)!;
-  expect(view).not.toBeNull();
-  // 等待 scheduleIdle + 首次 200ms 校验落地（generating === false 且非 pending）
+  // 等待 scheduleIdle + CM6 挂载（useEffect）+ 首次 200ms 校验落地（generating === false 且非 pending）
   await vi.waitFor(() => {
     expect(screen.getByRole('button', { name: '复制' })).toBeEnabled();
     expect(screen.queryByText('校验中…')).toBeNull();
+    const hostEl = screen.getByTestId('chart-code-cm-host');
+    const editorEl = hostEl.querySelector('.cm-editor') as HTMLElement | null;
+    expect(editorEl).not.toBeNull();
+    expect(EditorView.findFromDOM(editorEl!)).not.toBeNull();
   });
+  const host = screen.getByTestId('chart-code-cm-host');
+  const cmDom = host.querySelector('.cm-editor') as HTMLElement;
+  const view = EditorView.findFromDOM(cmDom)!;
   return { host, cmDom, view };
 }
 
