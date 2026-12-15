@@ -63,6 +63,72 @@ jobs:
       # 失败会让本 job 红并阻断 artifact 上传（issue 257 开工确认）
       - name: 无界面冒烟：电源锁 + 系统级 ⌘Q 退出（issue 257）
         run: bash scripts/ci/macos-smoke.sh
+      # chart-preview 票 103（分支诊断用，合入 main 前按需收口）：复用 build-macos 跑 150030 动态预览性能探针
+      - name: macOS 动态预览性能诊断（票 103 · 150030）
+        env:
+          AAO_SIM_PERF_OUT: ${{ runner.temp }}/aao-macos-sim-perf
+        run: |
+          mkdir -p "$AAO_SIM_PERF_OUT"
+          {
+            echo "=== uname ==="
+            uname -a
+            echo "=== sw_vers ==="
+            sw_vers
+            echo "=== cpu ==="
+            sysctl -n machdep.cpu.brand_string 2>/dev/null || true
+            sysctl -n hw.ncpu hw.memsize 2>/dev/null || true
+            echo "=== displays ==="
+            system_profiler SPDisplaysDataType 2>/dev/null || true
+            echo "=== audio ==="
+            system_profiler SPAudioDataType 2>/dev/null || true
+          } > "${AAO_SIM_PERF_OUT}/host-info.txt"
+          node scripts/diag-sim-electron-perf.mjs \
+            --post-id=150030 \
+            --duration=10 \
+            --viewport=1440x900 \
+            --with-trace \
+            --save-raw-trace \
+            --out="$AAO_SIM_PERF_OUT"
+      - name: 输出 macOS 动态预览性能摘要
+        if: always()
+        run: |
+          REPORT="${{ runner.temp }}/aao-macos-sim-perf/report.json"
+          if [ ! -f "$REPORT" ]; then
+            echo "未生成 report.json" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          node -e '
+            const fs = require("fs");
+            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const lines = [];
+            lines.push("## macOS Electron 动态预览性能诊断摘要（票 103）");
+            lines.push("");
+            lines.push(`- **谱面**：${r.chart.title} (\`${r.chart.source}\`) · 音符 ${r.chart.visibleHits} / 滑条 ${r.chart.slides}（连接点 ${r.chart.totalConns}）`);
+            lines.push(`- **采样窗口**：${r.sampledWindow.startTimecode} 起 ${r.sampledWindow.durationSec}s`);
+            lines.push(`- **运行环境**：${r.environment.platform}/${r.environment.arch} · Electron ${r.environment.versions.electron} · Chrome ${r.environment.versions.chrome}`);
+            lines.push(`- **音频与封面**：audio=${r.media?.initialAudio?.source ?? "none"} (${Math.round((r.media?.initialAudio?.bytes ?? 0) / 1024)} KB) · cover=${r.media?.cover?.source ?? "none"}${r.media?.audioClockStalledOnHeadless ? " · ⚠️ 无头宿主机 AudioContext 停转，已自动回退无音频完成渲染采集" : ""}`);
+            const first = Object.values(r.scenarios)[0];
+            lines.push(`- **WebGL2**：${first?.webglMeta ? (first.webglMeta.unmaskedRenderer || first.webglMeta.renderer || "unknown") : "⚠️ 未创建或已回退 CPU"}`);
+            lines.push("");
+            lines.push("| 场景 | 音频 | 画布像素 | FPS | avg(ms) | p95(ms) | max(ms) | >20ms | >33ms | LongTask | 键音节点 | WebGL2→2D(ms/f) | putImageData(ms/f) |");
+            lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+            for (const [name, s] of Object.entries(r.scenarios)) {
+              const f = s.frameSummary;
+              const cv = s.canvas ? `${s.canvas.width}x${s.canvas.height}` : "-";
+              const glBlit = s.perFrameApi?.drawImage_webglCanvas?.msPerFrame ?? 0;
+              const putImg = s.perFrameApi?.putImageData?.msPerFrame ?? 0;
+              lines.push(`| ${name} | ${s.audioSource ?? "-"} | ${cv} | ${f.fps} | ${f.avgMs} | ${f.p95Ms} | ${f.maxMs} | ${f.over20} | ${f.over33} | ${s.longTaskCount} | ${s.audioNodesStarted ?? 0} | ${glBlit} | ${putImg} |`);
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          ' "$REPORT"
+      - name: 上传 macOS 动态预览性能诊断产物 (Artifact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aao-editor-macos-sim-perf
+          path: ${{ runner.temp }}/aao-macos-sim-perf
+          if-no-files-found: ignore
+          retention-days: 5
       - name: macOS DMG 更新冒烟 + 截图（release-pipeline 20）
         if: ${{ inputs.update_smoke != false }}
         env:

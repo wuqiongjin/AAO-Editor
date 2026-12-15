@@ -198,6 +198,7 @@
 - [100 浏览器 OPFS 流式导出孤儿残留与 `abort()` 竞争](./issues/100-浏览器OPFS流式导出孤儿残留与abort竞争.md) — **resolved 实现（2026-12-05）**：Chromium 实测纠正①（未 close 的 `.tmp` 恒 0 B，数据在 `.crswap`，刷新自动清）；③a 确认（下载中删源文件 ⇒ File/blob URL 失效、下载取消）。**改成什么** = 下载后只延迟 revoke，不再定时删 OPFS 源文件；打开导出时异步清扫超过 24 h 的 `export-*.tmp`；abort 先停排片并等在途写；配额失败文案中性化。showSaveFilePicker 直写另开 101。
 - [101 浏览器导出改用 showSaveFilePicker 直写评估](./issues/101-浏览器导出改用showSaveFilePicker直写评估.md) — **open（grilling，2026-12-05 票 100 调查后开票，用户选择留后续）**：Chromium 桌面可在导出开始直接选目标文件流式写，绕开 OPFS 与下载时序；待拍板浏览器是否接受「开始前弹保存框」及 Firefox/Safari 回退口径。
 - [102 结算顶栏垂直字心对齐](./issues/102-结算顶栏垂直字心对齐.md) — **resolved（2026-12-05 用户原型定版）**：**改成什么** = 曲名 / Lv 从 `cy+1 / cy+2` 字身框偏移改为按墨迹心对到 `cy`，新增 `titleDY` 旋钮并定档 `0.04%H`（≈0.43px @1080p）；星徽 / 徽章框不动。局部覆盖票 52 JSON（新增键），票 92 覆盖仍有效。
+- [103 macOS 桌面版动态预览卡顿调查与治理](./issues/103-macOS桌面版动态预览卡顿调查与治理.md) — **claimed（2026-12-15 阶段 1 建票）**：用户反馈 macOS Electron 桌面版动态预览卡顿（Windows 流畅）；先落地零侵入 Electron 性能探针并复用既有 `build-artifacts.yml` 的 `build-macos` job 跑 `150030`（无需合入 `main`、Artifacts 5 天自动清理），拿真实数据定根因后再治理且确保 Windows 零回退。
 
 ## Fog
 
