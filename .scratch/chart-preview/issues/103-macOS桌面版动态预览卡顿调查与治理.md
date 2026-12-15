@@ -54,4 +54,19 @@ Related: [80](./80-动态预览清晰度与播放流畅度整改.md)、[88](./88
   - `cpu-bands-dpr2`（`2604×1464` 强制 CPU 光栅）：开始出现掉帧（`59.02 fps`、`max 33.4ms`、`>20ms = 4`、`>33ms = 2`），证明压力量级已能有效拉开 GPU 与 CPU 路径差距；
   - `no-audio-dpr2`（剥离 BGM 对照）：完整跑通并保留键音节点对照；
   - 静态锁测 `PreviewPerfInvariants.test.ts` + `ReleasePipeline.test.ts` 31/31 全绿；
-  - **下一步**：推送分支并在 GitHub Actions 手动运行 `macOS Dynamic Preview Perf Diagnostic`（默认 `post_id=150030`，自动拉取真实谱面 + 真实 MP3 音频 + 真实封面），下载 Artifact 回来分析 macOS 真实数据。
+- **2026-12-15 · GitHub Actions `macos-latest` 首轮实测结果**（Apple M2 Pro Virtual / 15GB RAM / macOS 26.7.3 / Electron 38.8.6 / Chrome 140，真实社区谱 `150030` + 真实 MP3 `4051 KB` + 真实封面 `631 KB`，采样窗 `1:43.0..1:53.0`〔4,509 滑条连接点 / 45 击〕）：
+  - **关键架构差异坐实**：Windows Electron 38 走 `skiaBackendType: "GaneshGL"` + `ANGLE_D3D11`；而 macOS Electron 38 走 **`skiaBackendType: "GraphiteDawnMetal"`（`skia_graphite: enabled_on`）+ `ANGLE_METAL`**——2D 画布（Dawn Metal）与 WebGL2 带体（ANGLE Metal）处于两套独立 Metal 命令队列。
+  - **排除的假设**：
+    - H1 证伪：WebGL2 未失败也未静默回退 CPU（`putImageData = 0`，且强制 `cpu-bands-dpr2` 反而更差：`max 65.3ms`、`>20ms = 4`）；
+    - JS 主线程无瓶颈：`FireAnimationFrame` 均值 `0.45ms`（p95 `1.25ms`），全部 6 组 `LongTask = 0`；
+    - 音频本身未在 60Hz 下造成持续掉帧（`no-audio-dpr2` 与热身后 `baseline-dpr2` 接近）。
+  - **坐实的两条 macOS 专属 GPU 病灶**：
+    1. **ANGLE Metal ↔ Graphite Dawn Metal 跨上下文 `IOSurface` 同步阻塞（头号热点）**：热身后的 8s CDP Trace（485 帧）中，`IOSurfaceImageBacking::WaitForCommandsToBeScheduled::Dawn` 触发 **555 次**（>1 次/帧）、累计 **`253.9ms`**、单次峰值 **`12.06ms`**（`p95 = 1.62ms`），超过 `DoEndRasterCHROMIUM::Flush`（`205.77ms`，峰值 `1.32ms`）成为 `CrGpuMain` 第一大阻塞！且时间线紧咬在 `WebGL → DoEndRasterCHROMIUM::Flush → WaitForCommandsToBeScheduled::Dawn → Present`。A/B 铁证：`no-bands-dpr2`（仅跳过 WebGL2→2D 跨上下文 `drawImage`）直接达到 **`60.0 fps`、`max 19.9ms`、`>20ms = 0`、`>33ms = 0`**。
+    2. **冷态 GPU 尖峰（`216.2ms`）**：`baseline-dpr2` 首轮出现 `max 216.2ms`（`>50ms = 2`，`LongTask = 0`，全在 GPU 进程），第二轮同参数即降至 `25.2ms`，表明 `GraphiteDawnMetal` + `ANGLE_METAL` 首次遇到该帧组合时存在延迟管线/着色器编译或跨队列等待。
+  - **实测盲区（需与用户核对）**：CI 宿主机为 M2 Pro 虚拟化 60Hz + 15GB RAM，且 `1:43.0..1:53.0` 偏向纯 SP 滑条（仅 4.5 击/秒），稳态平均仍达 `58.32 fps`。经用户补充确认：用户装的是最新 `0.2.3`（含票 88/89）、Apple Silicon M 系列、无外接 4K 屏、体感为「一卡一卡的」，与本轮抓到的 `WaitForCommandsToBeScheduled::Dawn` 周期性跨队列阻塞 + `216.2ms` 冷管线尖峰高度吻合。
+- **2026-12-15 · 阶段 2 首轮治理落地（零伤 Windows）**：
+  1. **`electron/main.cjs`**：仅在 `process.platform === 'darwin'` 下追加 `app.commandLine.appendSwitch('disable-features', 'SkiaGraphite')`，让 macOS 2D Canvas 从 `GraphiteDawnMetal` 回退至与 WebGL2 同源的 `Ganesh`（ANGLE Metal）后端，消除 Dawn↔ANGLE 跨队列 `IOSurface` 同步阻塞；`win32` 路径零改动。
+  2. **`src/preview/video/sim/prepareSimRendering.ts`**：`fullscreenScoreWarmupWidth` 上限从 `2560` 提升至 `3840`（覆盖 MacBook Pro 14"/16" Retina 2× 全屏 `3024` / `3456px`），避免全屏下 `scoreFill` 放大采样漏预热。
+  3. **锁测**：`tests/unit/preview/video/PrepareSimRendering.test.ts` 新增 Retina 2× 预热至 `3456` 且 5K 封顶 `3840` 用例；`tests/static/PreviewPerfInvariants.test.ts` 新增 `darwin` 隔离禁用 `SkiaGraphite` 且不污染 `win32` 静态守卫。
+  4. **探针扩展**：`scripts/diag-sim-electron-perf.mjs` 新增 `climax-dpr2`（`150030` 最高打击+滑条综合高潮窗）与 `retina-fs-dpr2`（`1728×1117 @ DPR=2`，模拟 MacBook Pro 16" 全屏分辨率），`build-artifacts.yml` 摘要同步打印 `skiaBackendType` 与 `WaitForCommandsToBeScheduled::Dawn` 前后对比。
+  - **下一步**：推送到 GitHub 分支重跑 `Build Test Artifacts (macos)`，对照验证 `skiaBackendType`、`WaitForCommandsToBeScheduled::Dawn`、冷尖峰与高潮/全屏帧率；如若 `Ganesh` 仍有跨上下文等待，则推进备选路线 A1（实时舞台 3 层 DOM 硬件合成）。

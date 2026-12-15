@@ -51,12 +51,12 @@ function preparationSeconds(input: SimFrameInput): number[] {
   return [...times];
 }
 
-/** 目标全屏物理宽：保证窗口首进时也能预热全屏下的 `scoreFill` 放大采样着色器。 */
+/** 目标全屏物理宽：保证窗口首进时也能预热全屏下的 `scoreFill` 放大采样着色器（覆盖 MacBook Retina 2× 全屏最高 3840px）。 */
 function fullscreenScoreWarmupWidth(bw: number, density: number): number {
   const screenW = typeof window !== 'undefined' && window.screen?.width > 0
     ? Math.round(window.screen.width * density)
     : 1920;
-  return Math.max(bw, Math.min(2560, Math.max(1920, screenW)));
+  return Math.max(bw, Math.min(3840, Math.max(1920, screenW)));
 }
 
 /**

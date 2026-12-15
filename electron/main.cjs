@@ -197,6 +197,14 @@ if (process.platform === 'win32' && app && app.commandLine && typeof app.command
     app.commandLine.appendSwitch('disable-background-timer-throttling');
 }
 
+// chart-preview 票 103：macOS Electron 38 默认启用 Skia Graphite（GraphiteDawnMetal），
+// 与 WebGL2 带体（ANGLE Metal）分属两套独立 Metal 命令队列；动态预览每帧 ctx.drawImage(webglCanvas)
+// 会触发 IOSurfaceImageBacking::WaitForCommandsToBeScheduled::Dawn 跨队列同步阻塞与冷管线尖峰。
+// 仅在 darwin 禁用 SkiaGraphite，回落到与 WebGL2 同源的 Ganesh（ANGLE Metal）后端；win32 路径零改动。
+if (process.platform === 'darwin' && app && app.commandLine && typeof app.commandLine.appendSwitch === 'function') {
+    app.commandLine.appendSwitch('disable-features', 'SkiaGraphite');
+}
+
 app.whenReady().then(() => {
     setupApplicationMenu(process.platform, app.name, Menu);
     // 只读协议：媒体标签按 URL 读素材缓存里的缩略图（不联网；缺图回 404，界面自己降级）

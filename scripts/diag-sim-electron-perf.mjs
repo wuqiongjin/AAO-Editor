@@ -45,11 +45,13 @@ const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, '..');
 
 const ALL_SCENARIOS = {
-  'baseline-dpr2': { dpr: 2, ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: false } },
-  'baseline-dpr1': { dpr: 1, ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: false } },
-  'no-bands-dpr2': { dpr: 2, ablation: { skipBands: true, forceCpuBands: false, clampSmoothingLow: false } },
-  'cpu-bands-dpr2': { dpr: 2, ablation: { skipBands: false, forceCpuBands: true, clampSmoothingLow: false } },
-  'low-smooth-dpr2': { dpr: 2, ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: true } },
+  'baseline-dpr2': { dpr: 2, windowMode: 'slide', ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: false } },
+  'climax-dpr2': { dpr: 2, windowMode: 'hit', ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: false } },
+  'retina-fs-dpr2': { dpr: 2, windowMode: 'hit', viewport: { w: 1728, h: 1117 }, ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: false } },
+  'baseline-dpr1': { dpr: 1, windowMode: 'slide', ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: false } },
+  'no-bands-dpr2': { dpr: 2, windowMode: 'slide', ablation: { skipBands: true, forceCpuBands: false, clampSmoothingLow: false } },
+  'cpu-bands-dpr2': { dpr: 2, windowMode: 'slide', ablation: { skipBands: false, forceCpuBands: true, clampSmoothingLow: false } },
+  'low-smooth-dpr2': { dpr: 2, windowMode: 'slide', ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: true } },
 };
 
 function parseArgs(argv) {
@@ -268,6 +270,10 @@ function analyzeChart(chart, windowSec) {
   let bestScore = -1;
   let bestHits = 0;
   let bestConns = 0;
+  let bestHitStart = 0;
+  let bestHitScore = -1;
+  let bestHitHits = 0;
+  let bestHitConns = 0;
   const maxStart = Math.max(0, Math.floor(maxSec - win - 2));
   for (let s = 0; s <= maxStart; s++) {
     let h = 0;
@@ -282,6 +288,14 @@ function analyzeChart(chart, windowSec) {
       bestStart = s;
       bestHits = h;
       bestConns = c;
+    }
+    // 打击 + 滑条综合高潮窗（高音符密度优先，覆盖高打击特效 + 键音 + 带体叠加场景）
+    const hitScore = h * 40 + c;
+    if (hitScore > bestHitScore) {
+      bestHitScore = hitScore;
+      bestHitStart = s;
+      bestHitHits = h;
+      bestHitConns = c;
     }
   }
 
@@ -298,6 +312,12 @@ function analyzeChart(chart, windowSec) {
       durationSec: win,
       hitsInWindow: bestHits,
       slideConnsInWindow: bestConns,
+    },
+    climaxWindow: {
+      startSec: bestHitStart,
+      durationSec: win,
+      hitsInWindow: bestHitHits,
+      slideConnsInWindow: bestHitConns,
     },
   };
 }
@@ -427,6 +447,7 @@ function summarizeCdpTrace(events) {
   const byName = new Map();
   const watchlistPatterns = [
     /DoEndRasterCHROMIUM::Flush/i,
+    /WaitForCommandsToBeScheduled/i,
     /CommandBufferService/i,
     /PutChanged/i,
     /MemoryPressure/i,
@@ -1081,7 +1102,14 @@ async function main() {
     let audioClockStalledOnHeadless = false;
 
     const runScenario = async (name, cfg, runTrace) => {
-      console.log(`\n[scenario] === ${name} (viewport=${opts.viewportW}x${opts.viewportH}, dpr=${cfg.dpr}, audio=${activeAudio.source}) ===`);
+      const vw = cfg.viewport?.w ?? opts.viewportW;
+      const vh = cfg.viewport?.h ?? opts.viewportH;
+      const scenarioStartSec = opts.forcedStartSec ?? (
+        cfg.windowMode === 'hit' ? analysis.climaxWindow.startSec : analysis.densestWindow.startSec
+      );
+      console.log(
+        `\n[scenario] === ${name} (viewport=${vw}x${vh}, dpr=${cfg.dpr}, start=${formatTimecode(scenarioStartSec)}, audio=${activeAudio.source}) ===`,
+      );
 
       if (await page.locator('.pv-field__canvas').count()) {
         await staticModeBtn.click();
@@ -1090,8 +1118,8 @@ async function main() {
 
       await cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => {});
       await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: opts.viewportW,
-        height: opts.viewportH,
+        width: vw,
+        height: vh,
         deviceScaleFactor: cfg.dpr,
         mobile: false,
       });
@@ -1118,12 +1146,12 @@ async function main() {
       const coldWarmupMs = Date.now() - tEnter0;
       await page.waitForTimeout(400);
 
-      await seekPreviewTo(page, startSec);
+      await seekPreviewTo(page, scenarioStartSec);
 
       const res = await measureWindow(page, opts.durationSec);
       res.coldWarmupMs = coldWarmupMs;
       res.audioSource = activeAudio.source;
-      res.config = cfg;
+      res.config = { ...cfg, viewport: { w: vw, h: vh }, startSec: scenarioStartSec };
 
       console.log(
         `  -> frames=${res.frameSummary.frames}, avg=${res.frameSummary.avgMs}ms (${res.frameSummary.fps} fps), ` +
@@ -1134,7 +1162,7 @@ async function main() {
 
       if (runTrace) {
         console.log(`[trace] 启动 CDP Tracing 采集（${name}，单独一轮不污染纯净 FPS）...`);
-        await seekPreviewTo(page, startSec);
+        await seekPreviewTo(page, scenarioStartSec);
         const traceEvents = [];
         const onTraceData = (ev) => {
           if (Array.isArray(ev.value)) traceEvents.push(...ev.value);
