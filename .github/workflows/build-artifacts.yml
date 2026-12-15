@@ -1,10 +1,10 @@
-# 分支自测打包 workflow：手动 dispatch → 单平台 / 全平台构建 → 上传 Artifacts 供下载自测。
+# 分支自测打包与 macOS 冒烟 workflow：手动 dispatch → 按平台与开关执行构建、冒烟或上传 Artifacts。
 # 与 release.yml（正式发版）严格隔离：
-# 1. 合入 main 后，任意新分支均可在 GitHub Actions 界面手动选择该分支进行自测打包。
+# 1. 合入 main 后，任意新分支均可在 GitHub Actions 界面手动选择该分支运行。
 # 2. 支持单选 macos / windows / linux 或 all（全平台），节省等待时间与 Actions 配额。
-# 3. 不要求 tag，不校验 version，不修改/发布 GitHub Release，不更新 latest.yml（避免污染自动更新）。
-# 4. 运行 npm run electron:dist（自带 --publish=never）。
-# 5. 产物通过 actions/upload-artifact 上传，可在 Actions 运行页面直接下载安装包。
+# 3. macOS 的构建、上传、单测与各项冒烟均以布尔开关显式开启（默认全关），避免日常按需验证互相绑架。
+# 4. 不要求 tag，不校验 version，不修改/发布 GitHub Release，不更新 latest.yml（避免污染自动更新）。
+# 5. 运行 npm run electron:dist（自带 --publish=never）。
 # 所有 job 的 checkout 都关 persist-credentials：只读构建，token 不落 .git/config。
 name: Build Test Artifacts
 
@@ -21,8 +21,33 @@ on:
           - windows
           - linux
           - all
-      update_smoke:
-        description: '运行 macOS 更新链路冒烟测试并上传截图 (screencapture)'
+      macos_build_dmg:
+        description: '构建 macOS 安装包（.dmg / .zip，不发布）'
+        required: false
+        type: boolean
+        default: false
+      macos_upload_dmg:
+        description: '上传 macOS 安装包 Artifact（未勾选构建时会自动触发构建）'
+        required: false
+        type: boolean
+        default: false
+      macos_unit_tests:
+        description: '运行全量单测（npm test）'
+        required: false
+        type: boolean
+        default: false
+      macos_power_quit_smoke:
+        description: '运行 macOS 无界面电源锁与 ⌘Q 退出冒烟测试'
+        required: false
+        type: boolean
+        default: false
+      macos_preview_perf_smoke:
+        description: '运行 macOS 动态预览性能冒烟测试并上传诊断产物'
+        required: false
+        type: boolean
+        default: false
+      macos_update_smoke:
+        description: '运行 macOS DMG 更新链路冒烟测试并上传截图（自动启用构建）'
         required: false
         type: boolean
         default: false
@@ -32,8 +57,15 @@ permissions:
 
 jobs:
   build-macos:
-    name: Build macOS (.dmg)
-    if: inputs.platform == 'macos' || inputs.platform == 'all'
+    name: Build & Smoke macOS
+    if: >-
+      (inputs.platform == 'macos' || inputs.platform == 'all') &&
+      (inputs.macos_build_dmg == true ||
+       inputs.macos_upload_dmg == true ||
+       inputs.macos_unit_tests == true ||
+       inputs.macos_power_quit_smoke == true ||
+       inputs.macos_preview_perf_smoke == true ||
+       inputs.macos_update_smoke == true)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,94 +88,43 @@ jobs:
         env:
           ASSETS_SOURCE: ${{ secrets.ASSETS_SOURCE }}
         run: bash scripts/ci/ci-assets.sh
-      - name: 现有单测（issue 257 Q12：打包 job 顺带跑）
+      - name: 现有单测（按需开关，issue 257 Q12）
+        if: inputs.macos_unit_tests == true
         run: npm test
       - name: 构建 macOS 安装包（不发布）
+        if: inputs.macos_build_dmg == true || inputs.macos_upload_dmg == true || inputs.macos_update_smoke == true
         run: npm run electron:dist
-      # 失败会让本 job 红并阻断 artifact 上传（issue 257 开工确认）
+      - name: 构建渲染产物（供无需 DMG 的冒烟测试）
+        if: >-
+          (inputs.macos_power_quit_smoke == true || inputs.macos_preview_perf_smoke == true) &&
+          !(inputs.macos_build_dmg == true || inputs.macos_upload_dmg == true || inputs.macos_update_smoke == true)
+        run: npm run build:release
+      # 失败会让本 job 红并阻断开启了上传时的 artifact 上传（issue 257 开工确认）
       - name: 无界面冒烟：电源锁 + 系统级 ⌘Q 退出（issue 257）
+        if: inputs.macos_power_quit_smoke == true
         run: bash scripts/ci/macos-smoke.sh
-      # chart-preview 票 103（分支诊断用，合入 main 前按需收口）：复用 build-macos 跑 150030 动态预览性能探针
-      - name: macOS 动态预览性能诊断（票 103 · 150030）
+      # chart-preview 票 103：macOS 动态预览性能冒烟与回归复测（默认关闭，按需开启）
+      - name: macOS 动态预览性能冒烟测试（票 103 · 150030）
+        if: inputs.macos_preview_perf_smoke == true
         env:
           AAO_SIM_PERF_OUT: ${{ runner.temp }}/aao-macos-sim-perf
-        run: |
-          mkdir -p "$AAO_SIM_PERF_OUT"
-          {
-            echo "=== uname ==="
-            uname -a
-            echo "=== sw_vers ==="
-            sw_vers
-            echo "=== cpu ==="
-            sysctl -n machdep.cpu.brand_string 2>/dev/null || true
-            sysctl -n hw.ncpu hw.memsize 2>/dev/null || true
-            echo "=== displays ==="
-            system_profiler SPDisplaysDataType 2>/dev/null || true
-            echo "=== audio ==="
-            system_profiler SPAudioDataType 2>/dev/null || true
-          } > "${AAO_SIM_PERF_OUT}/host-info.txt"
-          node scripts/diag-sim-electron-perf.mjs \
-            --post-id=150030 \
-            --duration=10 \
-            --viewport=1440x900 \
-            --with-trace \
-            --save-raw-trace \
-            --out="$AAO_SIM_PERF_OUT"
-      - name: 输出 macOS 动态预览性能摘要
-        if: always()
-        run: |
-          REPORT="${{ runner.temp }}/aao-macos-sim-perf/report.json"
-          if [ ! -f "$REPORT" ]; then
-            echo "未生成 report.json" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          node -e '
-            const fs = require("fs");
-            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const lines = [];
-            lines.push("## macOS Electron 动态预览性能诊断摘要（票 103）");
-            lines.push("");
-            lines.push(`- **谱面**：${r.chart.title} (\`${r.chart.source}\`) · 音符 ${r.chart.visibleHits} / 滑条 ${r.chart.slides}（连接点 ${r.chart.totalConns}）`);
-            lines.push(`- **采样窗口**：${r.sampledWindow.startTimecode} 起 ${r.sampledWindow.durationSec}s`);
-            lines.push(`- **运行环境**：${r.environment.platform}/${r.environment.arch} · Electron ${r.environment.versions.electron} · Chrome ${r.environment.versions.chrome}`);
-            lines.push(`- **Skia / GPU 后端**：\`skiaBackendType=${r.environment.gpuInfo?.auxAttributes?.skiaBackendType ?? "unknown"}\` · \`skia_graphite=${r.environment.gpuFeatureStatus?.skia_graphite ?? "unknown"}\` · \`displayType=${r.environment.gpuInfo?.auxAttributes?.displayType ?? "unknown"}\``);
-            lines.push(`- **音频与封面**：audio=${r.media?.initialAudio?.source ?? "none"} (${Math.round((r.media?.initialAudio?.bytes ?? 0) / 1024)} KB) · cover=${r.media?.cover?.source ?? "none"}${r.media?.audioClockStalledOnHeadless ? " · ⚠️ 无头宿主机 AudioContext 停转，已自动回退无音频完成渲染采集" : ""}`);
-            const first = Object.values(r.scenarios)[0];
-            lines.push(`- **WebGL2**：${first?.webglMeta ? (first.webglMeta.unmaskedRenderer || first.webglMeta.renderer || "unknown") : "⚠️ 未创建或已回退 CPU"}`);
-            const tracePath = "${{ runner.temp }}/aao-macos-sim-perf/cdp-trace-summary.json";
-            if (fs.existsSync(tracePath)) {
-              const t = JSON.parse(fs.readFileSync(tracePath, "utf8"));
-              const dawnWait = (t.watchlist || []).find((w) => w.name === "IOSurfaceImageBacking::WaitForCommandsToBeScheduled::Dawn");
-              const flush = (t.watchlist || []).find((w) => w.name === "RasterDecoderImpl::DoEndRasterCHROMIUM::Flush");
-              lines.push(`- **CDP Trace 关键同步**：\`WaitForCommandsToBeScheduled::Dawn\`=${dawnWait ? `${dawnWait.count}次 / total ${dawnWait.totalMs}ms / max ${dawnWait.maxMs}ms` : "0次"} · \`DoEndRasterCHROMIUM::Flush\`=${flush ? `${flush.count}次 / total ${flush.totalMs}ms / max ${flush.maxMs}ms` : "-"}`);
-            }
-            lines.push("");
-            lines.push("| 场景 | 窗口 | 音频 | 画布像素 | FPS | avg(ms) | p95(ms) | max(ms) | >20ms | >33ms | LongTask | 键音节点 | WebGL2→2D(ms/f) | putImageData(ms/f) |");
-            lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-            for (const [name, s] of Object.entries(r.scenarios)) {
-              const f = s.frameSummary;
-              const cv = s.canvas ? `${s.canvas.width}x${s.canvas.height}` : "-";
-              const glBlit = s.perFrameApi?.drawImage_webglCanvas?.msPerFrame ?? 0;
-              const putImg = s.perFrameApi?.putImageData?.msPerFrame ?? 0;
-              lines.push(`| ${name} | ${s.startTimecode}→${s.endTimecode} | ${s.audioSource ?? "-"} | ${cv} | ${f.fps} | ${f.avgMs} | ${f.p95Ms} | ${f.maxMs} | ${f.over20} | ${f.over33} | ${s.longTaskCount} | ${s.audioNodesStarted ?? 0} | ${glBlit} | ${putImg} |`);
-            }
-            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
-          ' "$REPORT"
-      - name: 上传 macOS 动态预览性能诊断产物 (Artifact)
-        if: always()
+        run: bash scripts/ci/macos-preview-perf-smoke.sh
+      - name: 上传 macOS 动态预览性能冒烟产物 (Artifact)
+        if: ${{ !cancelled() && inputs.macos_preview_perf_smoke == true }}
         uses: actions/upload-artifact@v4
         with:
           name: aao-editor-macos-sim-perf
           path: ${{ runner.temp }}/aao-macos-sim-perf
           if-no-files-found: ignore
           retention-days: 5
+      # release-pipeline 20：macOS 无签名 DMG 更新冒烟 + 截图（默认关闭，按需开启）
       - name: macOS DMG 更新冒烟 + 截图（release-pipeline 20）
-        if: ${{ inputs.update_smoke != false }}
+        if: inputs.macos_update_smoke == true
         env:
           AAO_SMOKE_SHOT_DIR: ${{ runner.temp }}/aao-macos-update-smoke-shots
         run: bash scripts/ci/macos-update-smoke.sh
       - name: 上传 macOS 更新冒烟截图 (Artifact)
-        if: ${{ always() && inputs.update_smoke != false }}
+        if: ${{ !cancelled() && inputs.macos_update_smoke == true }}
         uses: actions/upload-artifact@v4
         with:
           name: aao-editor-macos-update-smoke-shots
@@ -151,6 +132,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: 上传 macOS 安装包 (Artifact)
+        if: inputs.macos_upload_dmg == true
         uses: actions/upload-artifact@v4
         with:
           name: aao-editor-macos

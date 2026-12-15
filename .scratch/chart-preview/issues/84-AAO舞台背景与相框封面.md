@@ -57,7 +57,7 @@ Blocked by: none
 - `tests/unit/preview/video/SimField.test.ts`：给了 cover 就画、没给不画；cover 的 `drawImage` 调用落在背景图**之后**、黑罩**之前**（用调用序断言，照既有 `SimField` 惯例）。
 - `tests/unit/settings/*`：`DEFAULT_PREVIEW_SETTINGS.bgPackId === 'aao-stage'`；老设置存 `skin00` 读盘后仍是 `skin00`（不迁移）。
 - `tests/unit/preview/static/exportPanels.test.ts`：`DEFAULT_PREVIEW_SETTINGS` 改默认后不引入形状回归（宽图不画背景）。
-- **像素 / 人工验收**（单测覆盖不到 Canvas 合成顺序）：`node scripts/sim-shot.mjs` 抓一帧，确认相框封面**在**车道线之下、**被**场地图压暗；再导一条 1080p 视频看开场③段是否已带封面（而非④段才出现）；`PreviewDisplayPanel` hover 大预览与舞台一致。
+- **像素 / 人工验收**（单测覆盖不到 Canvas 合成顺序）：`node scripts/verify/sim-shot.mjs` 抓一帧，确认相框封面**在**车道线之下、**被**场地图压暗；再导一条 1080p 视频看开场③段是否已带封面（而非④段才出现）；`PreviewDisplayPanel` hover 大预览与舞台一致。
 
 ## 自检（2026-11-23，与设计对照）
 
@@ -100,7 +100,7 @@ Blocked by: none
 
 - `tsc -b` 通过；`eslint` 只余 1 条既有的 fast-refresh warning。
 - 单测：`SimAssetPacks` / `SimAssets` / `SimGeometry` / `SimField`（新增「相框封面」5 例：绘制顺序、自然比例取景、cover 裁切、无封面、空态）/ `AppSettingsSimPacks` 全绿；连带改的 `PreviewDisplayPanel` / `PreviewPageWiring` / `VideoExportWiring` 也全绿。
-- 像素验收：本机 `docs/resource/SampleChartCode` 为空、`scripts/sim-shot.mjs` 跑不起来，改用一个一次性脚本在 **vite 现编译的真模块**（`simGeometry` / `simField`）+ **真素材**上画一帧存 `/workspace/.cache/aao-verify.png`（临时图，未入仓）：相框 287×288 落在 `x 522.6 / y 163.3`，背景 1760.9×880.4 顶贴 `y=0`，封面被压在车道线之下、整体被 0.7 亮度压暗 —— 与定案一致。
+- 像素验收：本机 `docs/resource/SampleChartCode` 为空、`scripts/verify/sim-shot.mjs` 跑不起来，改用一个一次性脚本在 **vite 现编译的真模块**（`simGeometry` / `simField`）+ **真素材**上画一帧存 `/workspace/.cache/aao-verify.png`（临时图，未入仓）：相框 287×288 落在 `x 522.6 / y 163.3`，背景 1760.9×880.4 顶贴 `y=0`，封面被压在车道线之下、整体被 0.7 亮度压暗 —— 与定案一致。
 
 **还没人眼验收的一项**：真机导出一条 1080p 视频，确认开场第③段就带相框封面（而不是④段才出现），以及结算章末帧带上它。需要一份有封面的工程 + WebCodecs 环境，跑不了自动断言。
 

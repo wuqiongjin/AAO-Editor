@@ -1,6 +1,6 @@
 // 预览像素验收脚本（本地开发用，需 dev server + playwright）：建工程 + 新增谱面（贴样例代码）→
 // 打开该谱 → 预览页抓「面板 canvas 的原生位图」（toDataURL，= 用户看到的像素）+ 工作台对照。
-// 用法：node scripts/preview-shot.mjs [谱面JSON路径] [输出前缀]
+// 用法：node scripts/verify/preview-shot.mjs [谱面JSON路径] [输出前缀]
 // （默认样例谱 `docs/resource/SampleChartCode/` 为本地语料、不入 git，缺失时自备 JSON 路径。）
 import { chromium } from 'playwright';
 import { readFileSync, writeFileSync } from 'node:fs';

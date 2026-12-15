@@ -8,7 +8,7 @@
 //       ③ 亮缘比中线亮（材质有亮边）。
 //
 // 用法（需 dev server + playwright）：
-//   node scripts/verify-band-material.mjs [--url=http://127.0.0.1:5173/] [--seek=0:01.5]
+//   node scripts/verify/verify-band-material.mjs [--url=http://127.0.0.1:5173/] [--seek=0:01.5]
 // 退出码：0 = 全部达标；1 = 有断言不达标。
 import { chromium } from 'playwright';
 

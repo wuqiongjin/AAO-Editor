@@ -2,7 +2,7 @@
 //
 // 单测看不到 Canvas 像素，但**纯函数内核**能直接读 RGBA 缓冲：这里锁的是画质事实
 // （横截面中心 / 亮缘 / 软边、无段间横纹、纵向整条一次、自叠 / 交叉叠亮），
-// 浏览器里的回贴与皮肤切换另由 scripts/verify-sim-band-raster.mjs 做像素验收。
+// 浏览器里的回贴与皮肤切换另由 scripts/verify/verify-sim-band-raster.mjs 做像素验收。
 import { describe, expect, it } from 'vitest';
 import {
   buildSimBandRasterMaterial,

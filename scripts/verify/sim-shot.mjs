@@ -2,7 +2,7 @@
 //   建工程 → 新增谱面（贴样例代码）→ 打开该谱 → 预览页 → 切「动态预览」→ 抓**场地 canvas 的原生位图**
 //   （`toDataURL`，= 用户看到的像素）+ 页面截图，并打印人工验收清单要看的那几项。
 //
-// 用法：node scripts/sim-shot.mjs [谱面JSON路径] [输出前缀]
+// 用法：node scripts/verify/sim-shot.mjs [谱面JSON路径] [输出前缀]
 // （默认样例谱 `docs/resource/SampleChartCode/` 为本地语料、不入 git，缺失时自备 JSON 路径。）
 // 环境变量：VIEWPORT=1680x1000（视口）/ DSF=2（设备像素比）/ URL=http://127.0.0.1:5173/
 //

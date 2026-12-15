@@ -12,7 +12,7 @@
 //   ⑧ 显式档位缓冲尺寸；⑨ 实时稀疏 / 密集均固定 50%；⑩ 导出固定 100%。
 //
 // 用法（需先 `bash scripts/dev.sh`；云环境自动取 CNB_VSCODE_PROXY_URI 的 5173 端口）：
-//   node scripts/verify-sim-band-raster.mjs [--url=<对外访问地址>]
+//   node scripts/verify/verify-sim-band-raster.mjs [--url=<对外访问地址>]
 // 退出码：0 = 全部达标；1 = 有断言不达标；2 = 素材缺件（跑不了）。
 import { chromium } from 'playwright';
 

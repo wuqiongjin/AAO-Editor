@@ -8,9 +8,9 @@
 // 对不对"（照 issue 106 先例）。本脚本是锁测的**替代证据**，验收线 IoU ≥ 0.8。
 //
 // 用法：
-//   node scripts/verify-slide-band-order.mjs <png> <chart.json> [选项]
+//   node scripts/verify/verify-slide-band-order.mjs <png> <chart.json> [选项]
 // 例（issue 115 的验收命令）：
-//   node scripts/verify-slide-band-order.mjs bestdori.png docs/resource/SampleChartCode/Community/150030.json \
+//   node scripts/verify/verify-slide-band-order.mjs bestdori.png docs/resource/SampleChartCode/Community/150030.json \
 //        --slide=1 --beat0=2 --lane=19 --x0=11 --s=148 --y0=728.5 --dir=up
 // 不知道尺度就加 `--fit`：网格搜索 (S, y0) 取 IoU 最大的组合（上下两个方向都试）。
 //
@@ -92,7 +92,7 @@ const opt = (name, dflt) => {
 const png = args.find((a) => !a.startsWith('--'));
 const jsonPath = args.filter((a) => !a.startsWith('--'))[1];
 if (!png || !jsonPath) {
-  console.error('用法：node scripts/verify-slide-band-order.mjs <png> <chart.json> [--fit] [--slide=i] [--lane=px] [--x0=px] [--s=px] [--y0=px] [--dir=up|down]');
+  console.error('用法：node scripts/verify/verify-slide-band-order.mjs <png> <chart.json> [--fit] [--slide=i] [--lane=px] [--x0=px] [--s=px] [--y0=px] [--dir=up|down]');
   process.exit(2);
 }
 const LANE_W = Number(opt('lane', 19));

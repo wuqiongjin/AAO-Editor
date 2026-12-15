@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/verify-visual.mjs
+ * scripts/verify/verify-visual.mjs
  *
  * 全矩阵跨 DPR / 跨缩放音符视觉抗畸变验证脚本 (issue 222 · Q4=A & Q6=A)
  *
@@ -13,7 +13,7 @@
  *    - 白色描边纯净度 (130% 下消除深青色 76,105,113 Atlas Bleeding)
  *
  * 用法：
- *   node scripts/verify-visual.mjs [--save] [--out=.scratch/visual-snapshots]
+ *   node scripts/verify/verify-visual.mjs [--save] [--out=.scratch/visual-snapshots]
  */
 import { chromium } from 'playwright';
 import fs from 'node:fs';
@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const repoRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(__dirname, '../..');
 
 const args = process.argv.slice(2);
 const shouldSave = args.includes('--save') || true; // 默认保存快照供目测

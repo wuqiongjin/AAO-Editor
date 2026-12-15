@@ -5,7 +5,7 @@
 //   - issue 261：播种多张片段卡，播放中首次与重复展开/收起「片段库抽屉」零 >50ms LongTask、零闪空、复用保活 DOM 且轨道零拉伸
 //
 // 用法：
-//   node scripts/smoke-workspace-playback.mjs [--url=http://localhost:5173/]
+//   node scripts/verify/smoke-workspace-playback.mjs [--url=http://localhost:5173/]
 // 退出码：0 = 全部断言通过；1 = 存在断言失败。
 import { chromium } from 'playwright';
 

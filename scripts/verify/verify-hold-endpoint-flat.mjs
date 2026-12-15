@@ -8,7 +8,7 @@
  * 结论须与票内扁平口径合起来看：`slideEndpointFor()` 恒取 `FLAT_LANE=3`（`NoteSkin.test.ts`），
  * 且按住帧也走它（`SimField.test.ts`），所以屏上出现的始终是这里量出的那张端正图。
  *
- * 用法：node scripts/verify-hold-endpoint-flat.mjs
+ * 用法：node scripts/verify/verify-hold-endpoint-flat.mjs
  * 退出码：0 = 扁平轨端正 + 外轨确实歪（说明不能按轨取图）；1 = 有断言不达标。
  */
 import { chromium } from 'playwright';
@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const FLAT_LANE = 3;
 
 // 注册表是生成的 TS，但 `long` 段是纯 JSON 形状；只取第一个包（skin00，默认 slide 包）。

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/diag-sim-electron-perf.mjs
+ * scripts/verify/diag-sim-electron-perf.mjs
  *
  * 零侵入 Electron 动态预览性能诊断与 A/B 消融探针（chart-preview 票 103）。
  *
@@ -13,7 +13,7 @@
  *   - 产出紧凑的结构化 Artifact（report.json、cdp-trace-summary.json、可选 trace-*.json.gz 与关键帧截图）。
  *
  * 用法：
- *   node scripts/diag-sim-electron-perf.mjs [选项]
+ *   node scripts/verify/diag-sim-electron-perf.mjs [选项]
  *
  * 选项：
  *   --post-id=<id>          从社区拉取谱面 + 真实音频 + 封面（默认 150030）
@@ -36,13 +36,13 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { fetchCommunityPost } from './lib/bestdori-community.mjs';
-import { audioUrlForCommunityPost } from './lib/bestdori-audio.mjs';
-import { downloadToFile } from './lib/bestdori-http.mjs';
+import { fetchCommunityPost } from '../lib/bestdori-community.mjs';
+import { audioUrlForCommunityPost } from '../lib/bestdori-audio.mjs';
+import { downloadToFile } from '../lib/bestdori-http.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const repoRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(__dirname, '../..');
 
 const ALL_SCENARIOS = {
   'baseline-dpr2': { dpr: 2, windowMode: 'slide', ablation: { skipBands: false, forceCpuBands: false, clampSmoothingLow: false } },

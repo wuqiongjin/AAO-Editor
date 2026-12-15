@@ -3,7 +3,7 @@
 //   问题 4：场地图 / 判定线拉满画布 ⇒ 素材自带的轨道标记与车道线跟音符错位（应"设计 px 1:1"）。
 //
 // 单测为什么够：出帧是纯函数（`drawSimFrameAt(ctx, frame, seconds)`）——把精灵换成记录替身，
-// 就能看清"这一秒画了哪些元素、画在哪个矩形"；**光栅观感**仍归 `scripts/sim-shot.mjs` 的位图人工核对。
+// 就能看清"这一秒画了哪些元素、画在哪个矩形"；**光栅观感**仍归 `scripts/verify/sim-shot.mjs` 的位图人工核对。
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hasAssetSnapshot } from '@/tests/support/assetSnapshot';
 import type { ChartNote, SingleNote, SlideNote } from '@/src/chart/types';

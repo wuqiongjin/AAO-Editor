@@ -17,7 +17,7 @@ Related: [80](./80-动态预览清晰度与播放流畅度整改.md)、[88](./88
 
 ## 诊断方案（阶段 1：先拿证据，不动业务渲染）
 
-1. **脚本**：新增 `scripts/diag-sim-electron-perf.mjs`（独立探针脚本，**不修改 `src/` 热路径**）：
+1. **脚本**：新增 `scripts/verify/diag-sim-electron-perf.mjs`（独立探针脚本，**不修改 `src/` 热路径**）：
    - 通过 Playwright `_electron.launch()` 启动构建产物 `dist/`（隔离临时 `userData`，不碰本机用户目录）；
    - 加载 `150030`（默认 `--post-id=150030` 实时拉取谱面 + **真实 MP3 音频 + 封面**；也支持 `--chart=<file>` / `--audio=<file>` 或 `--synthetic` 极端高压 SP 谱 + 44.1kHz 合成 WAV），自动分析谱面滑条连接密度与音符密度，选取代表性高密窗口并等待 BGM `decodeAudioData` 完成；
    - 通过 CDP（`Tracing.start` + `Emulation.setDeviceMetricsOverride`）与渲染进程无侵入包装，采集：
@@ -47,7 +47,7 @@ Related: [80](./80-动态预览清晰度与播放流畅度整改.md)、[88](./88
 
 ## Comments
 
-- **2026-12-15**：建票（经用户确认卡顿反馈来自 macOS 桌面版 Electron，非 iOS）；落地 `scripts/diag-sim-electron-perf.mjs`，并直接复用既有 `.github/workflows/build-artifacts.yml` 的 `build-macos` job 挂载诊断步骤（不新增 workflow、无需合入 `main` 即可按分支触发，Artifact `retention-days: 5`）。
+- **2026-12-15**：建票（经用户确认卡顿反馈来自 macOS 桌面版 Electron，非 iOS）；落地 `scripts/verify/diag-sim-electron-perf.mjs`，并直接复用既有 `.github/workflows/build-artifacts.yml` 的 `build-macos` job 挂载诊断步骤（不新增 workflow、无需合入 `main` 即可按分支触发，Artifact `retention-days: 5`）。
 - **2026-12-15 · Windows 本机探针基线自测（升级版：真实音频 + 极端高压合成谱）**（Intel UHD 770 · Electron 38.8.6 / Chrome 140 · ANGLE D3D11 · 2,576 可见音符 / 168 滑条 14,504 连接点，4s 爆发窗 297 命中 = 74.3 击/秒 + 1,668 滑条点，配 44.1kHz PCM WAV 5.5MB 真实 BGM，逻辑 `1440×900`）：
   - `baseline-dpr2`（物理 `2604×1464`，带真实 WAV 音频）：`60.0 fps`（`avg 16.67ms`、`p95 16.7ms`、`max 16.8ms`、`>20ms = 0`、`longTasks = 0`、`audioNodes = 195`、`audioDt = 4.08s`）；
   - `baseline-dpr1`（`1302×732`）/ `no-bands-dpr2` / `low-smooth-dpr2`：均稳定 `60.0 fps`（`max 16.8ms`）；
@@ -68,5 +68,15 @@ Related: [80](./80-动态预览清晰度与播放流畅度整改.md)、[88](./88
   1. **`electron/main.cjs`**：仅在 `process.platform === 'darwin'` 下追加 `app.commandLine.appendSwitch('disable-features', 'SkiaGraphite')`，让 macOS 2D Canvas 从 `GraphiteDawnMetal` 回退至与 WebGL2 同源的 `Ganesh`（ANGLE Metal）后端，消除 Dawn↔ANGLE 跨队列 `IOSurface` 同步阻塞；`win32` 路径零改动。
   2. **`src/preview/video/sim/prepareSimRendering.ts`**：`fullscreenScoreWarmupWidth` 上限从 `2560` 提升至 `3840`（覆盖 MacBook Pro 14"/16" Retina 2× 全屏 `3024` / `3456px`），避免全屏下 `scoreFill` 放大采样漏预热。
   3. **锁测**：`tests/unit/preview/video/PrepareSimRendering.test.ts` 新增 Retina 2× 预热至 `3456` 且 5K 封顶 `3840` 用例；`tests/static/PreviewPerfInvariants.test.ts` 新增 `darwin` 隔离禁用 `SkiaGraphite` 且不污染 `win32` 静态守卫。
-  4. **探针扩展**：`scripts/diag-sim-electron-perf.mjs` 新增 `climax-dpr2`（`150030` 最高打击+滑条综合高潮窗）与 `retina-fs-dpr2`（`1728×1117 @ DPR=2`，模拟 MacBook Pro 16" 全屏分辨率），`build-artifacts.yml` 摘要同步打印 `skiaBackendType` 与 `WaitForCommandsToBeScheduled::Dawn` 前后对比。
+  4. **探针扩展**：`scripts/verify/diag-sim-electron-perf.mjs` 新增 `climax-dpr2`（`150030` 最高打击+滑条综合高潮窗）与 `retina-fs-dpr2`（`1728×1117 @ DPR=2`，模拟 MacBook Pro 16" 全屏分辨率），`build-artifacts.yml` 摘要同步打印 `skiaBackendType` 与 `WaitForCommandsToBeScheduled::Dawn` 前后对比。
   - **下一步**：推送到 GitHub 分支重跑 `Build Test Artifacts (macos)`，对照验证 `skiaBackendType`、`WaitForCommandsToBeScheduled::Dawn`、冷尖峰与高潮/全屏帧率；如若 `Ganesh` 仍有跨上下文等待，则推进备选路线 A1（实时舞台 3 层 DOM 硬件合成）。
+- **2026-12-15 · GitHub Actions `macos-latest` 修复后复测（`GaneshGL` + `3840` Retina 预热）**：
+  - **后端切换确认**：`skiaBackendType: "GaneshGL"`、`skia_graphite: "disabled_off"`、`displayType: "ANGLE_METAL"`；全量单测 **519 文件 / 6,362 用例全绿**。
+  - **跨队列同步阻塞降幅超 90%**：`WaitForCommandsToBeScheduled::Dawn` 从 **555 次 / 253.9ms / max 12.06ms** 降至 **0 次 / 0ms**；剩余 `WaitForCommandsToBeScheduled::ANGLE` 仅 `22.13ms`、峰值 **`0.90ms`**（**-92.5%**）。
+  - **帧率与冷尖峰前后对比**：
+    - `baseline-dpr2`（`01:43.0→01:53.0`，`2608×1466`，首轮冷态）：`58.32 fps / max 216.2ms / >33ms=3 / >50ms=2` → **`60.01 fps / max 21.8ms / >33ms=0 / >50ms=0`**（冷尖峰 **-90%**）；
+    - `retina-fs-dpr2`（`02:40.0→02:50.0` 高潮段〔163 击 + 1,926 滑条点 + 158 键音〕，`3256×1830` MacBook Pro 16" 全屏分辨率）：**`60.00 fps / avg 16.67ms / p95 17.7ms / max 22.6ms / >33ms=0`**；
+    - `climax-dpr2`（`2608×1466` 高潮段）：`59.31 fps / p95 18.0ms / max 34.3ms / >33ms=4`（紧随其后的更大分辨率 `retina-fs-dpr2` 为 `>33ms=0`）；
+    - `cpu-bands-dpr2`：`max 65.3ms / >33ms=1` → **`60.01 fps / max 21.7ms / >33ms=0`**；`low-smooth-dpr2`：`60.00 fps / max 19.4ms / >20ms=0`；
+    - Trace 中 `DoEndRasterCHROMIUM` 1,078 次中 `p95 = 0.93ms`（`Flush` 峰值 `2.53ms`），仅 1 次孤立 VM 调度尖峰 `50.86ms`（未造成 `>33ms` 掉帧）。
+  - **待真机验收**：可将本次 `Build Test Artifacts` 产出的 `aao-editor-macos`（`.dmg`）发给 M 系列 macOS 用户实测复验；确认 OK 后撤掉 `build-artifacts.yml` 分支临时诊断步骤再合入 `main`。

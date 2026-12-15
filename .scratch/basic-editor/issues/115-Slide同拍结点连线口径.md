@@ -52,7 +52,7 @@ L315-356）只做两步：
 1. `src/chart/editing/SlideSegments.ts`：`displayConnections` 两步；`isDisplayIdentity` = 点序单调 + 首尾可见。
 2. `tests/unit/SlideSegments.test.ts`：「同拍组保持数组序」4 条（抖动段恒等 / 阶梯段交替序 / 3+ 结点组 / 非单调下同样保序）。
 3. 文档：本票；ADR-0009 §2.2 与修订条目；`CONTEXT.md` 术语。
-4. 取证工具：`scripts/verify-slide-band-order.mjs`（像素 IoU 复核，验收线 ≥ 0.8）。
+4. 取证工具：`scripts/verify/verify-slide-band-order.mjs`（像素 IoU 复核，验收线 ≥ 0.8）。
 
 ## 待用户验收
 

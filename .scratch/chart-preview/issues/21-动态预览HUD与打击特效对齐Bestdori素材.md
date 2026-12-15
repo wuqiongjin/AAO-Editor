@@ -53,7 +53,7 @@ Status: resolved 实现（2026-10-07，待用户验收；实现与验证见 Answ
 - `src/preview/video/sim/simGeometry.ts`：特效表（窗口 / 尺寸 / α 常量）与 `comboAnchor`（补数字 / 标签尺寸）。
 - `scripts/fetch-bestdori-skins.mjs` + `scripts/README.md`：新类别与获取命令。
 - 锁测：`SimAssets.test.ts`（三图缺席 → 回落路径不抛）；`tests/unit/preview/video/SimEffects.test.ts`（时间窗 / 尺寸 / α 的字面断言，记录型 stub）；`SimRendererWiring.test.ts` 守"素材只走直读通道"。
-- 像素侧：`scripts/sim-shot.mjs` 抓命中帧（tap / flick / skill / 方向键各一）+ Bestdori 同秒对照（人工）。
+- 像素侧：`scripts/verify/sim-shot.mjs` 抓命中帧（tap / flick / skill / 方向键各一）+ Bestdori 同秒对照（人工）。
 
 ## Comments
 
@@ -90,5 +90,5 @@ Status: resolved 实现（2026-10-07，待用户验收；实现与验证见 Answ
 
 - `npm test` **209 文件 / 2,302 用例全绿**；`npx tsc -b` 通过；改动文件 eslint 干净。
 - 锁测：`SimField.test.ts` +4 例（精灵版 combo 用 digits+combo 且不画文本 / 缺精灵回落文本 / 特效按窗口画 particles 图块且 0.2s 后轨道闪收手、0.6s 后特效收手 / 程序化回落仍画圆）；`SimGeometry.test.ts` +1 例（缓动 / combo 尺寸与弹跳 / 轨道闪剪切）；`SimAssets.test.ts` +2 例（三个 URL 都在直读通道；三张齐才给、缺一张整组 null 且不判空态）；`PreviewPageWiring` 的 sim 目录清单同步。
-- 真机（`.cache/sim-frame.mjs` 渲染 t=2.9s + `scripts/sim-shot.mjs`）：命中帧出现 Bestdori 的 "2 COMBO"（数字 + 标签精灵）、青色打击环与**满高轨道闪楔**；7 个车道标记与音符对齐（票 18 的修复保持）。
+- 真机（`.cache/sim-frame.mjs` 渲染 t=2.9s + `scripts/verify/sim-shot.mjs`）：命中帧出现 Bestdori 的 "2 COMBO"（数字 + 标签精灵）、青色打击环与**满高轨道闪楔**；7 个车道标记与音符对齐（票 18 的修复保持）。
 - **待人工验收**：与 Bestdori 同秒并排对照（tap / flick / skill / 方向键命中帧 + 长条按住），以及缺精灵时的回落观感。
