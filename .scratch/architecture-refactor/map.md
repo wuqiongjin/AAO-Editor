@@ -59,7 +59,7 @@
 - [15 删空壳types域与一次性探针](./issues/15-删空壳types域与一次性探针.md) — 已解决（2026-11-07 单提交落地：`ChartPosition` 并进 `chart/types.ts`、`src/types/` 空壳域消失、零引用探针 `first-note-hitch-probe.mjs` 删除；零行为变化、零新增断言，四连门禁改前后增量 0；细节与基线更正见票内）
 - [16 设置对象与片段收藏提为顶层能力域](./issues/16-设置对象与片段收藏提为顶层能力域.md) — 已解决（2026-11-07 两轮 grill 定案后单提交落地：51 个 rename 分入 `src/settings/` / `src/patterns/` 与 `tests/unit/{settings,patterns}/`，旧目录消失、路径锁逐条同步；新增落点静态锁 3 例，401 文件 / 4398 用例全绿；细节与门禁见票内）
 - [17 手势状态机判别联合收敛与编辑域旧通道清理](./issues/17-手势状态机判别联合收敛与编辑域旧通道清理.md) — 已解决（2026-12-16 落地：`GestureSession` 内部收为 `GesturePhase` 判别联合 + 单一 `resetToIdle`；`CurveTool` 抽 `computeCurveBox` 单一核心并共用 `packSlideSpanParams`；删除 `EditingProvider` 4 个零生产调用旧方法、6 处 `isSlide*` 收拢至 `SlideSegments`、清理过期注释；tsc + eslint 0 error、519 文件 / 6365 用例全绿；细节见票内）
-- [18 画布预览与描边层拆解及框选渲染热路径收敛](./issues/18-画布预览与描边层拆解及框选渲染热路径收敛.md) — open（2026-12-03 272–283 评审建档；Blocked by `basic-editor` 284, 285, 286）：`render.ts`（2344 行）拆出 `toolPreview.ts`（含显式 `resolveToolPreviewPlan` 纯仲裁表）与 `selectionOverlay.ts`（保留 re-export 零破坏）；消除框选期同帧双次 `computeItemsInBox`；评估大选区幽灵单槽记忆化。
+- [18 画布预览与描边层拆解及框选渲染热路径收敛](./issues/18-画布预览与描边层拆解及框选渲染热路径收敛.md) — 已解决（2026-12-16 落地：`render.ts` 拆出 `selectionOverlay.ts` / `toolPreview.ts`，共享原语下沉 `noteDrawing.ts` / `bandDrawing.ts` / `bpmLabelStyle.ts` 并保留全部 re-export；引入 `resolveToolPreviewPlan` 纯函数仲裁；帧级 `boxItems` 共享收敛框选双次扫描；幽灵单槽记忆化跳过悬停选区重复烘焙；5 处过时注释同步；细节见票内）
 - 【第二轮其余候选 · 未开票】候选 5 的剩下一半「解码结果交出 AudioBuffer」（dir 4；调用方是 `ai-enhancement` 的 onset / BPM 票，两者 `Status: open`，届时再领）· 候选 6「桥接探测收成一个平台接缝」（dir 1，Speculative；调用方是 Bestdori 网络面，届时再领）
 
 ## Fog

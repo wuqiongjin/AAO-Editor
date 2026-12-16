@@ -246,19 +246,22 @@ describe('issue 105 修法 3 · 折返自叠沿用 ADR-0009 §5（splitBandAtFol
 
 describe('issue 105 · 渲染口径（静态源码断言）', () => {
   const renderSrc = readFileSync(join(repoRoot, 'src/rendering/render.ts'), 'utf-8');
+  // issue 18：配色唯一决定处下沉到 bpmLabelStyle.ts，带体绘制下沉到 bandDrawing.ts（render.ts 原样 re-export）
+  const bpmLabelSrc = readFileSync(join(repoRoot, 'src/rendering/bpmLabelStyle.ts'), 'utf-8');
+  const bandSrc = readFileSync(join(repoRoot, 'src/rendering/bandDrawing.ts'), 'utf-8');
 
   it('负值取色只有一个消费点，且按 bpm 正负分派（「横线不换色」由上面的行为断言看守）', () => {
     // 唯一决定处 = `bpmLabelColor`：实线数值与片段粘贴的幽灵数值都从这里取色
-    expect(renderSrc.match(/gridBpmNegativeColor\(/g)).toHaveLength(1);
-    expect(renderSrc).toMatch(/bpm < 0 \? gridBpmNegativeColor\(preset\) : gridThemeBpmColor\(preset\)/);
+    expect(bpmLabelSrc.match(/gridBpmNegativeColor\(/g)).toHaveLength(1);
+    expect(bpmLabelSrc).toMatch(/bpm < 0 \? gridBpmNegativeColor\(preset\) : gridThemeBpmColor\(preset\)/);
   });
 
   it('折返自叠沿用 ADR-0009 §5 口径：SP 带条走 splitBandAtFolds + 逐行光栅', () => {
     // 修法 3 本轮确认「已由 issue 09 八轮落地、无需改码」——故这里锁的是**该通路仍在用**
     //（真渲染路径 `renderSpBandStrip` 需要 DOM 变换，node 环境测不到，见「已知边界」）
-    expect(renderSrc).toMatch(/splitBandAtFolds\(pts\)/);
-    expect(renderSrc).toMatch(/rasterize:.*= rasterBandRuns/);
-    expect(renderSrc).toMatch(/rasterize\(\{\s*runs,/);
+    expect(bandSrc).toMatch(/splitBandAtFolds\(pts\)/);
+    expect(bandSrc).toMatch(/rasterize:.*= rasterBandRuns/);
+    expect(bandSrc).toMatch(/rasterize\(\{\s*runs,/);
   });
 
   it('网格枚举由布局坐标派生（visibleBeatRanges），逐拍独立求 y（无单调假定）', () => {

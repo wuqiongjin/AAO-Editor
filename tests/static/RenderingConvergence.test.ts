@@ -48,20 +48,25 @@ describe('architecture-refactor 03 · 渲染层收敛为 src/rendering 的落点
     //   工作台画布与预览面板叠同一层，映射不该写成两份）
     expect(entries('src/rendering')).toEqual([
       'RenderTarget.ts',
+      'bandDrawing.ts',
+      'bpmLabelStyle.ts',
       'coords.ts',
       'displayOptions.ts',
       'gridStyle.ts',
       'gutterLabels.ts',
       'hitTest',
       'index.ts',
+      'noteDrawing.ts',
       'pipeline',
       'playbackMarker.ts',
       'primitives',
       'rasterScale.ts',
       'render.ts',
+      'selectionOverlay.ts',
       'selectionStyle.ts',
       'skin',
       'slideBandGeometry.ts',
+      'toolPreview.ts',
       'types.ts',
     ]);
     // 四个桶逐文件点名（skin/gen 是快照仓库产出的目录，不入本仓 —— release-pipeline 02）

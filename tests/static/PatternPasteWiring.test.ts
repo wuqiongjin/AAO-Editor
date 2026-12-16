@@ -11,7 +11,7 @@ import { readStripped } from '@/tests/support/source';
 
 const canvas = readStripped('src/chart/components/canvas/FinalVirtualCanvas.tsx');
 const gesture = readStripped('src/chart/editing/GestureSession.ts');
-const render = readStripped('src/rendering/render.ts');
+const toolPreview = readStripped('src/rendering/toolPreview.ts');
 const page = readStripped('src/pages/workspace/WorkspacePage.tsx');
 
 describe('issue 186 · 画布接线', () => {
@@ -27,8 +27,8 @@ describe('issue 186 · 画布接线', () => {
   it('幽灵预览按落点现算载荷（含 BPM 虚线），不是把音符塞进剪贴板', () => {
     expect(canvas).toContain('pastePayloadAt,');
     expect(canvas).toContain('buildPatternPastePayload(pastePattern');
-    expect(render).toContain('rc.pastePayloadAt(pos.preciseBeat)');
-    expect(render).toContain('renderBpmGhost(');
+    expect(toolPreview).toContain('rc.pastePayloadAt(pos.preciseBeat)');
+    expect(toolPreview).toContain('renderBpmGhost(');
   });
 
   it('issue 304 · applyOps 消费粘贴风险/越界 toast op，且受 readOnly 门控', () => {
