@@ -2,8 +2,6 @@
 // 以及编辑操作（复制/剪切/粘贴/删除/镜像/编辑工具态）。放置走 ToolActionMatrix.clickOps。
 import { createContext, useContext, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChartNote, ChartPosition, SelectionItem } from '../../chart/types';
-import { deleteSelection, copySelection, cutSelection } from '../../chart/editing/SelectionEditing';
-import { horizontalMirrorSelection } from '../../chart/editing/HorizontalMirror';
 import { currentHistory } from '../../chart/editing/History';
 import {
   createChartEditingState, commitNotes, undoNotes, redoNotes,
@@ -43,11 +41,6 @@ export interface EditingContextValue {
   // 历史
   undo: () => void;
   redo: () => void;
-  // 编辑操作
-  copy: () => void;
-  cut: () => void;
-  deleteSelected: () => void;
-  mirror: () => void;
   // 只读闸门注册
   setReadonlyGate?: (gate: ReadonlyGateHandler | null) => void;
 }
@@ -130,46 +123,6 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     setSelectedItems([]);
   }, []);
 
-  const copy = useCallback(() => {
-    if (selectedItems.length > 0) setClipboard(copySelection(notes, selectedItems));
-  }, [notes, selectedItems]);
-
-  const cut = useCallback(() => {
-    if (selectedItems.length > 0) {
-      if (readonlyGateRef.current?.isReadOnly()) {
-        readonlyGateRef.current.onReject();
-        return;
-      }
-      const { clipboard: cb, newNotes } = cutSelection(notes, selectedItems);
-      setClipboard(cb);
-      handleNotesChange(newNotes);
-      setSelectedItems([]);
-    }
-  }, [notes, selectedItems, handleNotesChange]);
-
-  const deleteSelected = useCallback(() => {
-    if (selectedItems.length > 0) {
-      if (readonlyGateRef.current?.isReadOnly()) {
-        readonlyGateRef.current.onReject();
-        return;
-      }
-      handleNotesChange(deleteSelection(notes, selectedItems));
-      setSelectedItems([]);
-    }
-  }, [notes, selectedItems, handleNotesChange]);
-
-  // issue 273：基础签名兜底（Ctrl+Q 已改走画布句柄，带上 beatDisplay 与 stretchCurveOnNodeDrag）；
-  // 空操作（第 3 轨自对称等）不提交 setNotes，保住 chartCodeFidelity.pristine。
-  const mirror = useCallback(() => {
-    if (selectedItems.length === 0) return;
-    if (readonlyGateRef.current?.isReadOnly()) {
-      readonlyGateRef.current.onReject();
-      return;
-    }
-    const r = horizontalMirrorSelection(notes, selectedItems, { beatDisplay: 4 });
-    if (r.changed) handleNotesChange(r.notes);
-  }, [notes, selectedItems, handleNotesChange]);
-
   const value = useMemo<EditingContextValue>(() => ({
     notes,
     history,
@@ -185,10 +138,6 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     handleNotesChange,
     undo,
     redo,
-    copy,
-    cut,
-    deleteSelected,
-    mirror,
     chartCodeFidelity,
     applyChartCodeToCanvas,
     setReadonlyGate,
@@ -205,10 +154,6 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     handleNotesChange,
     undo,
     redo,
-    copy,
-    cut,
-    deleteSelected,
-    mirror,
     chartCodeFidelity,
     applyChartCodeToCanvas,
     setReadonlyGate,

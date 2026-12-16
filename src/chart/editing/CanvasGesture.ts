@@ -639,7 +639,7 @@ export const clampToSurface = (s: SurfaceBounds, x: number, y: number) => ({
     y: Math.min(Math.max(y, 0), s.h),
 });
 
-/** §2 原则 1：按下后移动 ≥ 阈值 = 拖拽/框选；< 阈值 = 单击（阈值沿用 4px） */
+/** §2 原则 1：按下后移动 ≥ 阈值 = 拖拽/框选；< 阈值 = 单击（阈值分档：拖拽 4px、框选 8px；曲线画笔另走 200ms 时长 + 8px 确认或欧氏 24px 大位移旁路） */
 export function hasMovedBeyondThreshold(
     start: { x: number; y: number },
     cur: { x: number; y: number },

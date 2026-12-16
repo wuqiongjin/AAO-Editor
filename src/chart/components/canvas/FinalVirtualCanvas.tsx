@@ -659,7 +659,6 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
 
     // 框选/拖拽进行中滚动或缩放 → 内核按虚拟起点 + 最后输入 px 重算（issue 113 Q7 / bug 32 / issue 110）。
     // notes 等由每次渲染的 bindWorld 保持最新；本 effect 只在视口几何变化时转发。
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 故意只跟视口/几何/渲染面
     useEffect(() => {
         session.onViewportChange(liveViewport(), geometry, surf);
     }, [viewport, geometry, surf]);

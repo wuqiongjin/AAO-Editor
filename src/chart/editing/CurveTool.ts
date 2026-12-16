@@ -6,12 +6,12 @@ import { removeOverlappedNotes } from './NoteReplacementRules';
 import { noteEqual } from './NotesEqual';
 import {
   carriedSpanParams, combineSelectionGhost, combineSelectionIntoSlide, compareAbsorbable,
-  mergeChainWithSources, resolveIntactSpans, type NodeSource, type SpanOrigin,
+  mergeChainWithSources, packSlideSpanParams, resolveIntactSpans, type NodeSource, type SpanOrigin,
 } from './SlideCombination';
-import { slideSpans, regionIdentity } from './SlideSegments';
+import { isSlideLike, slideSpans, regionIdentity } from './SlideSegments';
 import {
   applyParamToSelectedSpans, bakeSpanPoints, connTrueBeat,
-  countVisibleNodes, regenerateSpan,
+  regenerateSpan,
 } from './SpanCurve';
 import { CURVE_PRECISIONS, EASING_FAMILIES, EASING_TYPES, type CurvePrecision, type EasingFamily, type EasingType } from './Easing';
 import {
@@ -251,9 +251,6 @@ export interface CurveDraft {
 const samePos = (a: SlidePoint, b: SlidePoint) =>
   a.beat === b.beat && (a.subBeat || 0) === (b.subBeat || 0);
 
-const isSlideLike = (n: ChartNote | undefined): n is SlideNote | LongNote =>
-  !!n && (n.type === 'Slide' || n.type === 'Long');
-
 /**
  * **带组合的滑条落子**（issue 09 三/四轮，两击直放与画笔落子共用）：复用普通滑条的
  * `removeOverlappedNotes`（端点覆盖键型音符）+ `mergeChainWithSlides`（链端与既有滑条头/尾
@@ -307,11 +304,11 @@ export function placeSpanWithCombination(
     });
   }
   const consumedSet = new Set(merged.consumed);
-  const hasParams = Object.keys(bySpan).length > 0;
+  const spanParams = packSlideSpanParams(finalConns, bySpan);
   const slide: SlideNote = {
     type: merged.type,
     connections: finalConns,
-    ...(hasParams ? { spanParams: { visibleCount: countVisibleNodes(finalConns), bySpan } } : {}),
+    ...(spanParams ? { spanParams } : {}),
   } as SlideNote;
   const result: ChartNote[] = [];
   work.forEach((n, i) => {
@@ -431,6 +428,57 @@ function combinedApplyOrdinals(
   return ordinals;
 }
 
+/** 组合侧已解析结果（执行侧来自 `combineSelectionIntoSlide`、幽灵侧来自 `combineSelectionGhost`，核心同源） */
+interface CurveBoxCombined {
+  slide: SlideNote | LongNote;
+  consumed: ReadonlySet<number>;
+  intactSpans: ReadonlyMap<number, SpanOrigin> | undefined;
+}
+
+interface CurveBoxPlan {
+  /** 触发组合时的产物：原样 `source` 与按配置刷后的 `applied`（配置缺省 = null → 原样） */
+  combined: { source: SlideNote | LongNote; applied: (SlideNote | LongNote) | null } | null;
+  /** 选区覆盖逻辑段的应用结果（`noteEqual` 过滤无实际变更；key = notes 原对象引用；被组合吸收的旧滑条跳过） */
+  replacements: Map<ChartNote, SlideNote | LongNote>;
+}
+
+/**
+ * `curveBoxOps` 与 `curveBoxGhostNotes` 的共享核心：选区 → 组合 + 按逻辑段精确应用当前配置。
+ * 组合产物与被组合吸收的旧滑条互斥（幽灵侧跳过 `consumed`，避免同一目标既画旧形态又画新形态）；
+ * 执行侧的整谱 `setNotes` 拼装与幽灵侧 `config === null` 纯组合档由各自包装处理。
+ */
+function computeCurveBox(
+  notes: readonly ChartNote[],
+  items: readonly SelectionItem[],
+  param: SpanParam | null,
+  beatDisplay: number,
+  combined: CurveBoxCombined | null,
+): CurveBoxPlan {
+  const selected = selectedSpanOrdinals(notes, items);
+  const consumed = combined?.consumed;
+  let combinedPlan: CurveBoxPlan['combined'] = null;
+  if (combined) {
+    let applied: (SlideNote | LongNote) | null = null;
+    if (param) {
+      const applyOrdinals = combinedApplyOrdinals(combined.slide, combined.intactSpans, selected);
+      applied = applyParamToSelectedSpans(combined.slide, applyOrdinals, param, beatDisplay);
+    }
+    combinedPlan = { source: combined.slide, applied };
+  }
+  const replacements = new Map<ChartNote, SlideNote | LongNote>();
+  if (param) {
+    for (const [idx, ordinals] of selected) {
+      if (consumed?.has(idx)) continue;
+      const n = notes[idx];
+      if (!isSlideLike(n)) continue;
+      const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
+      // 语义比对而非引用比对：等价重应用 = 无实际变更，不写快照（issue 275 同口径）
+      if (!noteEqual(n, applied)) replacements.set(n, applied);
+    }
+  }
+  return { combined: combinedPlan, replacements };
+}
+
 /**
  * §4 曲线工具框选/执行键选区档（issue 09 验收反馈 #7；issue 279 起**按选区精确粒度**）：
  * 先走滑条组合（`combineSelectionIntoSlide`，与滑条工具框选同源），再应用当前曲线配置：
@@ -452,30 +500,21 @@ export function curveBoxOps(
   const param = spanParamFromCurveConfig(config);
   const comb = combineSelectionIntoSlide(notes, items);
   const newNotes = comb.shouldCombine ? comb.newNotes : notes;
-  let changed = comb.shouldCombine;
-  const selected = selectedSpanOrdinals(notes, items);
+  const made = comb.shouldCombine && comb.slideIndex !== undefined ? newNotes[comb.slideIndex] : undefined;
+  const plan = computeCurveBox(
+    notes, items, param, beatDisplay,
+    isSlideLike(made) ? { slide: made, consumed: comb.consumed, intactSpans: comb.intactSpans } : null,
+  );
   const replacements = new Map<ChartNote, ChartNote>();
-  if (comb.shouldCombine && comb.slideIndex !== undefined) {
-    const made = newNotes[comb.slideIndex];
-    if (isSlideLike(made)) {
-      const applyOrdinals = combinedApplyOrdinals(made, comb.intactSpans, selected);
-      const applied = applyParamToSelectedSpans(made, applyOrdinals, param, beatDisplay);
-      if (!noteEqual(made, applied)) {
-        replacements.set(made, applied);
-        changed = true;
-      }
+  let changed = comb.shouldCombine;
+  if (plan.combined) {
+    // 组合成立：产物按对象引用替换（等价重应用不替换，保留组合原样对象）
+    if (plan.combined.applied && !noteEqual(plan.combined.source, plan.combined.applied)) {
+      replacements.set(plan.combined.source, plan.combined.applied);
     }
   } else {
-    for (const [idx, ordinals] of selected) {
-      const n = notes[idx];
-      if (!isSlideLike(n)) continue;
-      const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
-      // 语义比对而非引用比对：等价重应用 = 无实际变更，不写快照（issue 275 同口径）
-      if (!noteEqual(n, applied)) {
-        replacements.set(n, applied);
-        changed = true;
-      }
-    }
+    for (const [source, applied] of plan.replacements) replacements.set(source, applied);
+    changed = changed || replacements.size > 0;
   }
   if (!changed) return [];
   // 目标滑条按**对象引用**定位（issue 276 自检 3）：组合会摘除被消耗音符，newNotes 下标整体前移，
@@ -499,26 +538,14 @@ export function curveBoxGhostNotes(
   if (items.length === 0) return [];
   const combined = combineSelectionGhost(notes, items);
   const param = config ? spanParamFromCurveConfig(config) : null;
-  const consumed = combined?.consumed;
-  const selected = selectedSpanOrdinals(notes, items);
+  const plan = computeCurveBox(notes, items, param, beatDisplay, combined);
   const out: (SlideNote | LongNote)[] = [];
-  if (combined) {
-    if (!param) {
-      // 缺少配置 = `combineOps` 档（纯组合）；被组合吸收的既有滑条不再单独预览
-      out.push(combined.slide);
-    } else {
-      const applyOrdinals = combinedApplyOrdinals(combined.slide, combined.intactSpans, selected);
-      out.push(applyParamToSelectedSpans(combined.slide, applyOrdinals, param, beatDisplay) as SlideNote);
-    }
+  if (plan.combined) {
+    // 缺少配置 = `combineOps` 档（纯组合，原样输出）；有配置则输出刷后的结果
+    out.push(plan.combined.applied ?? plan.combined.source);
   }
   if (!param) return out;
-  for (const [idx, ordinals] of selected) {
-    if (consumed?.has(idx)) continue;
-    const n = notes[idx];
-    if (!isSlideLike(n)) continue;
-    const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
-    if (!noteEqual(n, applied)) out.push(applied);
-  }
+  for (const applied of plan.replacements.values()) out.push(applied);
   return out;
 }
 

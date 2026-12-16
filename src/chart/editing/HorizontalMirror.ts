@@ -13,7 +13,7 @@ import { mirrorLane, mirrorNote } from './NoteEditing';
 import {
   effectiveSpanParams, followSpanCurves, mirrorSpanParam, remapVisibleIndex,
 } from './SpanCurve';
-import { slideSpans, spanConnIndices } from './SlideSegments';
+import { isSlideLike, slideSpans, spanConnIndices } from './SlideSegments';
 import { noteEqual } from './NotesEqual';
 import { selectionCoversHit } from './SelectionPredicates';
 
@@ -35,9 +35,6 @@ export interface HorizontalMirrorResult {
   selection: SelectionItem[];
 }
 
-const isSlideNote = (n: ChartNote | undefined): n is SlideNote | LongNote =>
-  n !== undefined && (n.type === 'Slide' || n.type === 'Long');
-
 const isUnmirrorableNote = (n: ChartNote): boolean =>
   n.type === 'BPM' || n.type === 'System' || n.type === 'Opaque';
 
@@ -54,7 +51,7 @@ function mirrorOne(
   group: readonly SelectionItem[],
   options: HorizontalMirrorOptions,
 ): NoteMirrorOutcome {
-  if (!isSlideNote(note) || group.some((it) => it.kind === 'note')) {
+  if (!isSlideLike(note) || group.some((it) => it.kind === 'note')) {
     // 整条音符 / 整条滑条（含首尾悬空 hidden）+ 全部段参数
     const next = mirrorNote(note);
     return { note: noteEqual(note, next) ? note : next };
@@ -221,7 +218,7 @@ export function horizontalMirrorGhostNotes(
       continue;
     }
     const note = notes[noteIndex];
-    if (note && !isSlideNote(note)) ghosts.push(note);
+    if (note && !isSlideLike(note)) ghosts.push(note);
   }
   return ghosts;
 }

@@ -41,9 +41,9 @@ function SelectOne() {
 }
 
 function CopySel() {
-  const { copy } = useEditing();
+  const { setClipboard } = useEditing();
   return (
-    <button type="button" onClick={() => copy()}>
+    <button type="button" onClick={() => setClipboard([{ type: 'Single', beat: 0, lane: 3 }])}>
       copy-sel
     </button>
   );

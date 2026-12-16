@@ -8,7 +8,7 @@ import type { ChartNote, SelectionItem, SlideNote, LongNote, ConnectionNote } fr
 import { quantizeBeat } from '../geometry/ChartGeometry';
 import { mergeChainWithSlides } from './SlideCombination';
 import { applyPlacement, cleanReplacePosition, keyToolIdOf } from './NoteReplacementRules';
-import { slideSpans, displayConnections } from './SlideSegments';
+import { isSlideLike, slideSpans, displayConnections } from './SlideSegments';
 import { isCanvasHiddenConn } from './NoteEditing';
 import { bakeSpanPoints, bendSpan, effectiveSpanParams, smoothBendSpan, followSpanCurves, remapFreeSpanHidden, remapVisibleIndex, type SmoothPinchCursor } from './SpanCurve';
 import type { CurvePrecision } from './Easing';
@@ -111,7 +111,6 @@ export interface DragMoveResult {
 const isKey = (n: ChartNote) => n.type === 'Single' || n.type === 'LDirectional' || n.type === 'RDirectional';
 
 // keyToolIdOf 已迁至 NoteReplacementRules（issue 130：拖拽与粘贴共用同一份「音符 → 工具 id」映射）
-const isSlideish = (n: ChartNote): n is SlideNote | LongNote => n.type === 'Slide' || n.type === 'Long';
 
 const TOTAL_LANES = 7; // 与 NoteEditing.TOTAL_LANES 一致（此处内联避免引动历史模块）
 const EPS = 1e-6;
@@ -273,7 +272,7 @@ export function planDragMove(
   if (items.length === 1 && items[0]!.kind === 'slideRegion') {
     const it = items[0]!;
     const n = notes[it.noteIndex];
-    if (!n || !isSlideish(n)) return noChange;
+    if (!n || !isSlideLike(n)) return noChange;
     const mode = delta.pinch ?? delta.pinchMode ?? (delta.pinchCursor ? 'smooth' : 'triangle');
     const effectiveDLane = delta.exactDLane ?? delta.dLane;
     // issue 277 Q3=B：捏形零净变形 → 归一为"无位移"，不发空 setNotes、不残留幽灵
@@ -301,12 +300,12 @@ export function planDragMove(
     if (!n) continue;
     if (it.kind === 'slideRegion') continue; // 区域不可单独拖（画布侧已过滤，防御）
     if (it.kind === 'note') {
-      if (!isKey(n) && !isSlideish(n)) continue; // BPM/System 不支持
+      if (!isKey(n) && !isSlideLike(n)) continue; // BPM/System 不支持
       plans.set(it.noteIndex, { kind: 'whole' });
       hasDraggable = true;
     } else {
       // slideNode
-      if (!isSlideish(n)) continue;
+      if (!isSlideLike(n)) continue;
       const existing = plans.get(it.noteIndex);
       if (existing?.kind === 'whole') continue; // 整条优先
       if (!existing) plans.set(it.noteIndex, { kind: 'nodes', conns: new Set([it.connIndex]) });
@@ -330,7 +329,7 @@ export function planDragMove(
   // 只拖部分结点时包围盒 = 那些可见结点，允许单独改形。hidden 结点不进包围盒，随组平移可继续越界。
   const movedVisibleLanes = (n: ChartNote, plan: Plan): number[] => {
     if (isKey(n)) return [n.lane];
-    if (!isSlideish(n)) return [];
+    if (!isSlideLike(n)) return [];
     const idxs = plan.kind === 'whole' ? n.connections.map((_, ci) => ci) : [...plan.conns];
     return idxs
       .map(ci => n.connections[ci])
@@ -359,7 +358,7 @@ export function planDragMove(
     const n = notes[i]!;
     if (isKey(n)) {
       checkedBeats.push(sumBeat(n.beat, n.subBeat || 0, beatDisplay));
-    } else if (isSlideish(n)) {
+    } else if (isSlideLike(n)) {
       const conns = (n as SlideNote | LongNote).connections;
       let idxs: number[];
       if (plan.kind === 'whole') {
@@ -448,7 +447,7 @@ export function planDragMove(
       markWindow(beat, n.subBeat || 0);
       if (!inBeat(beat, n.subBeat || 0)) return fail('out-of-bounds');
       moved.set(i, { ...n, beat, lane });
-    } else if (isSlideish(n)) {
+    } else if (isSlideLike(n)) {
       const conns = n.connections.map((c, ci) => {
         if (!(plan.kind === 'whole' || plan.conns.has(ci))) return { ...c };
         const nextLane = c.lane + dLane;
@@ -611,7 +610,7 @@ export function planDragMove(
       if (plan) return; // 原位置让出
       if (!inWindow(n.beat, n.subBeat || 0)) return;
       addToOcc(posKey(n.beat, n.subBeat || 0, n.lane), { orig: i, isKey: true, endpoint: false });
-    } else if (isSlideish(n)) {
+    } else if (isSlideLike(n)) {
       const last = n.connections.length - 1;
       // 整条都不在窗口内 → 一个键都不必建（先纯数值扫一遍，避免逐结点建键）
       let anyInWindow = false;
@@ -645,7 +644,7 @@ export function planDragMove(
     if (isKey(nn)) {
       const k = posKey(nn.beat, nn.subBeat || 0, nn.lane);
       incomingByDest.set(k, (incomingByDest.get(k) || 0) + 1);
-    } else if (isSlideish(nn)) {
+    } else if (isSlideLike(nn)) {
       const conns = (nn as SlideNote).connections;
       const remap = connIdxRemap.get(i);
       const touched = plan.kind === 'whole'
@@ -858,10 +857,10 @@ export function draggableFromItems(notes: readonly ChartNote[], items: readonly 
   return items.filter(it => {
     const n = notes[it.noteIndex];
     if (!n) return false;
-    if (it.kind === 'note') return isKey(n) || isSlideish(n);
-    if (it.kind === 'slideNode') return isSlideish(n);
+    if (it.kind === 'note') return isKey(n) || isSlideLike(n);
+    if (it.kind === 'slideNode') return isSlideLike(n);
     // issue 09 S3（ADR-0009 §4；issue 108 拉弓 → 捏形）：slideRegion 可拖 = 捏形（planDragMove 的 bend 分支处置）
-    if (it.kind === 'slideRegion') return isSlideish(n);
+    if (it.kind === 'slideRegion') return isSlideLike(n);
     return false;
   });
 }

@@ -1881,3 +1881,30 @@ describe('issue 286 #5/#6 · 播放自动滚动不吞单击 & 右键框删出画
     ]);
   });
 });
+
+// issue 17：原 begin(左键) 只清 drag/curveClick，漏清 pen；统一走 resetToIdle 后由本用例锁定
+describe('issue 17 · 左键 begin 清理残留画笔态', () => {
+  it('残留 penActive 未经 end/onToolChange，左键重新按下不得带着旧画笔进入新手势', () => {
+    const notes = [bpmNote(0, 120)];
+    const { world, at, virt } = worldOf(notes, { armedTool: 'curve' });
+    let now = 0;
+    const { host } = makeHost(() => now);
+    const s = new GestureSession(host);
+    s.bindWorld(world);
+    const a = at(2, 40);
+    press(s, a, virt);
+    now = 300;
+    s.move({ x: a.x + 10, y: a.y }); // arm
+    now = 310;
+    s.move({ x: a.x + 18, y: a.y }); // arm 后单轴 8px 真正起笔
+    expect(s.getSnapshot().penActive).toBe(true);
+    expect(s.escapeGestureFlags().pen).toBe(true);
+
+    // 不经 end / onToolChange，换工具（armedTool: null）后左键重新按下
+    s.bindWorld({ ...world, armedTool: null });
+    press(s, at(2, 40), virt);
+    expect(s.escapeGestureFlags().pen).toBe(false);
+    expect(s.getSnapshot().penActive).toBe(false);
+    expect(s.getSnapshot().penPending).toBe(false);
+  });
+});

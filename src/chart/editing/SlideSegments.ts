@@ -1,8 +1,16 @@
 // 滑条「段」的逻辑分区（issue 77 二轮）：**hidden 结点对段透明**。
 // [A, hidden, B] 是一整段 A→B（不是 A→hidden 与 hidden→B 两段）——
 // 命中 / 框选 / 渲染描边 / 复制镜像 / 删除 全部按本模块的 span 口径，避免各处各写一份。
-import type { SlideNote } from '../types';
+import type { ChartNote, LongNote, SlideNote } from '../types';
 import { isCanvasHiddenConn } from './NoteEditing';
+
+/**
+ * 滑条 / 长条同构判定（Slide 与 Long 结构完全等价，见 types.ts）；undefined 安全。
+ * 单一实现，供选择编辑 / 拖拽 / 组合 / 曲线 / 镜像共用。
+ */
+export function isSlideLike(n: ChartNote | undefined): n is SlideNote | LongNote {
+  return n !== undefined && (n.type === 'Slide' || n.type === 'Long');
+}
 
 export interface ConnSpan {
   /** 段起点（**可见**结点）的 real 下标 */
