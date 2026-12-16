@@ -41,11 +41,16 @@ const NODE_H = 2.2;
 /** 滑条中间结点（居中点）宽高：窄于带体（BAND_HALF_W × 2），天然落在带内 */
 const MID_NODE_W = 3;
 const MID_NODE_H = 2;
-/** 方向键本体高度（高于单键，形成"更重"的层级） */
+/** 方向键单轨（width=1）本体高度（高于单键，形成"更重"的层级） */
 const DIRECTIONAL_H = 3.2;
-/** 方向键平箭头：尖端外凸量与锥长（锥长必须小于 length=1 的本体宽 5.93） */
+/** 方向键单轨（width=1）平箭头：尖端外凸量与锥长（锥长必须小于 length=1 的本体宽 5.93） */
 const DIRECTIONAL_TIP_OUT = 0.6;
 const DIRECTIONAL_TIP_LEN = 4;
+/** 方向键宽跨度（width>1）形态（方案 A）：细本体横条 + 外侧加高三角箭头 */
+const DIRECTIONAL_BODY_H = 2.0;
+const DIRECTIONAL_HEAD_H = 5.2;
+const DIRECTIONAL_HEAD_BASE_LEN = 4.8;
+const DIRECTIONAL_HEAD_TIP_OUT = 0.9;
 /** flick 顶部尖角（对应画布 flickTopDecorator） */
 const FLICK_SPIKE_W = 3.2;
 const FLICK_SPIKE_H = 2;
@@ -145,8 +150,10 @@ function directionalSpanX(
 }
 
 /**
- * 方向键平箭头多边形（Q10' 方案 B）：本体高度 DIRECTIONAL_H，指向侧收成尖端，
- * 尖端只沿横向外凸 DIRECTIONAL_TIP_OUT（不改变纵向占位）。L/R 镜像，去掉颜色也能辨向。
+ * 方向键多边形（Q10'）：
+ * - length <= 1：保持 5 顶点平箭头（高 DIRECTIONAL_H，锥长 DIRECTIONAL_TIP_LEN），单轨内紧凑可读；
+ * - length > 1：细条本体（DIRECTIONAL_BODY_H）+ 外侧加高三角箭头（DIRECTIONAL_HEAD_H），
+ *   避免宽跨度下退化成矩形。L/R 镜像，去掉颜色也能辨向。
  * 导出仅为可测（与 resolveMinimapDensity 同款）。
  */
 export function directionalArrowPolygon(
@@ -158,25 +165,58 @@ export function directionalArrowPolygon(
   const span = directionalSpanX(lane, type, length);
   if (!span) return [];
   const { x0, x1 } = span;
-  const top = y - DIRECTIONAL_H / 2;
-  const bottom = y + DIRECTIONAL_H / 2;
-  if (type === 'LDirectional') {
-    const taper = x0 + DIRECTIONAL_TIP_LEN;
+
+  if (length <= 1) {
+    const top = y - DIRECTIONAL_H / 2;
+    const bottom = y + DIRECTIONAL_H / 2;
+    if (type === 'LDirectional') {
+      const taper = x0 + DIRECTIONAL_TIP_LEN;
+      return [
+        [x0 - DIRECTIONAL_TIP_OUT, y],
+        [taper, top],
+        [x1, top],
+        [x1, bottom],
+        [taper, bottom],
+      ];
+    }
+    const taper = x1 - DIRECTIONAL_TIP_LEN;
     return [
-      [x0 - DIRECTIONAL_TIP_OUT, y],
+      [x1 + DIRECTIONAL_TIP_OUT, y],
       [taper, top],
-      [x1, top],
-      [x1, bottom],
+      [x0, top],
+      [x0, bottom],
       [taper, bottom],
     ];
   }
-  const taper = x1 - DIRECTIONAL_TIP_LEN;
+
+  const headBaseLen = Math.min((x1 - x0) * 0.72, DIRECTIONAL_HEAD_BASE_LEN);
+  const bodyTop = y - DIRECTIONAL_BODY_H / 2;
+  const bodyBot = y + DIRECTIONAL_BODY_H / 2;
+  const headTop = y - DIRECTIONAL_HEAD_H / 2;
+  const headBot = y + DIRECTIONAL_HEAD_H / 2;
+
+  if (type === 'LDirectional') {
+    const hx = x0 + headBaseLen;
+    return [
+      [x0 - DIRECTIONAL_HEAD_TIP_OUT, y],
+      [hx, headTop],
+      [hx, bodyTop],
+      [x1, bodyTop],
+      [x1, bodyBot],
+      [hx, bodyBot],
+      [hx, headBot],
+    ];
+  }
+
+  const hx = x1 - headBaseLen;
   return [
-    [x1 + DIRECTIONAL_TIP_OUT, y],
-    [taper, top],
-    [x0, top],
-    [x0, bottom],
-    [taper, bottom],
+    [x1 + DIRECTIONAL_HEAD_TIP_OUT, y],
+    [hx, headTop],
+    [hx, bodyTop],
+    [x0, bodyTop],
+    [x0, bodyBot],
+    [hx, bodyBot],
+    [hx, headBot],
   ];
 }
 
@@ -404,7 +444,8 @@ export function createMinimapNoteChunkCache(
           const pos = posOfBeat(note.beat, note.subBeat);
           if (pos < 0) continue;
           const y = yLocalOfPos(pos);
-          if (y < -DIRECTIONAL_H || y > cssH + DIRECTIONAL_H) continue;
+          const cullH = note.length > 1 ? DIRECTIONAL_HEAD_H : DIRECTIONAL_H;
+          if (y < -cullH || y > cssH + cullH) continue;
           const color = note.type === 'LDirectional' ? MINIMAP_COLORS.dirL : MINIMAP_COLORS.dirR;
           drawDirectionalBar(ctx, note.lane, note.type, note.length, y, color);
         }

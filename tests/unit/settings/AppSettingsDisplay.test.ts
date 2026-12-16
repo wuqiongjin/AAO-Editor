@@ -267,7 +267,7 @@ describe('issue 299 · settings.display 扩展（minimap 小地图开关与 mini
     expect(loaded.display.noteSize).toBe(1.2);
   });
 
-  it('非法类型回退默认，越界 minimapScale 钳回 [0.25, 4]', () => {
+  it('非法类型回退默认，越界 minimapScale 钳回 [0.25, 2]', () => {
     const dirty = loadSettings(memStorage(JSON.stringify({
       schemaVersion: 1,
       display: {
@@ -288,7 +288,7 @@ describe('issue 299 · settings.display 扩展（minimap 小地图开关与 mini
       schemaVersion: 1,
       display: { minimapScale: 5 },
     })));
-    expect(high.display.minimapScale).toBe(4);
+    expect(high.display.minimapScale).toBe(2);
 
     const valid = loadSettings(memStorage(JSON.stringify({
       schemaVersion: 1,

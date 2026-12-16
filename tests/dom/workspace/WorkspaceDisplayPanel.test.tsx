@@ -167,17 +167,17 @@ describe('issue 170 · 工作台画布显示浮层面板', () => {
     expect(stored().display.pinchMode).toBe('triangle');
   });
 
-  it('issue 299 · 小地图比例滑条：25%–400%、5% 一档，默认 100%，端点可写回；关闭开关隐藏比例行', () => {
+  it('issue 299 · 小地图比例滑条：25%–200%、5% 一档，默认 100%，端点可写回；关闭开关隐藏比例行', () => {
     setup();
     expect(minimapSwitch()).toHaveAttribute('aria-checked', 'true');
     const slider = minimapScaleSlider();
     expect(slider).toHaveValue('100');
     expect(slider).toHaveAttribute('min', '25');
-    expect(slider).toHaveAttribute('max', '400');
+    expect(slider).toHaveAttribute('max', '200');
     expect(slider).toHaveAttribute('step', '5');
 
-    fireEvent.change(slider, { target: { value: '400' } });
-    expect(stored().display.minimapScale).toBe(4);
+    fireEvent.change(slider, { target: { value: '200' } });
+    expect(stored().display.minimapScale).toBe(2);
     fireEvent.change(slider, { target: { value: '25' } });
     expect(stored().display.minimapScale).toBe(0.25);
 

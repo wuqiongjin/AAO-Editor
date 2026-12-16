@@ -52,7 +52,7 @@ function makeFakeCanvas() {
   };
 }
 
-/** 30s / 18px·s⁻¹ 谱面的默认布局（新用例共用） */
+/** 30s / 36px·s⁻¹ 谱面的默认布局（新用例共用） */
 function makeLayout(geo: ChartGeometry, minimapHeight = 800) {
   return computeMinimapLayout({
     chartLengthSeconds: geo.chartLengthSeconds,
@@ -167,14 +167,14 @@ describe('minimapRenderer · 分块离屏音符缓存与失效边界', () => {
       return c as unknown as HTMLCanvasElement;
     });
     const displayCanvas = makeFakeCanvas();
-    // 600s × 36px/s = 21600px（远超 1024px 单块上限，共 22 块）
+    // 600s × 72px/s = 43200px（远超 1024px 单块上限）
     const geo = new ChartGeometry(bpm120, { seconds: 600 }, { w: 1000, h: 800 }, 1);
     const layout = computeMinimapLayout({
       chartLengthSeconds: 600,
       virtualPxPerSecond: geo.virtualPxPerSecond,
       effectiveScale: 1,
       minimapHeight: 800,
-      pxPerSecond: minimapPxPerSecond(2), // 36 px/s
+      pxPerSecond: minimapPxPerSecond(2), // 72 px/s
       scrollY: geo.chartEndVirtualY,
     });
     cache.blitVisible(displayCanvas.ctx, { geometry: geo, notes, beatDisplay: 4, layout, density: 1 });
@@ -283,12 +283,23 @@ describe('minimapRenderer · Q10′ 方向键平箭头', () => {
     for (const p of [l[3]!, l[4]!]) expect(p[1]).toBeCloseTo(y + 1.6, 8);
   });
 
-  it('长度 > 1 时按 directionalLanes 跨车道；length=0 返回空', () => {
+  it('长度 > 1 时按 directionalLanes 跨车道采用方案 A（细本体 + 加高三角头）且 L/R 镜像；length=0 返回空', () => {
     const y = 50;
     const l3 = directionalArrowPolygon(5, 'LDirectional', 3, y);
-    // lane 5 → 3：右缘 = lane5 右侧减 pad，尖端 = lane3 左侧加 pad 再外凸 0.6
-    expect(l3[2]![0]).toBeCloseTo(minimapLaneLeft(5) + MINIMAP_LANE_W - 0.75, 8);
-    expect(l3[0]![0]).toBeCloseTo(minimapLaneLeft(3) + 0.75 - 0.6, 8);
+    const r3 = directionalArrowPolygon(1, 'RDirectional', 3, y);
+    expect(l3).toHaveLength(7);
+    expect(r3).toHaveLength(7);
+    // lane 5 → 3：右缘 = lane5 右侧减 pad，尖端 = lane3 左侧加 pad 再外凸 0.9
+    expect(l3[3]![0]).toBeCloseTo(minimapLaneLeft(5) + MINIMAP_LANE_W - 0.75, 8);
+    expect(l3[0]![0]).toBeCloseTo(minimapLaneLeft(3) + 0.75 - 0.9, 8);
+    // 细本体高 2.0（y ± 1.0），加高三角头高 5.2（y ± 2.6）
+    expect(l3[1]![1]).toBeCloseTo(y - 2.6, 8);
+    expect(l3[6]![1]).toBeCloseTo(y + 2.6, 8);
+    expect(l3[3]![1]).toBeCloseTo(y - 1.0, 8);
+    expect(l3[4]![1]).toBeCloseTo(y + 1.0, 8);
+    // RDirectional 镜像：尖端在 lane3 右侧外凸 0.9，尾端在 lane1 左侧减 pad
+    expect(r3[0]![0]).toBeCloseTo(minimapLaneLeft(3) + MINIMAP_LANE_W - 0.75 + 0.9, 8);
+    expect(r3[3]![0]).toBeCloseTo(minimapLaneLeft(1) + 0.75, 8);
     expect(directionalArrowPolygon(3, 'LDirectional', 0, y)).toEqual([]);
   });
 
@@ -297,7 +308,7 @@ describe('minimapRenderer · Q10′ 方向键平箭头', () => {
       { type: 'BPM', beat: 0, bpm: 120 },
       { type: 'LDirectional', lane: 3, beat: 2, subBeat: 0, length: 1 },
     ];
-    const geo = new ChartGeometry([{ beat: 0, bpm: 120 }], { seconds: 30 }, { w: 1000, h: 800 }, 1);
+    const geo = new ChartGeometry([{ beat: 0, bpm: 120 }], { seconds: 20 }, { w: 1000, h: 800 }, 1);
     const ops = blitToChunks(notes, geo).flatMap((c) => c.ops);
     expect(ops.filter((op) => op === 'beginPath').length).toBeGreaterThan(0);
   });
@@ -319,7 +330,7 @@ describe('minimapRenderer · 滑条结点形状与标记规则', () => {
         ],
       },
     ];
-    const geo = new ChartGeometry(bpm120, { seconds: 30 }, { w: 1000, h: 800 }, 1);
+    const geo = new ChartGeometry(bpm120, { seconds: 20 }, { w: 1000, h: 800 }, 1);
     const nodes = blitToChunks(notes, geo)
       .flatMap((c) => c.fills)
       .filter((f) => f.h < 5 && f.w < 8);
@@ -341,7 +352,7 @@ describe('minimapRenderer · 滑条结点形状与标记规则', () => {
       { type: 'BPM', beat: 0, bpm: 120 },
       { type: 'Slide', connections: [{ lane: 2, beat: 2, subBeat: 0 }] },
     ];
-    const geo = new ChartGeometry(bpm120, { seconds: 30 }, { w: 1000, h: 800 }, 1);
+    const geo = new ChartGeometry(bpm120, { seconds: 20 }, { w: 1000, h: 800 }, 1);
     const nodes = blitToChunks(notes, geo)
       .flatMap((c) => c.fills)
       .filter((f) => f.h < 5 && f.w < 8);
@@ -356,7 +367,7 @@ describe('minimapRenderer · 滑条结点形状与标记规则', () => {
         { type: 'BPM', beat: 0, bpm: 120 },
         { type: 'Single', lane: 2, beat: 2, subBeat: 0, flick },
       ];
-      const geo = new ChartGeometry(bpm120, { seconds: 30 }, { w: 1000, h: 800 }, 1);
+      const geo = new ChartGeometry(bpm120, { seconds: 20 }, { w: 1000, h: 800 }, 1);
       return blitToChunks(notes, geo).flatMap((c) => c.ops);
     };
     expect(opsOf(false).filter((op) => op === 'beginPath')).toHaveLength(0);
