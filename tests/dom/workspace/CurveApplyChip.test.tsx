@@ -77,7 +77,7 @@ function mountHarness(curvePatch: Record<string, unknown> = {}, active = true) {
   );
 }
 
-function openSession(config: CurveConfig, baseTemplateId = 'arc') {
+function openSession(config: CurveConfig, baseTemplateId = 'arc', armedTool: ArmedTool | null = 'curve') {
   const baseSlide = regenerateSpan(
     { type: 'Slide', connections: [{ beat: 4, lane: 2 }, { beat: 8, lane: 2 }] },
     0,
@@ -89,7 +89,7 @@ function openSession(config: CurveConfig, baseTemplateId = 'arc') {
   const appliedNotes = recomputeSessionNotes(baseNotes, targets, config, 'replace', 4);
   const bounds = computeSessionBounds(appliedNotes, targets, 4)!;
   act(() => {
-    latestUI!.setArmedTool('curve' as ArmedTool);
+    latestUI!.setArmedTool(armedTool);
     latestEditing!.resetNotes(baseNotes);
     latestEditing!.handleNotesChange(appliedNotes);
     setCurveApplyAnchor(DEFAULT_ANCHOR);
@@ -101,6 +101,7 @@ function openSession(config: CurveConfig, baseTemplateId = 'arc') {
       appliedNotes,
       config,
       bounds,
+      armedTool,
     });
   });
   return { baseNotes, appliedNotes };
@@ -164,7 +165,7 @@ describe('issue 294 · CurveApplyChip 交互与生命周期', () => {
         latestEditing!.resetNotes(baseNotes);
         latestEditing!.handleNotesChange(appliedNotes);
         setCurveApplySession({
-          baseNotes, targets, mode: 'replace', engaged: false, appliedNotes, config, bounds,
+          baseNotes, targets, mode: 'replace', engaged: false, appliedNotes, config, bounds, armedTool: 'curve',
         });
       });
       expect(chip()).not.toBeInTheDocument();
@@ -379,5 +380,25 @@ describe('issue 294 · CurveApplyChip 交互与生命周期', () => {
       </ConfigProvider>,
     );
     expect(chip()).not.toBeInTheDocument();
+  });
+
+  it('非 curve 持工具态（如指针态 Shift+W）弹出浮标正常存活并可改口，切换工具后落定关闭', () => {
+    mountHarness({ templateId: 'zigzag' });
+    openSession(latestUI!.curveConfig, 'arc', null);
+    expect(latestUI!.armedTool).toBeNull();
+    expect(chip()).toBeInTheDocument();
+
+    // 指针态下可正常切换沿线，仍占 1 步撤销
+    fireEvent.click(chipBtn('沿线'));
+    expect(getCurveApplySession()?.mode).toBe('along');
+    expect(latestEditing!.history).toHaveLength(2);
+    expect(chip()).toBeInTheDocument();
+
+    // 切换到任意其他工具（含 curve 或 single）→ 立即落定关闭
+    act(() => {
+      latestUI!.setArmedTool('single');
+    });
+    expect(chip()).not.toBeInTheDocument();
+    expect(getCurveApplySession()).toBeNull();
   });
 });

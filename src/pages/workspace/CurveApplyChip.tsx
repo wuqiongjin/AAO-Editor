@@ -79,9 +79,9 @@ export default memo(function CurveApplyChip({ active = true }: CurveApplyChipPro
     if (session && notes !== session.appliedNotes) setCurveApplySession(null);
   }, [session, notes]);
 
-  // 切走曲线工具 / 开始播放 / 离开工作台页 → 落定关闭
+  // 切换工具 / 开始播放 / 离开工作台页 → 落定关闭
   useEffect(() => {
-    if (session && (armedTool !== 'curve' || isPlaying || !active)) {
+    if (session && (armedTool !== session.armedTool || isPlaying || !active)) {
       setCurveApplySession(null);
     }
   }, [session, armedTool, isPlaying, active]);

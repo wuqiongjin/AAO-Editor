@@ -39,10 +39,10 @@ import {
 } from '../../editing/CanvasGesture';
 import { applyChartWheelScroll, ctrlWheelZoomFactor } from './wheelScroll';
 import { shouldRenderCanvasOnLayoutChange, type LayoutRenderSnapshot } from './layoutRenderGuard';
-// issue 294：曲线作用浮标（Curve apply chip）会话探测与 O(1) 极值锚点投影
+// issue 294：曲线作用浮标（Curve apply chip）会话生命周期与 O(1) 极值锚点投影
 import {
-    availableSpanApplyModes, computeSessionBounds, detectCurveApply,
-    sessionGuidePaths, targetsHaveCurvedContour,
+    resolveCurveApplySessionFromOps,
+    sessionGuidePaths,
 } from '../../editing/CurveApplySession';
 import {
     getCurveApplySession, setCurveApplyAnchor, setCurveApplySession, useCurveApplySession,
@@ -510,24 +510,6 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                     onReadonlyReject?.();
                     return;
                 }
-                // issue 294：曲线工具仅重烘焙既有弯曲段 + 产生实际变更 + 当前模板至少支持一种叠加 → 弹出曲线作用浮标
-                const targets = armedTool === 'curve' && curveConfig && availableSpanApplyModes(curveConfig).length >= 2
-                    ? detectCurveApply(notes, op.notes)
-                    : null;
-                if (targets && curveConfig && targetsHaveCurvedContour(notes, targets, beatDisplay)) {
-                    const bounds = computeSessionBounds(op.notes, targets, beatDisplay);
-                    setCurveApplySession(bounds ? {
-                        baseNotes: notes,
-                        targets,
-                        mode: 'replace',
-                        engaged: false,
-                        appliedNotes: op.notes,
-                        config: curveConfig,
-                        bounds,
-                    } : null);
-                } else {
-                    setCurveApplySession(null);
-                }
                 handleNotesChange(op.notes);
             }
             else if (op.t === 'setSelection') setSelectedItems(op.items);
@@ -566,6 +548,9 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                 if (!readOnly) showToast(t(op.key), op.tone);
             }
         }
+        // issue 294：仅显式携带 curveApplyTargets 的曲线既有段重烘焙开启浮标；其余任意生效 op 统一落定关闭
+        const sessionUpdate = resolveCurveApplySessionFromOps(ops, notes, curveConfig, beatDisplay, armedTool);
+        if (sessionUpdate !== 'keep') setCurveApplySession(sessionUpdate.session);
     };
 
     const applyGesture = (r: GestureResult) => {

@@ -5,15 +5,29 @@ import type { ChartNote, SlideNote } from '@/src/chart/types';
 import {
   availableSpanApplyModes,
   computeSessionBounds,
-  detectCurveApply,
   placeCurveApplyChip,
   recomputeSessionNotes,
+  resolveCurveApplySessionFromOps,
   sessionGuidePaths,
   targetsHaveCurvedContour,
   type CurveApplyAnchor,
 } from '@/src/chart/editing/CurveApplySession';
 import { effectiveSpanParams, regenerateSpan } from '@/src/chart/editing/SpanCurve';
-import type { CurveConfig } from '@/src/chart/editing/CurveTool';
+import {
+  curveBoxOps,
+  curveChainClickOps,
+  curveToolClickOps,
+  execCurveOps,
+  type CurveConfig,
+} from '@/src/chart/editing/CurveTool';
+import {
+  actionOnTargetsOps,
+  clickOps,
+  execCopyOps,
+  execDeleteOps,
+  execMirrorOps,
+  execMirrorVerticalOps,
+} from '@/src/chart/editing/ToolActionMatrix';
 
 const BPM: ChartNote = { type: 'BPM', beat: 0, bpm: 120 };
 
@@ -41,26 +55,120 @@ describe('issue 294 · CurveApplySession 纯逻辑', () => {
     expect(availableSpanApplyModes({ ...base, templateId: 'gluten-saw' })).toEqual(['replace', 'along', 'fill']);
   });
 
-  it('detectCurveApply：仅既有滑条若干段重烘焙才命中；新增/删除/组合/无变化重复点击一律返回 null', () => {
-    const arc = makeArcSlide();
-    const replaced = regenerateSpan(arc, 0, { kind: 'template', templateId: 'zigzag', precision: 16 }, 4) as SlideNote;
+  it('resolveCurveApplySessionFromOps：仅显式来自曲线既有段重烘焙才开启；非曲线编辑与非 setNotes 动作一律落定关闭', () => {
+    const arc = makeArcSlide(4, 8, 1, 1);
+    const notes: ChartNote[] = [BPM, arc];
+    const zigzagCfg: CurveConfig = { family: 'sine', type: 'in', precision: 16, templateId: 'zigzag' };
+    const regionHit = { kind: 'slideRegion' as const, noteIndex: 1, connIndex: 0 };
 
-    // 正常替换：命中 noteIndex 1, ordinal 0
-    const hit = detectCurveApply([BPM, arc], [BPM, replaced]);
-    expect(hit).toEqual([{ noteIndex: 1, ordinals: new Set([0]) }]);
+    // 1. 单击重烘焙既有弯曲段 → 开启浮标
+    const clickRebake = curveToolClickOps(
+      { notes, hit: regionHit, pos: null, selectedItems: [], beatDisplay: 4, curveConfig: zigzagCfg },
+      { t: 'setSelection', items: [] },
+    );
+    const fromClick = resolveCurveApplySessionFromOps(clickRebake, notes, zigzagCfg, 4, 'curve');
+    expect(fromClick).not.toBe('keep');
+    expect(fromClick !== 'keep' && fromClick.session?.targets).toEqual([{ noteIndex: 1, ordinals: new Set([0]) }]);
+    expect(fromClick !== 'keep' && fromClick.session?.armedTool).toBe('curve');
 
-    // 相同配置重复点击（noteEqual 无变更，issue 275）→ null
-    expect(detectCurveApply([BPM, arc], [BPM, structuredClone(arc)])).toBeNull();
+    // 2. 选区批量重烘焙（未触发跨音符组合）→ 开启浮标；触发组合 → 关闭（不弹）
+    const boxRebake = curveBoxOps(notes, [{ kind: 'note', noteIndex: 1 }], zigzagCfg, 4);
+    const fromBox = resolveCurveApplySessionFromOps(boxRebake, notes, zigzagCfg, 4, 'curve');
+    expect(fromBox !== 'keep' && fromBox.session?.targets).toEqual([{ noteIndex: 1, ordinals: new Set([0]) }]);
 
-    // 空地两击新建 / 来源 ≥2 组合（长度变化）→ null
-    expect(detectCurveApply([BPM], [BPM, arc])).toBeNull();
-    expect(detectCurveApply([BPM, arc, { type: 'Single', beat: 10, lane: 3 }], [BPM, replaced])).toBeNull();
+    const notesWithExtra: ChartNote[] = [BPM, arc, { type: 'Single', beat: 10, lane: 3 }];
+    const boxCombine = curveBoxOps(
+      notesWithExtra,
+      [{ kind: 'note', noteIndex: 1 }, { kind: 'note', noteIndex: 2 }],
+      zigzagCfg,
+      4,
+    );
+    expect(resolveCurveApplySessionFromOps(boxCombine, notesWithExtra, zigzagCfg, 4, 'curve')).toEqual({ session: null });
 
-    // 改动普通单键 → null
-    expect(detectCurveApply(
-      [BPM, { type: 'Single', beat: 2, lane: 1 }],
-      [BPM, { type: 'Single', beat: 2, lane: 2 }],
-    )).toBeNull();
+    // 3. 非 curve 持工具态（指针态 null）按 Shift+W 执行曲线 → 同样开启浮标并记录 armedTool = null
+    const shiftW = execCurveOps({
+      notes,
+      selectedItems: [],
+      cursor: null,
+      chartEndBeat: 32,
+      beatDisplay: 4,
+      lastBpm: 120,
+      clipboard: [],
+      curveConfig: zigzagCfg,
+      hit: regionHit,
+    });
+    const fromShiftW = resolveCurveApplySessionFromOps(shiftW, notes, zigzagCfg, 4, null);
+    expect(fromShiftW !== 'keep' && fromShiftW.session?.armedTool).toBeNull();
+    expect(fromShiftW !== 'keep' && fromShiftW.session?.targets).toEqual([{ noteIndex: 1, ordinals: new Set([0]) }]);
+
+    // 4. Ctrl+Q 左右翻转弯曲滑条（即便处于 curve 持工具态）→ 不误开，返回关闭
+    const mirrorH = execMirrorOps({ notes, selectedItems: [], beatDisplay: 4, hit: { kind: 'note', noteIndex: 1 } });
+    expect(mirrorH.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(resolveCurveApplySessionFromOps(mirrorH, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+
+    // 5. Ctrl+K 上下翻转弯曲滑条 → 返回关闭
+    const mirrorV = execMirrorVerticalOps({ notes, selectedItems: [], beatDisplay: 4, hit: { kind: 'note', noteIndex: 1 } });
+    expect(mirrorV.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(resolveCurveApplySessionFromOps(mirrorV, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+
+    // 6. Ctrl+T 删弯曲段带（清 hidden 拉直）& 右键删段带 → 均返回关闭
+    const delRegion = execDeleteOps({ notes, selectedItems: [], hit: regionHit });
+    expect(delRegion.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(resolveCurveApplySessionFromOps(delRegion, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+    const rightDelRegion = actionOnTargetsOps('delete', notes, [regionHit]);
+    expect(resolveCurveApplySessionFromOps(rightDelRegion, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+
+    // 7. 键型执行键把弯曲滑条尾端改为 flick → 返回关闭
+    const flickEnd = clickOps({
+      tool: 'flick',
+      notes,
+      hit: null,
+      pos: { beat: 8, lane: 1 },
+      slideBuffer: null,
+      lastBpm: 120,
+      clipboard: [],
+      chartEndBeat: 32,
+      beatDisplay: 4,
+      selectedItems: [],
+    });
+    expect(flickEnd.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(resolveCurveApplySessionFromOps(flickEnd, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+
+    // 8. 两击直放恰好覆盖既有弯曲段起终点 → 仍视为两击放置，不弹浮标
+    const chainOver = curveChainClickOps(
+      notes,
+      { points: [{ beat: 4, lane: 1, subBeat: 0 }], params: {}, noteIndex: null },
+      { beat: 8, lane: 1, subBeat: 0 },
+      zigzagCfg,
+      4,
+    );
+    expect(chainOver.some((o) => o.t === 'setNotes')).toBe(true);
+    expect(resolveCurveApplySessionFromOps(chainOver, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+
+    // 9. 非 setNotes 动作（Ctrl+C 复制 / Ctrl+B 音符代码 / 空白挂曲线锚点）→ 统一落定关闭
+    const copyOp = execCopyOps({ notes, selectedItems: [], hit: { kind: 'note', noteIndex: 1 } });
+    expect(resolveCurveApplySessionFromOps(copyOp, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+    const noteCodeOp = clickOps({
+      tool: 'noteCode',
+      notes,
+      hit: { kind: 'note', noteIndex: 1 },
+      pos: null,
+      slideBuffer: null,
+      lastBpm: 120,
+      clipboard: [],
+      chartEndBeat: 32,
+      beatDisplay: 4,
+      selectedItems: [],
+    });
+    expect(resolveCurveApplySessionFromOps(noteCodeOp, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+    const curveAnchorOp = curveToolClickOps(
+      { notes, hit: null, pos: { beat: 12, lane: 3 }, selectedItems: [], beatDisplay: 4, curveConfig: zigzagCfg },
+      { t: 'setSelection', items: [] },
+    );
+    expect(resolveCurveApplySessionFromOps(curveAnchorOp, notes, zigzagCfg, 4, 'curve')).toEqual({ session: null });
+
+    // 10. 空 op（无事发生）→ keep（不打断现有浮标）
+    expect(resolveCurveApplySessionFromOps([], notes, zigzagCfg, 4, 'curve')).toBe('keep');
   });
 
   it('targetsHaveCurvedContour：弯曲段返回 true，普通直线段与弦上直排 hidden 段返回 false', () => {

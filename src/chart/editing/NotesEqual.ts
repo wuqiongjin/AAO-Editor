@@ -92,7 +92,7 @@ export function sourceEqual(
   return jsonValueEqual(aComparable, bComparable);
 }
 
-const connEqual = (a: ConnectionNote, b: ConnectionNote): boolean =>
+export const connEqual = (a: ConnectionNote, b: ConnectionNote): boolean =>
   a.beat === b.beat && a.lane === b.lane &&
   (a.subBeat || 0) === (b.subBeat || 0) &&
   !!a.flick === !!b.flick && !!a.skill === !!b.skill && !!a.hidden === !!b.hidden &&

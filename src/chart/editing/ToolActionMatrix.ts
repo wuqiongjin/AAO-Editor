@@ -19,6 +19,7 @@ export type { MirrorMode } from './TimeMirror';
 import { buildPatternPastePayload, type PatternPasteRequest } from '../../patterns/paste';
 import { resolvePasteWarning, type PasteWarningKey, type PasteWarningNotice } from './PasteWarning';
 export type { PasteWarningKey } from './PasteWarning';
+import type { CurveApplyTarget } from './CurveApplySession';
 import { curveBoxOps, curveToolClickOps, type CurveConfig, type CurveDraft } from './CurveTool';
 // 对象视图目标（issue 59 §4）在 NoteCodeOps 定义（回写走同一类型），转出供 op 与调用方使用
 import { noteCodeTargetForHit, type NoteCodeTarget } from './NoteCodeOps';
@@ -51,7 +52,12 @@ export interface MirrorContext {
 }
 
 export type MatrixOp =
-  | { t: 'setNotes'; notes: ChartNote[] }          // handleNotesChange（单快照）
+  | {
+      t: 'setNotes';
+      notes: ChartNote[];
+      /** issue 294：仅由曲线工具既有段重烘焙（单段单击 / 非组合选区批量）显式携带，杜绝误判镜像/删段等操作 */
+      curveApplyTargets?: CurveApplyTarget[];
+    } // handleNotesChange（单快照）
   | { t: 'setSelection'; items: SelectionItem[] }  // setSelectedItems
   | { t: 'setClipboard'; notes: ChartNote[] }      // setClipboard
   | { t: 'setSlideBuffer'; point: SlidePoint | null }

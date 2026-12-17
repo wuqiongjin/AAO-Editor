@@ -3,11 +3,12 @@
 // 单击选区内走曲线框选行（组合 / 子段精确应用）；框选与执行键有选区同 `curveBoxOps`（issue 279）。
 import type { ChartNote, ConnectionNote, SelectionItem, SlideNote, LongNote, SpanParam, TemplateExtraValue } from '../types';
 import { removeOverlappedNotes } from './NoteReplacementRules';
-import { noteEqual } from './NotesEqual';
+import { connEqual, noteEqual } from './NotesEqual';
 import {
   carriedSpanParams, combineSelectionGhost, combineSelectionIntoSlide, compareAbsorbable,
   mergeChainWithSources, packSlideSpanParams, resolveIntactSpans, type NodeSource, type SpanOrigin,
 } from './SlideCombination';
+import type { CurveApplyTarget } from './CurveApplySession';
 import { isSlideLike, slideSpans, regionIdentity } from './SlideSegments';
 import {
   applyParamToSelectedSpans, applyTemplateToSpan, bakeSpanPoints, connTrueBeat,
@@ -439,6 +440,25 @@ interface CurveBoxPlan {
   combined: { source: SlideNote | LongNote; applied: (SlideNote | LongNote) | null } | null;
   /** 选区覆盖逻辑段的应用结果（`noteEqual` 过滤无实际变更；key = notes 原对象引用；被组合吸收的旧滑条跳过） */
   replacements: Map<ChartNote, SlideNote | LongNote>;
+  /** 实际发生重烘焙变更的目标滑条与段序数（仅未触发组合时透出给曲线作用浮标） */
+  appliedTargets: CurveApplyTarget[];
+}
+
+function spanConnectionsEqual(
+  a: SlideNote | LongNote,
+  b: SlideNote | LongNote,
+  ordinal: number,
+): boolean {
+  const sa = slideSpans(a.connections)[ordinal];
+  const sb = slideSpans(b.connections)[ordinal];
+  if (!sa || !sb) return sa === sb;
+  const lenA = sa.end - sa.start + 1;
+  const lenB = sb.end - sb.start + 1;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) {
+    if (!connEqual(a.connections[sa.start + i]!, b.connections[sb.start + i]!)) return false;
+  }
+  return true;
 }
 
 /**
@@ -465,6 +485,7 @@ function computeCurveBox(
     combinedPlan = { source: combined.slide, applied };
   }
   const replacements = new Map<ChartNote, SlideNote | LongNote>();
+  const appliedTargets: CurveApplyTarget[] = [];
   if (param) {
     for (const [idx, ordinals] of selected) {
       if (consumed?.has(idx)) continue;
@@ -472,10 +493,17 @@ function computeCurveBox(
       if (!isSlideLike(n)) continue;
       const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
       // 语义比对而非引用比对：等价重应用 = 无实际变更，不写快照（issue 275 同口径）
-      if (!noteEqual(n, applied)) replacements.set(n, applied);
+      if (!noteEqual(n, applied)) {
+        replacements.set(n, applied);
+        const changedOrdinals = new Set<number>();
+        for (const ord of ordinals) {
+          if (!spanConnectionsEqual(n, applied, ord)) changedOrdinals.add(ord);
+        }
+        if (changedOrdinals.size > 0) appliedTargets.push({ noteIndex: idx, ordinals: changedOrdinals });
+      }
     }
   }
-  return { combined: combinedPlan, replacements };
+  return { combined: combinedPlan, replacements, appliedTargets };
 }
 
 /**
@@ -519,7 +547,10 @@ export function curveBoxOps(
   // 目标滑条按**对象引用**定位（issue 276 自检 3）：组合会摘除被消耗音符，newNotes 下标整体前移，
   // 沿用旧下标会指到别的音符 → 打偏或漏刷（框选天然含结点不触发，手工点选 slideRegion 加选可触发）。
   const next = newNotes.map((n) => replacements.get(n) ?? n);
-  return [{ t: 'setNotes', notes: next }, clearSel];
+  const setNotesOp: MatrixOp = !comb.shouldCombine && plan.appliedTargets.length > 0
+    ? { t: 'setNotes', notes: next, curveApplyTargets: plan.appliedTargets }
+    : { t: 'setNotes', notes: next };
+  return [setNotesOp, clearSel];
 }
 
 /**
@@ -587,7 +618,14 @@ export function curveToolClickOps(
         const param = spanParamFromCurveConfig(input.curveConfig);
         const next = applyTemplateToSpan(target as SlideNote | LongNote, id.ordinal, param, 'replace', beatDisplay);
         if (noteEqual(next, target)) return [clearSel];
-        return [{ t: 'setNotes', notes: notes.map((n, i) => (i === hit.noteIndex ? next : n)) }, clearSel];
+        return [
+          {
+            t: 'setNotes',
+            notes: notes.map((n, i) => (i === hit.noteIndex ? next : n)),
+            curveApplyTargets: [{ noteIndex: hit.noteIndex, ordinals: new Set([id.ordinal]) }],
+          },
+          clearSel,
+        ];
       }
     }
   }

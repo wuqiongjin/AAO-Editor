@@ -5,6 +5,7 @@ import { isSlideLike, slideSpans } from './SlideSegments';
 import { applyParamToSelectedSpans, connTrueBeat, sampleLaneProfile } from './SpanCurve';
 import { noteEqual } from './NotesEqual';
 import { spanParamFromCurveConfig, type CurveConfig } from './CurveTool';
+import type { MatrixTool } from './ToolActionMatrix';
 import {
   shapeTemplateById,
   templateSupportsFill,
@@ -40,6 +41,8 @@ export interface CurveApplySession {
   config: CurveConfig;
   /** 预计算的谱面坐标极值（按当前 appliedNotes，改口/调参后更新） */
   bounds: CurveApplyBounds;
+  /** 开启会话时的持工具态（用于兼容非 curve 态按 Shift+W 弹出，并在切换工具时自动落定关闭） */
+  armedTool: MatrixTool | null;
 }
 
 /** 画布每帧投影出的屏幕锚点（画布 CSS 像素） */
@@ -74,54 +77,59 @@ export function availableSpanApplyModes(config: CurveConfig): SpanApplyMode[] {
   return out;
 }
 
-/**
- * 对比前后谱面：只有「同长度 + 仅既有滑条的若干段被重烘焙（可见结点数不变）」才视为可改口的曲线操作。
- * 空地新建、画笔、删除、来源 ≥2 的框选组合及无变更重复点击（issue 275）一律返回 null。
- */
-export function detectCurveApply(
-  before: readonly ChartNote[],
-  after: readonly ChartNote[],
-): CurveApplyTarget[] | null {
-  if (before.length !== after.length) return null;
-  const targets: CurveApplyTarget[] = [];
-  for (let i = 0; i < before.length; i++) {
-    const a = before[i];
-    const b = after[i];
-    if (a === b) continue;
-    if (!isSlideLike(a) || !isSlideLike(b)) return null;
-    if (noteEqual(a, b)) continue;
-    const sa = slideSpans(a.connections);
-    const sb = slideSpans(b.connections);
-    if (sa.length !== sb.length) return null;
-    const ordinals = new Set<number>();
-    for (let ord = 0; ord < sa.length; ord++) {
-      const pa = a.connections.slice(sa[ord]!.start, sa[ord]!.end + 1);
-      const pb = b.connections.slice(sb[ord]!.start, sb[ord]!.end + 1);
-      if (!connectionsEqual(pa, pb)) ordinals.add(ord);
-    }
-    if (ordinals.size === 0) continue;
-    targets.push({ noteIndex: i, ordinals });
-  }
-  return targets.length > 0 ? targets : null;
+type SetNotesObservedOp = {
+  t: 'setNotes';
+  notes: ChartNote[];
+  curveApplyTargets?: CurveApplyTarget[];
+};
+
+/** `applyOps` 中用于判定曲线作用浮标生命周期的最小 op 切片（兼容 `MatrixOp | GestureOp`） */
+export type CurveApplyObservedOp = SetNotesObservedOp | { t: Exclude<string, 'setNotes'> };
+
+function isSetNotesObservedOp(op: CurveApplyObservedOp): op is SetNotesObservedOp {
+  return op.t === 'setNotes';
 }
 
-function connectionsEqual(a: readonly ConnectionNote[], b: readonly ConnectionNote[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const ca = a[i]!;
-    const cb = b[i]!;
-    if (
-      ca.beat !== cb.beat
-      || ca.lane !== cb.lane
-      || (ca.subBeat ?? 0) !== (cb.subBeat ?? 0)
-      || !!ca.hidden !== !!cb.hidden
-      || !!ca.flick !== !!cb.flick
-      || !!ca.skill !== !!cb.skill
-    ) {
-      return false;
+/**
+ * 根据一次实际执行的 `applyOps` 批次，决定曲线作用浮标的下一步状态：
+ * - `ops.length === 0`（空操作）→ `'keep'`，不打断现有浮标；
+ * - 仅当批次中含有曲线工具显式标记 `curveApplyTargets` 的 `setNotes`、且当前模板支持叠加、
+ *   且操作前至少有一段存在弯曲偏离时 → 开启新会话；
+ * - 其余任何生效 op（镜像、删段拉直、右键删、键型换型、画笔/两击新建、组合、复制、开弹窗、挂锚点等）
+ *   → 统一落定关闭 `{ session: null }`，彻底杜绝误判与状态重叠。
+ */
+export function resolveCurveApplySessionFromOps(
+  ops: readonly CurveApplyObservedOp[],
+  beforeNotes: ChartNote[],
+  curveConfig: CurveConfig | null | undefined,
+  beatDisplay: number,
+  armedTool: MatrixTool | null,
+): 'keep' | { session: CurveApplySession | null } {
+  if (ops.length === 0) return 'keep';
+  if (curveConfig && availableSpanApplyModes(curveConfig).length >= 2) {
+    for (const op of ops) {
+      if (!isSetNotesObservedOp(op)) continue;
+      const targets = op.curveApplyTargets;
+      if (targets && targets.length > 0 && targetsHaveCurvedContour(beforeNotes, targets, beatDisplay)) {
+        const bounds = computeSessionBounds(op.notes, targets, beatDisplay);
+        if (bounds) {
+          return {
+            session: {
+              baseNotes: beforeNotes,
+              targets,
+              mode: 'replace',
+              engaged: false,
+              appliedNotes: op.notes,
+              config: curveConfig,
+              bounds,
+              armedTool,
+            },
+          };
+        }
+      }
     }
   }
-  return true;
+  return { session: null };
 }
 
 const CONTOUR_SAMPLE_RATIOS = [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9] as const;
