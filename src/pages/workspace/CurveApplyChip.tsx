@@ -28,8 +28,9 @@ interface CurveApplyChipProps {
   active?: boolean;
 }
 
+// 首帧定位种子（useLayoutEffect 实测后覆盖）：H 对齐 .cac 渲染盒高 = min-height 30 + padding 3×2 + border 1×2
 const DEFAULT_CHIP_W = 160;
-const DEFAULT_CHIP_H = 28;
+const DEFAULT_CHIP_H = 38;
 
 export default memo(function CurveApplyChip({ active = true }: CurveApplyChipProps) {
   const session = useCurveApplySession();
@@ -38,7 +39,9 @@ export default memo(function CurveApplyChip({ active = true }: CurveApplyChipPro
   const { armedTool, curveConfig, beatDisplay } = useUI();
   const { isPlaying } = usePlaybackState();
   const chipRef = useRef<HTMLDivElement>(null);
+  const modeBtnRefs = useRef<Partial<Record<SpanApplyMode, HTMLButtonElement | null>>>({});
   const [chipSize, setChipSize] = useState({ w: DEFAULT_CHIP_W, h: DEFAULT_CHIP_H });
+  const [thumb, setThumb] = useState<{ left: number; width: number } | null>(null);
 
   const reapply = useCallback(
     (
@@ -129,6 +132,10 @@ export default memo(function CurveApplyChip({ active = true }: CurveApplyChipPro
     () => (session ? availableSpanApplyModes(session.config) : []),
     [session],
   );
+  // 只取「是否已挂载」这个布尔量做 effect 依赖：anchor 在滚动时每帧改写（位移 >0.5px），
+  // 若把整个 anchor 对象放进依赖，下面两个 layout effect 会每帧强制同步读 offset* 触发回流，
+  // 抵消独立 store「锚点更新不惊动工作台」的初衷。实测值只取决于 DOM 挂载与否，与锚点坐标无关。
+  const mounted = !!session && !!anchor && modes.length >= 2;
 
   // 实测浮标 DOM 宽高（兼容英文长文案与 70%–150% 界面字号缩放）
   useLayoutEffect(() => {
@@ -139,7 +146,26 @@ export default memo(function CurveApplyChip({ active = true }: CurveApplyChipPro
     if (w > 0 && h > 0 && (Math.abs(w - chipSize.w) >= 1 || Math.abs(h - chipSize.h) >= 1)) {
       setChipSize({ w, h });
     }
-  }, [modes.length, chipSize.w, chipSize.h, session]);
+  }, [modes.length, chipSize.w, chipSize.h, session, mounted]);
+
+  // 实测活动按钮的位置与宽度，交给 CSS 滑块做 200ms transform 过渡（替换/沿线/填充切换动效）。
+  // 依赖 mounted：session 由点击同步写入、anchor 要等下一帧渲染才写入，首次弹出时按钮是
+  // anchor 到位后才挂载的；漏掉这个挂载跳变会让滑块量不到按钮，白色 active 文字失去底色。
+  // 跟随浮标宽高与会话变化重测，兼容英文长文案与 70%–150% 字号缩放；量不到时不渲染滑块。
+  useLayoutEffect(() => {
+    if (!session || !anchor || modes.length < 2) {
+      // 浮标关闭时清掉残留位置：组件在 WorkspacePage 常驻不卸载，若留着上次的 left/width，
+      // 下次弹出首帧滑块会画在旧按钮上再滑回「替换」，用户能感知到这段本不该有的动效。
+      setThumb((prev) => (prev ? null : prev));
+      return;
+    }
+    const btn = modeBtnRefs.current[session.mode];
+    if (!btn) return;
+    const left = btn.offsetLeft;
+    const width = btn.offsetWidth;
+    if (width <= 0) return;
+    setThumb((prev) => (prev && prev.left === left && prev.width === width ? prev : { left, width }));
+  }, [session, mounted, modes.length, chipSize.w, chipSize.h]);
 
   if (!session || !anchor || modes.length < 2) return null;
 
@@ -171,16 +197,23 @@ export default memo(function CurveApplyChip({ active = true }: CurveApplyChipPro
       )}
       <div
         ref={chipRef}
-        className={`cac cac--${place.side}${session.engaged ? ' is-engaged' : ''}`}
+        className={`cac cac--${place.side}${session.engaged ? ' is-engaged' : ''}${thumb ? ' has-thumb' : ''}`}
         style={{ left: place.left, top: place.top }}
         role="group"
         aria-label={t('curve.apply.chipAria')}
-        title={t('curve.apply.chipHint')}
         onMouseDown={(e) => e.stopPropagation()}
       >
+        {thumb && (
+          <span
+            className="cac__thumb"
+            aria-hidden="true"
+            style={{ transform: `translateX(${thumb.left}px)`, width: `${thumb.width}px` }}
+          />
+        )}
         {modes.map((m) => (
           <button
             key={m}
+            ref={(el) => { modeBtnRefs.current[m] = el; }}
             type="button"
             className={`cac__seg${session.mode === m ? ' is-active' : ''}`}
             aria-pressed={session.mode === m}

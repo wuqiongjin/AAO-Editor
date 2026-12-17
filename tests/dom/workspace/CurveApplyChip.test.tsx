@@ -127,6 +127,129 @@ describe('issue 294 · CurveApplyChip 交互与生命周期', () => {
     });
   });
 
+  it('浮标本体不挂 title 防原生灰框，各按钮保留自有 title', () => {
+    mountHarness({ templateId: 'zigzag' });
+    openSession(latestUI!.curveConfig);
+    const group = chip()!;
+    expect(group).toHaveAttribute('aria-label', '曲线作用浮标');
+    expect(group).not.toHaveAttribute('title');
+    for (const name of ['替换', '沿线', '填充']) {
+      expect(chipBtn(name)).toHaveAttribute('title');
+    }
+    expect(chipBtn('落定')).toHaveAttribute('title');
+  });
+
+  it('首次弹出 session 先到、anchor 晚一帧到时滑块仍就位（active 文字不失去底色）', () => {
+    // jsdom 里 offset* 恒为 0，模拟真实布局让 useLayoutEffect 能实测到按钮
+    const widthSpy = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(40);
+    const heightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(22);
+    const leftSpy = vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockReturnValue(3);
+    try {
+      mountHarness({ templateId: 'zigzag' });
+      const config = latestUI!.curveConfig;
+      const baseSlide = regenerateSpan(
+        { type: 'Slide', connections: [{ beat: 4, lane: 2 }, { beat: 8, lane: 2 }] },
+        0,
+        { kind: 'template', templateId: 'arc', precision: 16 },
+        4,
+      ) as SlideNote;
+      const baseNotes: ChartNote[] = [BPM, baseSlide];
+      const targets = [{ noteIndex: 1, ordinals: new Set([0]) }];
+      const appliedNotes = recomputeSessionNotes(baseNotes, targets, config, 'replace', 4);
+      const bounds = computeSessionBounds(appliedNotes, targets, 4)!;
+
+      // 首次触发的真实时序：点击里同步写 session，anchor 要等下一帧 renderCanvas 才写入
+      act(() => {
+        latestUI!.setArmedTool('curve' as ArmedTool);
+        latestEditing!.resetNotes(baseNotes);
+        latestEditing!.handleNotesChange(appliedNotes);
+        setCurveApplySession({
+          baseNotes, targets, mode: 'replace', engaged: false, appliedNotes, config, bounds,
+        });
+      });
+      expect(chip()).not.toBeInTheDocument();
+
+      act(() => { setCurveApplyAnchor(DEFAULT_ANCHOR); });
+      expect(chip()).toBeInTheDocument();
+      // anchor 到位后才挂载按钮，必须重新实测出滑块，否则 active 白字落在白底上
+      expect(document.querySelector('.cac__thumb')).not.toBeNull();
+      expect(chip()).toHaveClass('has-thumb');
+    } finally {
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+      leftSpy.mockRestore();
+    }
+  });
+
+  it('落定后重弹不复用上次的滑块位置（关闭即清空，杜绝从旧按钮滑回替换的动效）', () => {
+    // 可控 offsetLeft：模拟「沿线」按钮比「替换」靠右，令滑块位置可区分
+    let measuredLeft = 3;
+    const widthSpy = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(40);
+    const heightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(22);
+    const leftSpy = vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(() => measuredLeft);
+    try {
+      mountHarness({ templateId: 'zigzag' });
+      openSession(latestUI!.curveConfig);
+      expect(document.querySelector('.cac__thumb')).toHaveAttribute(
+        'style', expect.stringContaining('translateX(3px)'),
+      );
+
+      // 切到沿线 → 滑块跟到新位置
+      measuredLeft = 47;
+      fireEvent.click(chipBtn('沿线'));
+      expect(document.querySelector('.cac__thumb')).toHaveAttribute(
+        'style', expect.stringContaining('translateX(47px)'),
+      );
+
+      // 落定关闭
+      fireEvent.click(chipBtn('落定'));
+      expect(chip()).not.toBeInTheDocument();
+
+      // 重弹，且让实测失效（offsetWidth=0，模拟首帧量不到按钮）：
+      // 若关闭时没清空 thumb，会残留上次 47px 滑块并把 active「替换」文字垫成透明 → 视觉错位。
+      widthSpy.mockReturnValue(0);
+      openSession(latestUI!.curveConfig);
+      expect(chip()).toBeInTheDocument();
+      expect(document.querySelector('.cac__thumb')).toBeNull();
+      expect(chip()).not.toHaveClass('has-thumb');
+    } finally {
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+      leftSpy.mockRestore();
+    }
+  });
+
+  it('滚动改锚点坐标不触发浮标重测（避免每帧同步读 offset* 回流）', () => {
+    let widthReads = 0;
+    const widthSpy = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => {
+      widthReads += 1;
+      return 40;
+    });
+    const heightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(22);
+    const leftSpy = vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockReturnValue(3);
+    try {
+      mountHarness({ templateId: 'zigzag' });
+      openSession(latestUI!.curveConfig);
+      // 稳定后记录基线读数
+      const baseline = widthReads;
+      // 模拟滚动：anchor 坐标每帧变，session 不变（store 的 >0.5px 节流由画布侧负责）
+      act(() => {
+        setCurveApplyAnchor({ ...DEFAULT_ANCHOR, top: 130, bottom: 270 });
+      });
+      act(() => {
+        setCurveApplyAnchor({ ...DEFAULT_ANCHOR, top: 140, bottom: 280 });
+      });
+      expect(chip()).toBeInTheDocument();
+      expect(chip().getAttribute('style')).toContain('left:');
+      // 浮标跟着锚点移动靠的是 place 计算，不应重新读 DOM 量尺寸
+      expect(widthReads).toBe(baseline);
+    } finally {
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+      leftSpy.mockRestore();
+    }
+  });
+
   it('阶段一（未点浮标）改曲线面板直接落定关闭、不反改刚才那条滑条', () => {
     mountHarness({ templateId: 'zigzag' });
     const { appliedNotes } = openSession(latestUI!.curveConfig);
