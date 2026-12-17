@@ -1019,7 +1019,7 @@ function buildLineNumberExtension(enabled: boolean): Extension {
 
 export interface CodeMirrorBoxHandle {
   getText(): string;
-  setText(text: string, options?: { resetHistory?: boolean }): void;
+  setText(text: string, options?: { resetHistory?: boolean; placeholder?: string }): void;
   selectAndReveal(start: number, end: number): void;
   openSearch(options?: { replace?: boolean }): void;
   closeSearchIfOpen(): boolean;
@@ -1115,7 +1115,10 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
   wordWrapRef.current = wordWrap;
   const appliedWordWrapRef = useRef(wordWrap);
   const appliedReadOnlyRef = useRef(readOnly);
+  const appliedPlaceholderRef = useRef(placeholder);
   const suppressChangeRef = useRef(false);
+  // issue 308：防止 Layout(useImperativeHandle) 与 Passive(useEffect 建 EditorView) 之间收到 setText 被静默丢弃
+  const pendingTextRef = useRef<{ text: string; placeholder?: string } | null>(null);
 
   const createSearchExtRef = useRef((ro: boolean): Extension =>
     search({
@@ -1166,8 +1169,13 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
       return true;
     };
 
+    const pending = pendingTextRef.current;
+    pendingTextRef.current = null;
+    const seedText = pending ? pending.text : initialText;
+    const seedPlaceholder = pending?.placeholder !== undefined ? pending.placeholder : placeholder;
+
     const state = EditorState.create({
-      doc: initialText,
+      doc: seedText,
       extensions: [
         EditorState.tabSize.of(4),
         diagnosticsListField,
@@ -1187,7 +1195,7 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
           EditorState.readOnly.of(readOnly),
           EditorView.editable.of(!readOnly),
         ]),
-        placeholderComp.of(placeholder ? cmPlaceholder(placeholder) : []),
+        placeholderComp.of(seedPlaceholder ? cmPlaceholder(seedPlaceholder) : []),
         syntaxComp.of(buildSyntaxExtension(syntaxHighlight)),
         inlineDiagComp.of(buildInlineDiagExtension(inlineDiagnostics)),
         searchComp.of(createSearchExtRef.current(readOnly)),
@@ -1406,6 +1414,8 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
     const view = viewRef.current;
     const comp = compartmentsRef.current;
     if (!view || !comp) return;
+    if (appliedPlaceholderRef.current === placeholder) return;
+    appliedPlaceholderRef.current = placeholder;
     view.dispatch({
       effects: comp.placeholder.reconfigure(placeholder ? cmPlaceholder(placeholder) : []),
     });
@@ -1413,20 +1423,35 @@ const CodeMirrorBox = forwardRef<CodeMirrorBoxHandle, CodeMirrorBoxProps>(functi
 
   useImperativeHandle(ref, () => ({
     getText() {
-      return viewRef.current ? viewRef.current.state.doc.toString() : initialText;
+      if (viewRef.current) return viewRef.current.state.doc.toString();
+      return pendingTextRef.current ? pendingTextRef.current.text : initialText;
     },
-    setText(text: string, options?: { resetHistory?: boolean }) {
+    setText(text: string, options?: { resetHistory?: boolean; placeholder?: string }) {
       const view = viewRef.current;
       const comp = compartmentsRef.current;
-      if (!view || !comp) return;
+      if (!view || !comp) {
+        pendingTextRef.current = {
+          text,
+          placeholder: options?.placeholder !== undefined ? options.placeholder : pendingTextRef.current?.placeholder,
+        };
+        return;
+      }
+      pendingTextRef.current = null;
       const current = view.state.doc.toString();
       suppressChangeRef.current = true;
       try {
         const needsTextChange = current !== text;
-        if (needsTextChange || options?.resetHistory) {
+        const effects: StateEffect<unknown>[] = [];
+        if (options?.resetHistory) {
+          effects.push(comp.history.reconfigure([]));
+        }
+        if (options?.placeholder !== undefined) {
+          effects.push(comp.placeholder.reconfigure(options.placeholder ? cmPlaceholder(options.placeholder) : []));
+        }
+        if (needsTextChange || effects.length > 0) {
           view.dispatch({
             changes: needsTextChange ? { from: 0, to: view.state.doc.length, insert: text } : undefined,
-            effects: options?.resetHistory ? comp.history.reconfigure([]) : undefined,
+            effects: effects.length > 0 ? effects : undefined,
           });
         }
         if (options?.resetHistory) {

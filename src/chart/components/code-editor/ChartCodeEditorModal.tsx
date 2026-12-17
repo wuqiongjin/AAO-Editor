@@ -94,6 +94,66 @@ const MAX_VISIBLE_DIAGNOSTICS = 100;
 const VALIDATE_DEBOUNCE_MS = SHORT_VALIDATE_DEBOUNCE_MS;
 /** 空闲调度兜底：requestIdleCallback 若长期没空档，最多等这么久也一定要填充文本 */
 const IDLE_TIMEOUT_MS = 300;
+/** issue 308：轻量视图同步直出上限（按结点数算，挡住数千结点超级 SP 滑条 4 空格缩进展开卡顿） */
+const LIGHTWEIGHT_OBJECT_NODE_LIMIT = 100;
+/** issue 308：完整谱面视图同步直出上限（按音符/滑条结点总预算早停，守住 102/265 大谱面异步加载） */
+const LIGHTWEIGHT_CHART_NODE_LIMIT = 300;
+
+/**
+ * 判定当前视图是否足够轻量、可同步直出（零闪烁）；
+ * 完整视图在播放态一律走异步错峰（265 护栏），大谱面及超长单条滑条走空闲填充（102/297 护栏）。
+ */
+export function isLightweightCodeTarget(
+    notes: readonly ChartNote[],
+    viewTarget: CodeEditorTarget,
+    isPlaying = false,
+): boolean {
+    if (viewTarget.kind === 'note') {
+        if (viewTarget.connIndex !== undefined) return true;
+        if (viewTarget.span !== undefined) {
+            return viewTarget.span.end - viewTarget.span.start + 1 <= LIGHTWEIGHT_OBJECT_NODE_LIMIT;
+        }
+        const note = notes[viewTarget.noteIndex];
+        if (!note) return false;
+        return note.type === 'Slide' ? note.connections.length <= LIGHTWEIGHT_OBJECT_NODE_LIMIT : true;
+    }
+    if (viewTarget.kind === 'bpmGroup') {
+        return viewTarget.memberIndexes.length <= LIGHTWEIGHT_OBJECT_NODE_LIMIT;
+    }
+    if (isPlaying) return false;
+    let budget = 0;
+    for (let i = 0; i < notes.length; i++) {
+        const n = notes[i]!;
+        budget += n.type === 'Slide' ? n.connections.length : 1;
+        if (budget > LIGHTWEIGHT_CHART_NODE_LIMIT) return false;
+    }
+    return true;
+}
+
+interface CodeViewDraft {
+    text: string;
+    notesCount: number;
+    groupSnapshot: string | null;
+}
+
+/** 构造当前视图的代码文本与过期检测基线；对象/组目标已失效时返回 null */
+function buildCodeViewDraft(snapshot: ChartNote[], viewTarget: CodeEditorTarget): CodeViewDraft | null {
+    if (viewTarget.kind === 'chart') {
+        return { text: chartCodeProjectionText(snapshot), notesCount: snapshot.length, groupSnapshot: null };
+    }
+    if (viewTarget.kind === 'bpmGroup') {
+        const groupCode = buildBpmGroupCode(snapshot, viewTarget);
+        if (groupCode === null) return null;
+        return {
+            text: bpmGroupCodeToJSON(groupCode),
+            notesCount: snapshot.length,
+            groupSnapshot: bpmGroupSnapshotText(snapshot, viewTarget),
+        };
+    }
+    const noteCode = buildNoteCode(snapshot, viewTarget);
+    if (noteCode === null) return null;
+    return { text: noteViewCodeToJSON(noteCode), notesCount: snapshot.length, groupSnapshot: null };
+}
 
 type PopoverKind = null | 'diagnostics' | 'settings';
 type DiagnosticFilter = 'all' | 'error' | 'warning';
@@ -154,17 +214,26 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     const [report, setReport] = useState<DiagnosticReport>(() => EMPTY_REPORT(defaultRuleSet.id, defaultRuleSet.label));
     const [isPendingValidation, setIsPendingValidation] = useState(false);
 
+    // issue 308：轻量视图首次挂载同步直出（零闪烁），大谱面 / 播放期完整视图走空壳 + 异步填充
+    const initialSyncDraft = useMemo(() => {
+        if (!isLightweightCodeTarget(notes, target, isPlaying)) return null;
+        return buildCodeViewDraft(notes, target);
+        // 仅在首次挂载时计算一次；后续 target 切换由 useEffect([target]) 接管
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const skipInitialRegenerateRef = useRef(initialSyncDraft !== null);
+
     // dirty 基准：打开时（或应用后）同步的最新代码串；草稿文本保存在 ref 中避免每敲一个字重渲染整棵弹窗
-    const draftTextRef = useRef("");
+    const draftTextRef = useRef(initialSyncDraft?.text ?? "");
     const [editorSeedKey, setEditorSeedKey] = useState(0);
-    const [lastAppliedCode, setLastAppliedCode] = useState("");
+    const [lastAppliedCode, setLastAppliedCode] = useState(initialSyncDraft?.text ?? "");
     const [isDirty, setIsDirty] = useState(false);
     // 打开/应用时的画布音符数，用于 dirty + canvas 变动的过期检测（单向同步下画布可能已变）
-    const [appliedNotesCount, setAppliedNotesCount] = useState(notes.length);
+    const [appliedNotesCount, setAppliedNotesCount] = useState(initialSyncDraft?.notesCount ?? notes.length);
     // issue 264：组视图回写条数不变，单靠 notes.length 检不出外部改动 → 用组成员代码指纹判过期
-    const [appliedGroupSnapshot, setAppliedGroupSnapshot] = useState<string | null>(null);
+    const [appliedGroupSnapshot, setAppliedGroupSnapshot] = useState<string | null>(initialSyncDraft?.groupSnapshot ?? null);
     // issue 102：文本尚未填充的空壳期（序列化 + stringify 还没跑完）。
-    const [generating, setGenerating] = useState(true);
+    const [generating, setGenerating] = useState(initialSyncDraft === null);
     const generatingRef = useRef(generating);
     generatingRef.current = generating;
 
@@ -272,32 +341,30 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         resetEditorBuffer(jsonString);
     }, [resetEditorBuffer]);
 
-    /**
-     * 当前视图的代码文本（issue 94：对象视图 = 裸对象 JSON，无外层 []；完整视图 = 数组）。
-     */
-    const currentViewText = (snapshot: ChartNote[]): string => {
-        // 完整视图：**投影文本**（05 收口后的唯一实现，每条音符一行）
-        if (isChartView) return chartCodeProjectionText(snapshot);
-        if (target.kind === 'bpmGroup') return bpmGroupCodeToJSON(buildBpmGroupCode(snapshot, target) ?? []);
-        const code = buildNoteCode(snapshot, target) ?? [];
-        return noteViewCodeToJSON(code);
+    const scheduleOpenValidation = (text: string) => {
+        // 打开/换档后异步跑一轮校验（不置 "校验中…" 微态、不挡首帧）
+        clearOpenValidateTimer();
+        openValidateTimerRef.current = setTimeout(() => {
+            openValidateTimerRef.current = null;
+            scheduler.flushNow(() => runDiagnostics(text));
+        }, VALIDATE_DEBOUNCE_MS);
     };
+
+    const resolveDraftOrEmpty = (snapshot: ChartNote[]): CodeViewDraft =>
+        buildCodeViewDraft(snapshot, target) ?? {
+            text: target.kind === 'bpmGroup' ? bpmGroupCodeToJSON([]) : noteViewCodeToJSON([]),
+            notesCount: snapshot.length,
+            groupSnapshot: isBpmGroupView ? bpmGroupSnapshotText(snapshot, target) : null,
+        };
 
     const scheduleDraftFill = () => {
         idleCancelRef.current = scheduleIdle(() => {
-            const snapshot = notesRef.current;
-            const text = currentViewText(snapshot);
-            const groupSnapshot = isBpmGroupView ? bpmGroupSnapshotText(snapshot, target) : null;
+            const draft = resolveDraftOrEmpty(notesRef.current);
             startTransition(() => {
-                resetDraft(text, snapshot.length, groupSnapshot);
+                resetDraft(draft.text, draft.notesCount, draft.groupSnapshot);
                 setGenerating(false);
             });
-            // 打开后异步跑一轮校验（不置 "校验中…" 微态、不挡弹窗首帧）
-            clearOpenValidateTimer();
-            openValidateTimerRef.current = setTimeout(() => {
-                openValidateTimerRef.current = null;
-                scheduler.flushNow(() => runDiagnostics(text));
-            }, VALIDATE_DEBOUNCE_MS);
+            scheduleOpenValidation(draft.text);
         }, IDLE_TIMEOUT_MS);
     };
 
@@ -310,11 +377,19 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
         }
         scheduler.cancel();
         setOpenPopover(null);
+        const snapshot = notesRef.current;
+        if (isLightweightCodeTarget(snapshot, target, isPlayingRef.current)) {
+            const draft = resolveDraftOrEmpty(snapshot);
+            resetDraft(draft.text, draft.notesCount, draft.groupSnapshot);
+            setGenerating(false);
+            scheduleOpenValidation(draft.text);
+            return;
+        }
         setGenerating(true);
         draftTextRef.current = "";
         setIsDirty(false);
         setReport(EMPTY_REPORT(defaultRuleSet.id, defaultRuleSet.label));
-        editorRef.current?.setText("", { resetHistory: true });
+        editorRef.current?.setText("", { resetHistory: true, placeholder: t('chartCode.generating') });
         if (isPlayingRef.current) {
             rafCancelRef.current = requestAnimationFrame(() => {
                 rafCancelRef.current = null;
@@ -329,7 +404,12 @@ export default function ChartCodeEditorModal({ target, readOnly, onReadonlyRejec
     useEffect(() => {
         if (target.kind === 'note' && buildNoteCode(notes, target) === null) { close(); return; }
         if (target.kind === 'bpmGroup' && buildBpmGroupCode(notes, target) === null) { close(); return; }
-        regenerateDraft();
+        if (skipInitialRegenerateRef.current) {
+            skipInitialRegenerateRef.current = false;
+            scheduleOpenValidation(draftTextRef.current);
+        } else {
+            regenerateDraft();
+        }
         return () => {
             if (rafCancelRef.current !== null) {
                 cancelAnimationFrame(rafCancelRef.current);
