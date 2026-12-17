@@ -1,6 +1,6 @@
 // 谱面画布小地图渲染器（issue 299 切片 3）：
 // - 按布局轴 pos 投影（与画布同一 BpmTimeline 口径，倒流区自动折返；滑条带跨折返走 splitBandAtFolds）。
-// - 简化色块（Q10）：单键 / 滑键 / 技能键 / 左右方向键 / 滑条·长条 / SP 滑条 + 结束线；固定深色底。
+// - 简化色块（Q10 / issue 306）：单键 / 滑键 / 技能键 / 左右方向键 / 滑条·长条 / SP 滑条 + 结束线；透明底（半透明暗底由 CSS .ws-minimap 提供）。
 // - 形状编码（Q10' 2026-12-13）：颜色 + 形状双编码——方向键平箭头、flick 顶部尖角、
 //   滑条端点宽帽 / 中间结点缩小；flick/skill 只在端点表现（与画布 issue 145 #3 / 221 同口径）。
 // - 长谱面按 MINIMAP_CHUNK_HEIGHT（1024 CSS px）纵向分块懒光栅 + LRU 淘汰，只合成可见块。
@@ -58,7 +58,6 @@ const BAND_HALF_W = LANE_W * 0.34;
 const CHUNK_QUERY_PAD_PX = 6;
 
 export const MINIMAP_COLORS = {
-  background: '#0c0e11',
   laneEven: 'rgba(255, 255, 255, 0.025)',
   laneOdd: 'rgba(255, 255, 255, 0.045)',
   endLine: 'rgba(255, 255, 255, 0.48)',
@@ -98,8 +97,8 @@ function noteColorOf(flick?: boolean, skill?: boolean, fallback: string = MINIMA
 }
 
 function drawLaneBackdrop(ctx: CanvasRenderingContext2D, height: number): void {
-  ctx.fillStyle = MINIMAP_COLORS.background;
-  ctx.fillRect(0, 0, MINIMAP_WIDTH, height);
+  // issue 306：小地图改为半透明透底（由 CSS .ws-minimap 提供暗色半透明底），
+  // 离屏分块保持透明底，仅绘制微弱车道条纹以区分谱面区与贴底上方留空区（Q14）。
   for (let lane = 0; lane < LANES; lane++) {
     ctx.fillStyle = lane % 2 === 0 ? MINIMAP_COLORS.laneEven : MINIMAP_COLORS.laneOdd;
     ctx.fillRect(laneLeft(lane), 0, LANE_W, height);
@@ -479,9 +478,9 @@ export function createMinimapNoteChunkCache(
   function blitVisible(ctx: CanvasRenderingContext2D, input: MinimapBlitInput): void {
     ensureBasis(input);
     const { layout } = input;
-    // 纯深色铺满整条小地图；车道底纹只随谱面分块绘制，令贴底上方留空与 END 线边界一目了然（Q14）
-    ctx.fillStyle = MINIMAP_COLORS.background;
-    ctx.fillRect(0, 0, MINIMAP_WIDTH, layout.minimapHeight);
+    // issue 306：透明清屏让画布背景经由 CSS .ws-minimap 半透明底透出；
+    // 车道底纹只随谱面分块绘制，令贴底上方留空与 END 线边界依然清晰（Q14）。
+    ctx.clearRect(0, 0, MINIMAP_WIDTH, layout.minimapHeight);
     if (!(layout.chartHeight > 0) || !(layout.minimapHeight > 0)) return;
 
     const visTop = Math.max(0, -layout.chartTopY);

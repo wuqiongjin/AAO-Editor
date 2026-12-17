@@ -874,7 +874,9 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                 canvasW: surf.w,
                 canvasH: surf.h,
                 spanCount: b.spanCount,
-                rightSafeInset: Math.max(geometry.rightReservedWidth, 14),
+                // issue 306：瞬时浮标（z-index: 24）允许覆于小地图（z-index: 15）上方，
+                // 不再扣除 geometry.rightReservedWidth（60px），减少右侧窄窗口下左右来回跳动。
+                rightSafeInset: 14,
             });
         }
     }, [notes, selectedItems, viewport, gestureSnap, slideBuffer, beatDisplay, armedTool, hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered, skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality, noteIcons, background, curveDraft, curveConfig, curveApplySession, bpmEdit, expandedBpmGroupKey, settings.mirrorMode, notifyScrollListeners]);

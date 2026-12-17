@@ -1,4 +1,6 @@
-/* 谱面画布小地图（issue 299）：独占 .ws-chart-area 右侧最外 60px，贴紧原生滚动条左侧 */
+/* 谱面画布小地图（issue 299 / 306）：位于 .ws-chart-area 右侧最外 60px，贴紧原生滚动条左侧。
+   底色用半透明暗色叠层让画布背景图完整透出（issue 306）；不加 backdrop-filter，
+   避免播放期 60fps 在滚动画布上方每帧触发 GPU 模糊重合成。 */
 .ws-minimap {
   position: absolute;
   top: 0;
@@ -6,7 +8,7 @@
   bottom: 0;
   width: 60px;
   z-index: 15;
-  background: var(--canvas-bg, #0c0e11);
+  background: color-mix(in srgb, var(--canvas-bg, #0c0e11) 62%, transparent);
   box-sizing: border-box;
   overflow: hidden;
   user-select: none;

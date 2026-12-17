@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import { readStripped } from '@/tests/support/source';
 
 const MINIMAP = 'src/pages/workspace/ChartMinimap.tsx';
+const MINIMAP_CSS = 'src/pages/workspace/ChartMinimap.css';
 const CANVAS = 'src/chart/components/canvas/FinalVirtualCanvas.tsx';
 const WORKSPACE = 'src/pages/workspace/WorkspacePage.tsx';
 const GEOMETRY = 'src/chart/geometry/ChartGeometry.ts';
@@ -15,6 +16,7 @@ const STATIC_PREVIEW = 'src/preview/static/StaticPreviewView.tsx';
 
 describe('issue 299 · 小地图接线与边界静态断言', () => {
   const minimapSrc = readStripped(MINIMAP);
+  const minimapCss = readStripped(MINIMAP_CSS);
   const canvasSrc = readStripped(CANVAS);
   const workspaceSrc = readStripped(WORKSPACE);
   const geoSrc = readStripped(GEOMETRY);
@@ -49,5 +51,12 @@ describe('issue 299 · 小地图接线与边界静态断言', () => {
     expect(workspaceSrc).toMatch(/minimapEnabled\s*&&\s*surface\s*&&\s*\(\s*<ChartMinimap/);
     expect(workspaceSrc).toMatch(/rightReservedWidth:\s*minimapEnabled\s*\?\s*MINIMAP_WIDTH\s*:\s*0/);
     expect(workspaceSrc).toMatch(/rightHudInset=\{minimapEnabled\s*\?\s*MINIMAP_WIDTH\s*:\s*0\}/);
+  });
+
+  it('issue 306：小地图半透明底不加 backdrop-filter（守卫播放期合成性能），曲线浮标不扣除小地图宽', () => {
+    expect(minimapCss).toMatch(/background:\s*color-mix\(/);
+    expect(minimapCss).not.toMatch(/backdrop-filter/);
+    expect(canvasSrc).toMatch(/rightSafeInset:\s*14\b/);
+    expect(canvasSrc).not.toMatch(/rightSafeInset:\s*Math\.max\(\s*geometry\.rightReservedWidth/);
   });
 });

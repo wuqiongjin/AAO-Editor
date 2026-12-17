@@ -56,7 +56,7 @@ export interface CurveApplyAnchor {
   canvasW: number;
   canvasH: number;
   spanCount: number;
-  /** 右侧安全留白（避让覆盖滚动条 / 右下 HUD） */
+  /** 右侧安全留白（避让边缘/叠加滚动条；瞬时浮标允许覆于小地图上方，issue 306） */
   rightSafeInset: number;
 }
 
@@ -248,7 +248,7 @@ function clamp(v: number, lo: number, hi: number): number {
 
 /**
  * 计算轨外浮标落位（同行轨外 `gutter`，目标段完全滚出视口返回 null）：
- * - 优先轨道右外沿（`max(trackRight, 段右缘) + 12px`），扣除右侧滚动条/HUD 留白；
+ * - 优先轨道右外沿（`max(trackRight, 段右缘) + 12px`），扣除右侧边缘/叠加滚动条留白（瞬时浮标允许覆于小地图上方，issue 306）；
  * - 右侧放不下时自动翻转至轨道左外沿（`min(trackLeft, 段左缘) - chipW - 12px`）；
  * - 两侧都放不下时退化钳制在画布安全区内；
  * - 单段且浮标与段体存在水平间隙、且纵向上落在段高范围内时输出淡青虚引线。

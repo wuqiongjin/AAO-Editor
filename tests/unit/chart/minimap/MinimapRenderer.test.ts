@@ -373,4 +373,35 @@ describe('minimapRenderer · 滑条结点形状与标记规则', () => {
     expect(opsOf(false).filter((op) => op === 'beginPath')).toHaveLength(0);
     expect(opsOf(true).filter((op) => op === 'beginPath').length).toBeGreaterThan(0);
   });
+
+  it('issue 306：主画布用 clearRect 透明清屏且分块不填不透明底色（保留车道底纹）', () => {
+    const notes: ChartNote[] = [
+      { type: 'BPM', beat: 0, bpm: 120 },
+      { type: 'Single', lane: 2, beat: 2, subBeat: 0 },
+    ];
+    const geo = new ChartGeometry(bpm120, { seconds: 20 }, { w: 1000, h: 800 }, 1);
+    const chunks: ReturnType<typeof makeFakeCanvas>[] = [];
+    const cache = createMinimapNoteChunkCache(() => {
+      const c = makeFakeCanvas();
+      chunks.push(c);
+      return c as unknown as HTMLCanvasElement;
+    });
+    const display = makeFakeCanvas();
+    const layout = makeLayout(geo, 800);
+    cache.blitVisible(display.ctx, {
+      geometry: geo,
+      notes,
+      beatDisplay: 4,
+      layout,
+      density: 1,
+    });
+
+    expect(display.ctx.clearRect).toHaveBeenCalledWith(0, 0, MINIMAP_WIDTH, 800);
+    expect(display.fills).toHaveLength(0);
+    expect(chunks.length).toBeGreaterThan(0);
+    const chunkFills = chunks.flatMap((c) => c.fills);
+    expect(chunkFills.some((f) => f.w >= MINIMAP_WIDTH && f.h > 10)).toBe(false);
+    expect(chunkFills.some((f) => f.fill === MINIMAP_COLORS.laneEven)).toBe(true);
+    expect(chunkFills.some((f) => f.fill === MINIMAP_COLORS.laneOdd)).toBe(true);
+  });
 });
