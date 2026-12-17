@@ -58,5 +58,16 @@ export function redoHistory<T>(state: HistoryState<T>): HistoryState<T> | null {
   return { stack: state.stack, index: state.index + 1 };
 }
 
+/**
+ * 原子替换当前栈顶快照（issue 294 曲线作用浮标改口/实时调参）：
+ * 仅在 `index > 0` 时就地替换 `stack[index]` 并截断 redo 分支，使整次改口只占 1 步撤销；
+ * `index === 0`（无前一步可替）时安全退化为 `pushHistory`。
+ */
+export function replaceTopHistory<T>(state: HistoryState<T>, item: T, cap?: number): HistoryState<T> {
+  if (state.index <= 0) return pushHistory(state, item, cap);
+  const stack = [...state.stack.slice(0, state.index), item];
+  return { stack, index: stack.length - 1 };
+}
+
 /** 当前快照（index 指向的那一版） */
 export const currentHistory = <T,>(state: HistoryState<T>): T => state.stack[state.index];

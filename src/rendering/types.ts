@@ -1,7 +1,7 @@
 // 渲染器与命中测试的共享类型（ADR-0003 候选 B）：
 // 把 FinalVirtualCanvas 的「渲染 + 命中」从组件闭包中提出为可注入依赖的纯模块，
 // 组件只保留挂载/生命周期/事件绑定，性能热路径集中于此、可独立单测。
-import type { ChartNote, SelectionItem, SlideNote } from '../chart/types';
+import type { ChartNote, ConnectionNote, SelectionItem, SlideNote } from '../chart/types';
 import type { ChartGeometry, SurfaceSize } from '../chart/geometry/ChartGeometry';
 import type CanvasSpriteIcon from '../ui/CanvasSpriteIcon';
 import type { ActiveNoteIcons } from './skin/noteSkin';
@@ -111,6 +111,10 @@ export interface RenderCtx {
   /** issue 09 S2：曲线工具草稿与当前配置（renderToolPreview 的缓动段预览用） */
   curveDraft?: CurveDraft | null;
   curveConfig?: CurveConfig | null;
+  /** issue 294：曲线作用浮标处于 `along`/`fill` 时的操作前原段轨迹（淡青虚线参照） */
+  curveApplyGuidePaths?: readonly {
+    points: readonly ConnectionNote[];
+  }[];
   /** issue 09 S2：画笔进行中的草稿幽灵（松手即按此形态落子的自由段），null = 非画笔手势 */
   penPreview?: SlideNote | null;
   /**

@@ -140,6 +140,45 @@ export const templateSupportsBaseline = (tp: ShapeTemplate): boolean =>
 export const templateSupportsEnvelope = (tp: ShapeTemplate): boolean =>
   tp.extraParams?.some((spec) => spec.key === 'envelope') ?? false;
 
+/**
+ * 既有段作用方式三态（issue 294，用户 2026-12-06 拍板）：
+ * - `replace`（默认）：现行覆盖重烘焙并写入段参数；
+ * - `along`：以该段当前轨迹为中心线叠加模板相对弦偏移（产物退化为自由段）；
+ * - `fill`：以该段当前轨迹相对直弦的偏离为外轮廓 1:1 填充（产物退化为自由段）。
+ * 临时态、不跨会话持久化；能力与降级口径见 {@link effectiveSpanApplyMode}。
+ */
+export const SPAN_APPLY_MODES = ['replace', 'along', 'fill'] as const;
+export type SpanApplyMode = (typeof SPAN_APPLY_MODES)[number];
+
+/** 「填充」面向无内置固定包络的纹理类模板（与通用包络同集）及 `pulse`（尖刺，2026-12-17 issue 294 修订） */
+export const templateSupportsFill = (tp: ShapeTemplate): boolean =>
+  templateSupportsEnvelope(tp) || tp.id === 'pulse';
+
+/**
+ * 填充（issue 294）的双侧判定：声明振荡半幅 = 模板波绕弦双侧摆动。
+ * 单侧模板（`chain-bead` / `pulse`）按归一化波 $u(t) \in [0,1]$ 从弦映射到原曲线；
+ * 双侧模板（`zigzag` / `gluten-saw` / `chain-square` / `chain-alt`）响应 `baseline`
+ * 在「居中双侧对称 ±|E|」与「贴边单侧 1:1」之间过渡。
+ */
+export const templateFillsBothSides = (tp: ShapeTemplate): boolean => tp.oscillationHalf !== undefined;
+
+/** 模板是否能作为「既有段」作用目标（仅相对弦偏移型；端点插值型同轨退化直线） */
+export const templateSupportsSpanApply = (tp: ShapeTemplate): boolean =>
+  templateMappingMode(tp) === 'chord-offset';
+
+/**
+ * 运行时生效的既有段作用方式（issue 294）：缓动页 / 端点插值型模板 /
+ * 不支持填充的模板选 `fill` 时降级为 `replace`。
+ */
+export function effectiveSpanApplyMode(
+  tp: ShapeTemplate | undefined,
+  mode: SpanApplyMode,
+): SpanApplyMode {
+  if (!tp || mode === 'replace' || !templateSupportsSpanApply(tp)) return 'replace';
+  if (mode === 'fill' && !templateSupportsFill(tp)) return 'replace';
+  return mode;
+}
+
 /** 通用包络求值：$E(t) \in [0, 1]$ */
 export function envelopeFactor(envelope: TemplateEnvelope, t: number): number {
   const u = clamp(t, 0, 1);
@@ -320,7 +359,8 @@ const makeContinuousSample = (
 ) => (spanBeats: number, precision: CurvePrecision = 16) =>
   adaptiveTemplatePoints(fn, spanBeats, templateMinSegments(id, precision), precision);
 
-const positiveOrOne = (v?: number) =>
+/** 正数或 1：幅度 / 段密等可选系数的统一兜底（0 / 负数 / 非法值按缺省 1 处理） */
+export const positiveOrOne = (v?: number) =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 1;
 
 /** 双侧摆动模板共用的振荡基线声明：取值源是跨模板单值 `CurveConfig.templateBaseline` */

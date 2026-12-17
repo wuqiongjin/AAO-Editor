@@ -31,7 +31,8 @@ describe('05 · 保真收成一个 commit（改 notes 的路径绕不过作废�
     expect(bodyUntil(src, 'const handleNotesChange', 'const setNotes')).toMatch(/commitNotes\(/);
     expect(bodyUntil(src, 'const setNotes', 'const resetNotes')).toMatch(/commitNotes\(/);
     expect(bodyUntil(src, 'const undo', 'const redo')).toMatch(/setEditingState\(undoNotes\)/);
-    expect(bodyUntil(src, 'const redo', 'const value')).toMatch(/setEditingState\(redoNotes\)/);
+    expect(bodyUntil(src, 'const redo', 'const replaceTopNotes')).toMatch(/setEditingState\(redoNotes\)/);
+    expect(bodyUntil(src, 'const replaceTopNotes', 'const value')).toMatch(/replaceTopNotesState\(/);
   });
 
   it('Apply：回写画布与置位走同一次转移（不会只成一半）', () => {

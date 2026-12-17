@@ -10,8 +10,7 @@ import {
 } from './SlideCombination';
 import { isSlideLike, slideSpans, regionIdentity } from './SlideSegments';
 import {
-  applyParamToSelectedSpans, bakeSpanPoints, connTrueBeat,
-  regenerateSpan,
+  applyParamToSelectedSpans, applyTemplateToSpan, bakeSpanPoints, connTrueBeat,
 } from './SpanCurve';
 import { CURVE_PRECISIONS, EASING_FAMILIES, EASING_TYPES, type CurvePrecision, type EasingFamily, type EasingType } from './Easing';
 import {
@@ -586,7 +585,7 @@ export function curveToolClickOps(
       const id = regionIdentity((target as SlideNote | LongNote).connections, hit.connIndex);
       if (id) {
         const param = spanParamFromCurveConfig(input.curveConfig);
-        const next = regenerateSpan(target as SlideNote | LongNote, id.ordinal, param, beatDisplay);
+        const next = applyTemplateToSpan(target as SlideNote | LongNote, id.ordinal, param, 'replace', beatDisplay);
         if (noteEqual(next, target)) return [clearSel];
         return [{ t: 'setNotes', notes: notes.map((n, i) => (i === hit.noteIndex ? next : n)) }, clearSel];
       }

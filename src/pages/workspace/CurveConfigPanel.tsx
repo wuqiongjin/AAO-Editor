@@ -103,6 +103,8 @@ function ContinuousParamRow({
   unit,
   presets,
   onChange,
+  disabled = false,
+  disabledHint,
 }: {
   isFree: boolean;
   label: string;
@@ -112,6 +114,9 @@ function ContinuousParamRow({
   unit: string;
   presets: readonly NumberPresetItem[];
   onChange: (val: number) => void;
+  /** issue 294：填充态显式忽略幅度/包络 → 轻度置灰并改挂说明 tooltip */
+  disabled?: boolean;
+  disabledHint?: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -119,7 +124,7 @@ function ContinuousParamRow({
 
   const displayText = draft !== null ? draft : formatTemplateNumber(value);
   const resetHint = t(isFree ? 'curve.freeResetRowHint' : 'curve.resetLabelHint');
-  const fullHint = appendResetHint(hint, resetHint);
+  const fullHint = disabled && disabledHint ? disabledHint : appendResetHint(hint, resetHint);
 
   const commitValue = (raw: number) => {
     const next = clampTemplateNumber(raw, range, value);
@@ -136,10 +141,14 @@ function ContinuousParamRow({
   };
 
   return (
-    <div className="ccp__ctrl-row" title={fullHint}>
+    <div
+      className={`ccp__ctrl-row${disabled ? ' is-disabled' : ''}`}
+      title={fullHint}
+      aria-disabled={disabled || undefined}
+    >
       <span
         className="ccp__ctrl-label ccp__ctrl-label--reset"
-        onDoubleClick={() => {
+        onDoubleClick={disabled ? undefined : () => {
           setDraft(null);
           onChange(range.defaultValue);
         }}
@@ -155,11 +164,12 @@ function ContinuousParamRow({
           max={range.max}
           step={range.step}
           value={value}
+          disabled={disabled}
           onChange={(e) => {
             setDraft(null);
             commitValue(Number(e.target.value));
           }}
-          onDoubleClick={() => {
+          onDoubleClick={disabled ? undefined : () => {
             setDraft(null);
             onChange(range.defaultValue);
           }}
@@ -172,6 +182,7 @@ function ContinuousParamRow({
             className="ccp__num-input"
             aria-label={label}
             value={displayText}
+            disabled={disabled}
             onFocus={() => setDraft(formatTemplateNumber(value))}
             onChange={(e) => setDraft(e.target.value)}
             onBlur={() => {
@@ -205,6 +216,7 @@ function ContinuousParamRow({
           <button
             key={item.value}
             type="button"
+            disabled={disabled}
             aria-pressed={value === item.value}
             title={item.tip}
             className={`ccp__pill-btn${value === item.value ? ' is-active' : ''}`}
@@ -223,11 +235,15 @@ function ExtraParamRow({
   value,
   isFree,
   onChange,
+  disabled = false,
+  disabledHint,
 }: {
   spec: TemplateExtraParamSpec;
   value: TemplateExtraValue;
   isFree: boolean;
   onChange: (val: TemplateExtraValue) => void;
+  disabled?: boolean;
+  disabledHint?: string;
 }) {
   const label = t(spec.labelKey as MessageKey);
   const hint = spec.hintKey ? t(spec.hintKey as MessageKey) : undefined;
@@ -246,15 +262,21 @@ function ExtraParamRow({
         unit={spec.unit ?? ''}
         presets={presets}
         onChange={(v) => onChange(v)}
+        disabled={disabled}
+        disabledHint={disabledHint}
       />
     );
   }
   const items = spec.options.map((opt) => ({ value: opt.value, label: t(opt.labelKey as MessageKey) }));
   return (
-    <div className="ccp__ctrl-row" title={appendResetHint(hint, t('curve.resetLabelHint'))}>
+    <div
+      className={`ccp__ctrl-row${disabled ? ' is-disabled' : ''}`}
+      title={disabled && disabledHint ? disabledHint : appendResetHint(hint, t('curve.resetLabelHint'))}
+      aria-disabled={disabled || undefined}
+    >
       <span
         className="ccp__ctrl-label ccp__ctrl-label--reset"
-        onDoubleClick={() => onChange(spec.defaultValue)}
+        onDoubleClick={disabled ? undefined : () => onChange(spec.defaultValue)}
       >
         {label}
       </span>
@@ -263,6 +285,7 @@ function ExtraParamRow({
           <button
             key={String(item.value)}
             type="button"
+            disabled={disabled}
             aria-pressed={value === item.value}
             className={`ccp__pill-btn${value === item.value ? ' is-active' : ''}`}
             onClick={() => onChange(item.value)}
@@ -278,9 +301,12 @@ function ExtraParamRow({
 export default memo(function CurveConfigPanel({
   config,
   onChange,
+  fillDimmed = false,
 }: {
   config: CurveConfig;
   onChange: (next: CurveConfig) => void;
+  /** issue 294：曲线作用浮标处于 `fill` 时轻度置灰幅度与包络行并附提示 */
+  fillDimmed?: boolean;
 }) {
   // issue 242：分类筛选与「上次选用的模板」都是常态偏好，随 settings.curve 跨会话——
   // 组件卸载（胶囊收起 / 切走工具）不该把它们一起丢掉。合法性与迁移口径收在 CurveTool 一处。
@@ -299,6 +325,7 @@ export default memo(function CurveConfigPanel({
   const showMirror = templateSupportsMirror(displayTemplate);
   const showAmplitude = templateSupportsAmplitude(displayTemplate);
   const resolvedExtra = resolveTemplateExtra(displayTemplate, curveConfigExtraView(displayTemplate, config));
+  const fillActive = fillDimmed;
 
   const updateExtra = (key: string, value: TemplateExtraValue) => {
     const merged = { ...(config.templateExtras?.[displayTemplate.id] ?? {}), [key]: value };
@@ -448,6 +475,8 @@ export default memo(function CurveConfigPanel({
                 tip: t(`curve.scaleTip.${s}` as MessageKey),
               }))}
               onChange={(s) => onChange({ ...config, templateScale: s })}
+              disabled={fillActive}
+              disabledHint={t('curve.apply.fillIgnores')}
             />
           )}
 
@@ -477,6 +506,8 @@ export default memo(function CurveConfigPanel({
               isFree={isFreeMode}
               value={resolvedExtra[spec.key] ?? spec.defaultValue}
               onChange={(val) => updateExtraParam(spec, val)}
+              disabled={fillActive && spec.key === 'envelope'}
+              disabledHint={t('curve.apply.fillIgnores')}
             />
           ))}
         </div>

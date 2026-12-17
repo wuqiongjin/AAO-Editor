@@ -25,7 +25,7 @@ function commitPenStroke(
 import { clickOps, boxSelectOps } from '@/src/chart/editing/ToolActionMatrix';
 import {
   DEFAULT_CURVE_CONFIG, DEFAULT_LAST_TEMPLATE_ID, TEMPLATE_CATEGORY_FILTERS,
-  curveChainClickOps, execCurveOps, normalizeCurveConfig, placeSpanWithCombination,
+  curveBoxGhostNotes, curveChainClickOps, execCurveOps, normalizeCurveConfig, placeSpanWithCombination,
   resolveLastTemplateId, spanParamFromCurveConfig, type CurveConfig, type CurveDraft,
 } from '@/src/chart/editing/CurveTool';
 import { effectiveSpanParams, countVisibleNodes, regenerateSpan } from '@/src/chart/editing/SpanCurve';

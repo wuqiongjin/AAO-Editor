@@ -12,7 +12,7 @@
 // 纯函数、不依赖 React：保真语义直接单测（tests/unit/chart/editing/ChartEditingState.test.ts）。
 import type { ChartNote } from '../types';
 import {
-  createHistory, currentHistory, pushHistory, pushHistoryIfChanged, undoHistory, redoHistory,
+  createHistory, currentHistory, pushHistory, pushHistoryIfChanged, replaceTopHistory, undoHistory, redoHistory,
   NOTES_HISTORY_CAP, type HistoryState,
 } from './History';
 import { notesEqual, notesEqualAfterSortByBeat } from './NotesEqual';
@@ -35,6 +35,17 @@ export function createChartEditingState(notes: ChartNote[]): ChartEditingState {
  */
 export function commitNotes(state: ChartEditingState, notes: ChartNote[]): ChartEditingState {
   return invalidateFidelity(state, pushHistoryIfChanged(state.history, notes, notesEqual, NOTES_HISTORY_CAP));
+}
+
+/**
+ * 原子替换栈顶快照（issue 294 曲线作用浮标改口 / 实时调参）：
+ * 不增加撤销栈深、不触发 `undo()` 附带的清空选区；同 `commitNotes` 无条件作废 `pristine`。
+ */
+export function replaceTopNotes(state: ChartEditingState, notes: ChartNote[]): ChartEditingState {
+  if (notesEqual(currentHistory(state.history), notes)) {
+    return invalidateFidelity(state, state.history);
+  }
+  return invalidateFidelity(state, replaceTopHistory(state.history, notes, NOTES_HISTORY_CAP));
 }
 
 /** 撤销：照旧作废 pristine，且**不还原**旧值（它从来不在快照栈里） */

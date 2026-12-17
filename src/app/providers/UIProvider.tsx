@@ -65,9 +65,13 @@ export function UIProvider({ children }: { children: ReactNode }) {
   const [toolState, setToolState] = useState<ArmedToolState>(POINTER_TOOL_STATE);
   const [scale, setScale] = useState(1);
 
-  const setArmedTool = useCallback((t: ArmedTool | null) => setToolState(withArmedTool(t)), []);
+  const setArmedTool = useCallback((t: ArmedTool | null) => {
+    setToolState(withArmedTool(t));
+  }, []);
   const togglePatternPaste = useCallback(
-    (pattern: Pattern) => setToolState((state) => withPatternPasteToggled(state, pattern)),
+    (pattern: Pattern) => {
+      setToolState((state) => withPatternPasteToggled(state, pattern));
+    },
     [],
   );
 

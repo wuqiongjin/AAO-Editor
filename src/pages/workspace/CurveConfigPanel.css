@@ -309,6 +309,20 @@ html.has-classic-scrollbar .ccp__grid {
   cursor: not-allowed;
 }
 
+/* issue 294：「填充」显式忽略幅度与包络 → 轻度置灰 + 禁用交互（tooltip 说明由原曲线决定） */
+.ccp__ctrl-row.is-disabled {
+  opacity: 0.55;
+}
+
+.ccp__ctrl-row.is-disabled .ccp__ctrl-label--reset {
+  cursor: default;
+}
+
+.ccp__ctrl-row.is-disabled .ccp__slider,
+.ccp__ctrl-row.is-disabled .ccp__num-input {
+  cursor: not-allowed;
+}
+
 /* ---- 控件字号 ----
    `.app-shell button, .app-shell input { font: inherit }` 是 (0,1,1)，比单类选择器高一级：
    写在单类上的 font-size / font-weight 会被它整条顶掉、退回父级 14px（3 个字的胶囊、1/16

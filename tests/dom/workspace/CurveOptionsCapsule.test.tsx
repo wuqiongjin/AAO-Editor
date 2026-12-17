@@ -945,3 +945,19 @@ describe('issue 179 · 曲线选项胶囊', () => {
     }
   });
 });
+
+describe('issue 294 · 既有段作用方式已移出曲线选项胶囊（改由轨外曲线作用浮标承载）', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('曲线面板不再渲染「既有段」尾行，胶囊顶栏无作用方式亮标，且不向 settings.curve 写 spanApplyMode', () => {
+    setup({ curve: { family: 'sine', type: 'in', precision: 16, templateId: 'zigzag' } });
+    arm('curve');
+    fireEvent.click(pill());
+
+    expect(screen.queryByRole('group', { name: '既有段' })).not.toBeInTheDocument();
+    expect(pill().querySelector('.coc__apply-badge')).toBeNull();
+    expect((storedCurve() as Record<string, unknown>).spanApplyMode).toBeUndefined();
+  });
+});

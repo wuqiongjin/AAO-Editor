@@ -12,6 +12,7 @@ import { t } from '../../i18n';
 import CurveConfigPanel from './CurveConfigPanel';
 import { MiniEasingSvg, MiniTemplateSvg } from './CurveMiniSvg';
 import { curveConfigSummary } from './curveLabels';
+import { useIsCurveApplyFillActive } from '../../chart/editing/curveApplyStore';
 import { useCapsuleMaxHeight } from './useCapsuleMaxHeight';
 import { useCapsuleWheelContainment } from './useCapsuleWheelContainment';
 import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
@@ -82,6 +83,7 @@ function TemplateParamModeSeg({
 export default memo(function CurveOptionsCapsule() {
   const { armedTool, curveConfig, setCurveConfig } = useUI();
   const { settings, setCurveCapsuleOpen } = useConfig();
+  const fillActive = useIsCurveApplyFillActive();
   const visible = armedTool === 'curve';
   const open = settings.layout.curveCapsuleOpen;
   const rootRef = useRef<HTMLDivElement>(null);
@@ -152,7 +154,11 @@ export default memo(function CurveOptionsCapsule() {
         </CapsuleToggle>
       )}
       <div ref={bodyRef} className="ccap__body coc__body" role="group" aria-label={t('curve.title')} hidden={!open}>
-        <CurveConfigPanel config={curveConfig} onChange={setCurveConfig} />
+        <CurveConfigPanel
+          config={curveConfig}
+          onChange={setCurveConfig}
+          fillDimmed={fillActive}
+        />
       </div>
     </div>
   );

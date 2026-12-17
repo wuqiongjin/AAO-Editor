@@ -1,14 +1,13 @@
 // issue 09 S2 / ADR-0009 §1-§2：段曲线生成器锁测（烘焙语义 / 护栏 / 重投影 / 导出剥离）。
 import { describe, it, expect } from 'vitest';
-import type { ConnectionNote, SlideNote, SpanEasingParam } from '@/src/chart/types';
+import type { ConnectionNote, SlideNote, SpanEasingParam, SpanTemplateParam } from '@/src/chart/types';
 import {
-  applyParamToAllSpans,
-  bakeEasingPoints, bakeSpanPoints, bendSpan, buildChainedSlide, buildPenSlide, effectiveSpanParams, followSpanCurves,
-  regenerateSpan, remapFreeSpanHidden, remapVisibleIndex, reprojectSpanParams, connTrueBeat, pinchWeight, smoothBendSpan,
+  applyParamToAllSpans, applyTemplateToSpan, bakeEasingPoints, bakeSpanPoints, bendSpan, buildChainedSlide, buildPenSlide, effectiveSpanParams, followSpanCurves,
+  regenerateSpan, remapFreeSpanHidden, remapVisibleIndex, reprojectSpanParams, connTrueBeat, pinchWeight, sampleLaneProfile, smoothBendSpan,
   mirrorSpanParam, pruneSpanParam,
 } from '@/src/chart/editing/SpanCurve';
 import { convertNotesToChartCode, convertChartCodeToNotes, validateChartCode } from '@/src/chart/editing/ChartConverter';
-import { shapeTemplateById } from '@/src/chart/editing/ShapeTemplates';
+import { effectiveSpanApplyMode, shapeTemplateById, templateSupportsFill } from '@/src/chart/editing/ShapeTemplates';
 import { mirrorNote } from '@/src/chart/editing/NoteEditing';
 
 const param = (over: Partial<SpanEasingParam> = {}): SpanEasingParam => ({
@@ -894,5 +893,242 @@ describe('issue 225 · mirrorSpanParam & pruneSpanParam 工具函数', () => {
     expect(out.connections[1]).toBe(nextConns[1]); // 未动段 hidden 原对象引用搬运，未被重烘焙 clamp
     expect(out.connections.filter((c) => c.hidden && c.beat > 2).length).toBe(31); // 段 1 按新跨度重烘焙（2 拍 × 1/16 → 31 点）
     expect(out.spanParams?.bySpan[0]).toEqual(orig.spanParams!.bySpan[0]);
+  });
+});
+
+describe('issue 294 · 既有段三态（替换 / 沿线 / 填充）', () => {
+  const tpl = (over: Partial<SpanTemplateParam> = {}): SpanTemplateParam => ({
+    kind: 'template', templateId: 'gluten-saw', precision: 16, ...over,
+  });
+  const tplOf = (id: string, extra?: Record<string, number | string>): SpanTemplateParam => ({
+    kind: 'template', templateId: id, precision: 16, ...(extra ? { extra } : {}),
+  });
+  /** 段内既有 hidden（不含两端可见结点） */
+  const middleOf = (slide: SlideNote, from: number, to: number): ConnectionNote[] =>
+    slide.connections.filter((c) => c.hidden && c.beat > from && c.beat < to);
+
+  it('effectiveSpanApplyMode：缓动页 / 端点插值 / 不支持填充 → 降级替换（pulse 纳入填充）', () => {
+    const saw = shapeTemplateById('gluten-saw')!;
+    const zigzag = shapeTemplateById('zigzag')!;
+    const pulse = shapeTemplateById('pulse')!;
+    const step = shapeTemplateById('step')!;
+    expect(templateSupportsFill(saw)).toBe(true);
+    expect(templateSupportsFill(pulse)).toBe(true);
+    expect(templateSupportsFill(shapeTemplateById('s-curve')!)).toBe(false);
+    expect(effectiveSpanApplyMode(saw, 'along')).toBe('along');
+    expect(effectiveSpanApplyMode(zigzag, 'fill')).toBe('fill');
+    expect(effectiveSpanApplyMode(pulse, 'fill')).toBe('fill');
+    expect(effectiveSpanApplyMode(shapeTemplateById('s-curve'), 'fill')).toBe('replace');
+    expect(effectiveSpanApplyMode(step, 'along')).toBe('replace');
+    expect(effectiveSpanApplyMode(undefined, 'fill')).toBe('replace');
+    expect(effectiveSpanApplyMode(zigzag, 'replace')).toBe('replace');
+  });
+
+  it('pulse（尖刺）单侧填充：沿大弧外轮廓 1:1 贴合且清参退自由段', () => {
+    const baseArc = regenerateSpan(
+      { type: 'Slide', connections: [{ beat: 1, lane: 2 }, { beat: 3, lane: 2 }] } as SlideNote,
+      0, tplOf('arc'), 4,
+    ) as SlideNote;
+    const filled = applyTemplateToSpan(baseArc, 0, tplOf('pulse'), 'fill', 4) as SlideNote;
+    expect(effectiveSpanParams(filled)[0]).toBeUndefined();
+    const lanes = middleOf(filled, 1, 3).map((c) => c.lane);
+    expect(lanes.length).toBeGreaterThan(4);
+    expect(Math.max(...lanes)).toBeGreaterThan(3.5);
+    expect(Math.min(...lanes)).toBeGreaterThanOrEqual(2 - 1e-6);
+  });
+
+  it('sampleLaneProfile：单调双指针按 beat 线性插值，同拍点取数组序最后', () => {
+    const from = { beat: 1, lane: 0 };
+    const to = { beat: 3, lane: 4 };
+    const middle: ConnectionNote[] = [
+      { beat: 1.5, lane: 1 },
+      { beat: 2, lane: 2 },
+      { beat: 2, lane: 2.4 },
+      { beat: 2.5, lane: 3 },
+    ];
+    expect(sampleLaneProfile(from, middle, to, [0, 0.25, 0.5, 0.75, 1], 4)).toEqual([0, 1, 2.4, 3, 4]);
+    // 旧点 beat 非单调（导入脏数据）→ 稳定排序后仍按 beat 正确采样
+    const dirty: ConnectionNote[] = [{ beat: 2.5, lane: 3 }, { beat: 1.5, lane: 1 }];
+    expect(sampleLaneProfile(from, dirty, to, [0.25, 0.75], 4)).toEqual([1, 3]);
+  });
+
+  it('沿线：以原轨迹为中心线叠加模板偏移，等宽且中轴保形，总点数受模板预算约束', () => {
+    // 原段 = s-curve（幅度 0.5 → 中轴 3 + sin(2πt)），面筋·斜纹沿中线 ±2×0.75 = ±1.5
+    const base = buildChainedSlide(
+      [{ beat: 1, lane: 3 }, { beat: 3, lane: 3 }],
+      { 0: { kind: 'template', templateId: 's-curve', precision: 16, amplitudeScale: 0.5 } },
+      4,
+    ) as SlideNote;
+    const out = applyTemplateToSpan(base, 0, tpl(), 'along', 4) as SlideNote;
+    expect(out.spanParams).toBeUndefined(); // 唯一段清参 → 自由段
+    const hidden = middleOf(out, 1, 3);
+    expect(hidden.length).toBeLessThanOrEqual(256);
+    let pairs = 0;
+    for (let i = 0; i + 1 < hidden.length; i++) {
+      const a = hidden[i]!;
+      const b = hidden[i + 1]!;
+      if (Math.abs(a.beat - b.beat) > 1e-9) continue; // 面筋·斜纹每肋同拍 ±0.75 一对
+      const t = (a.beat - 1) / 2;
+      expect(Math.abs(a.lane - b.lane)).toBeCloseTo(3, 9); // 宽度恒定 = 2 × AMP × 0.75
+      expect((a.lane + b.lane) / 2).toBeCloseTo(3 + Math.sin(2 * Math.PI * t), 9); // 中轴贴合原曲线
+      pairs++;
+    }
+    expect(pairs).toBe(15);
+  });
+
+  it('沿线：对缓动既有段同样保中轴，产物退化为自由段', () => {
+    const base = buildChainedSlide(
+      [{ beat: 1, lane: 2 }, { beat: 3, lane: 4 }],
+      { 0: param({ family: 'quad', type: 'in', precision: 16 }) },
+      4,
+    ) as SlideNote;
+    const out = applyTemplateToSpan(base, 0, tpl(), 'along', 4) as SlideNote;
+    expect(out.spanParams).toBeUndefined();
+    const hidden = middleOf(out, 1, 3);
+    expect(hidden.length).toBeLessThanOrEqual(256);
+    let pairs = 0;
+    for (let i = 0; i + 1 < hidden.length; i++) {
+      const a = hidden[i]!;
+      const b = hidden[i + 1]!;
+      if (Math.abs(a.beat - b.beat) > 1e-9) continue;
+      const t = (a.beat - 1) / 2;
+      expect((a.lane + b.lane) / 2).toBeCloseTo(2 + 2 * t * t, 9); // quad/in 原轨迹
+      pairs++;
+    }
+    expect(pairs).toBe(15);
+  });
+
+  it('沿线：仅目标段清参，同条未动段几何与参数原样保留', () => {
+    const base = buildChainedSlide(
+      [{ beat: 1, lane: 2 }, { beat: 3, lane: 2 }, { beat: 5, lane: 4 }],
+      {
+        0: { kind: 'template', templateId: 'arc', precision: 16 },
+        1: { kind: 'template', templateId: 's-curve', precision: 16 },
+      },
+      4,
+    ) as SlideNote;
+    const untouched = middleOf(base, 3, 5);
+    const out = applyTemplateToSpan(base, 0, tpl(), 'along', 4) as SlideNote;
+    expect(out.spanParams?.bySpan[0]).toBeUndefined();
+    expect(out.spanParams?.bySpan[1]).toEqual({ kind: 'template', templateId: 's-curve', precision: 16 });
+    expect(middleOf(out, 3, 5)).toEqual(untouched);
+    expect(middleOf(out, 1, 3).length).toBeLessThanOrEqual(256);
+  });
+
+  it('填充（单侧）：从弦到原曲线 1:1 填满，波峰贴中原曲线，产物退自由段', () => {
+    const base = buildChainedSlide(
+      [{ beat: 1, lane: 3 }, { beat: 3, lane: 3 }],
+      { 0: { kind: 'template', templateId: 'arc', precision: 16 } },
+      4,
+    ) as SlideNote;
+    const out = applyTemplateToSpan(base, 0, tplOf('chain-bead'), 'fill', 4) as SlideNote;
+    expect(out.spanParams).toBeUndefined();
+    const hidden = middleOf(out, 1, 3);
+    expect(hidden.length).toBeLessThanOrEqual(256);
+    for (const p of hidden) {
+      const t = (p.beat - 1) / 2;
+      const origLane = 3 + 2 * Math.sin(Math.PI * t);
+      expect(p.lane).toBeGreaterThanOrEqual(3 - 1e-9);
+      expect(p.lane).toBeLessThanOrEqual(origLane + 1e-9);
+    }
+    // 锁链·竹节第 1 个波峰 t = 1/16 必被采到 → u=1，恰好贴回原曲线
+    const peak = hidden.find((p) => Math.abs(p.beat - 1.125) < 1e-9);
+    expect(peak).toBeDefined();
+    expect(peak!.lane).toBeCloseTo(3 + 2 * Math.sin(Math.PI / 16), 9);
+  });
+
+  it('填充：显式忽略全局幅度与包络', () => {
+    const base = buildChainedSlide(
+      [{ beat: 1, lane: 3 }, { beat: 3, lane: 3 }],
+      { 0: { kind: 'template', templateId: 'arc', precision: 16 } },
+      4,
+    ) as SlideNote;
+    const big = applyTemplateToSpan(base, 0, {
+      kind: 'template', templateId: 'chain-bead', precision: 16, amplitudeScale: 2, extra: { envelope: 'fade-out' },
+    }, 'fill', 4) as SlideNote;
+    const small = applyTemplateToSpan(base, 0, {
+      kind: 'template', templateId: 'chain-bead', precision: 16, amplitudeScale: 0.5, extra: { envelope: 'flat' },
+    }, 'fill', 4) as SlideNote;
+    expect(small.connections).toHaveLength(big.connections.length);
+    small.connections.forEach((c, i) => {
+      const other = big.connections[i]!;
+      expect(c.beat).toBeCloseTo(other.beat, 12);
+      expect(c.lane).toBeCloseTo(other.lane, 6); // 波节处含 1e-9 级采样噪声，容差内逐点一致
+    });
+  });
+
+  it('填充（双侧）：baseline 0 绕弦对称 ±|E|，±100 单侧 1:1 贴合', () => {
+    const base = buildChainedSlide(
+      [{ beat: 1, lane: 3 }, { beat: 3, lane: 3 }],
+      { 0: { kind: 'template', templateId: 'arc', precision: 16 } },
+      4,
+    ) as SlideNote;
+    const lanesAt = (baseline: number): number[] => {
+      const out = applyTemplateToSpan(base, 0, tplOf('zigzag', { baseline }), 'fill', 4) as SlideNote;
+      return middleOf(out, 1, 3).map((c) => c.lane);
+    };
+    const centered = lanesAt(0);
+    const right = lanesAt(100);
+    const left = lanesAt(-100);
+    expect(centered).toHaveLength(31);
+    expect(right).toHaveLength(31);
+    expect(left).toHaveLength(31);
+    expect(centered.some((lane) => lane > 3 + 1e-9)).toBe(true);
+    expect(centered.some((lane) => lane < 3 - 1e-9)).toBe(true);
+    for (let i = 0; i < centered.length; i++) {
+      const t = (i + 1) / 32;
+      const dev = 2 * Math.sin(Math.PI * t);
+      const sign = (i + 1) % 2 === 1 ? 1 : -1;
+      expect(centered[i]!).toBeCloseTo(3 + dev * sign, 9);
+      expect(right[i]!).toBeCloseTo(3 + dev, 9);
+      expect(left[i]!).toBeCloseTo(3 - dev, 9);
+    }
+  });
+
+  it('沿线：自由段（无参数）以直弦为中心线等宽叠加，产物仍为自由段', () => {
+    const free: SlideNote = { type: 'Slide', connections: [{ beat: 1, lane: 2 }, { beat: 3, lane: 4 }] };
+    const out = applyTemplateToSpan(free, 0, tpl(), 'along', 4) as SlideNote;
+    expect(out.spanParams).toBeUndefined();
+    expect(out.connections[0]).toEqual(free.connections[0]);
+    expect(out.connections[out.connections.length - 1]).toEqual(free.connections[1]);
+    const hidden = middleOf(out, 1, 3);
+    expect(hidden.length).toBeLessThanOrEqual(256);
+    let pairs = 0;
+    for (let i = 0; i + 1 < hidden.length; i++) {
+      const a = hidden[i]!;
+      const b = hidden[i + 1]!;
+      if (Math.abs(a.beat - b.beat) > 1e-9) continue;
+      const t = (a.beat - 1) / 2;
+      expect(Math.abs(a.lane - b.lane)).toBeCloseTo(3, 9);
+      expect((a.lane + b.lane) / 2).toBeCloseTo(2 + 2 * t, 9);
+      pairs++;
+    }
+    expect(pairs).toBe(15);
+  });
+
+  it('填充（双侧）：原轨迹落到弦下方时仍绕弦对称 ±|E|', () => {
+    const base = buildChainedSlide(
+      [{ beat: 1, lane: 3 }, { beat: 3, lane: 3 }],
+      { 0: { kind: 'template', templateId: 's-curve', precision: 16, amplitudeScale: 0.5 } },
+      4,
+    ) as SlideNote;
+    const out = applyTemplateToSpan(base, 0, tplOf('zigzag', { baseline: 0 }), 'fill', 4) as SlideNote;
+    const hidden = middleOf(out, 1, 3);
+    expect(hidden).toHaveLength(31);
+    hidden.forEach((p, i) => {
+      const t = (i + 1) / 32;
+      const dev = Math.sin(2 * Math.PI * t); // s-curve 幅度 0.5 → 相对弦 ±1，后半球落到弦下方
+      expect(Math.abs(p.lane - 3)).toBeCloseTo(Math.abs(dev), 9);
+    });
+    expect(hidden.some((p) => p.lane > 3 + 1e-9)).toBe(true);
+    expect(hidden.some((p) => p.lane < 3 - 1e-9)).toBe(true);
+  });
+
+  it('填充：原段完全贴弦 → 无事发生（返回原引用），替换仍写入段参数', () => {
+    const line: SlideNote = { type: 'Slide', connections: [{ beat: 1, lane: 2 }, { beat: 3, lane: 2 }] };
+    expect(applyTemplateToSpan(line, 0, tplOf('zigzag'), 'fill', 4)).toBe(line);
+    const replaced = applyTemplateToSpan(line, 0, tplOf('zigzag'), 'replace', 4) as SlideNote;
+    expect(effectiveSpanParams(replaced)[0]).toEqual(tplOf('zigzag'));
+    expect(replaced.connections.filter((c) => c.hidden).length).toBeGreaterThan(0);
   });
 });

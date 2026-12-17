@@ -39,6 +39,15 @@ import {
 } from '../../editing/CanvasGesture';
 import { applyChartWheelScroll, ctrlWheelZoomFactor } from './wheelScroll';
 import { shouldRenderCanvasOnLayoutChange, type LayoutRenderSnapshot } from './layoutRenderGuard';
+// issue 294：曲线作用浮标（Curve apply chip）会话探测与 O(1) 极值锚点投影
+import {
+    availableSpanApplyModes, computeSessionBounds, detectCurveApply,
+    sessionGuidePaths, targetsHaveCurvedContour,
+} from '../../editing/CurveApplySession';
+import {
+    getCurveApplySession, setCurveApplyAnchor, setCurveApplySession, useCurveApplySession,
+} from '../../editing/curveApplyStore';
+import { makeCoords } from '../../../rendering/coords';
 // 画布实时信息叠加（issue 22 / issue 179 / issue 188）：判定线处 BPM（左下）+ 已过 / 总数（右下）。
 // 独立子组件消费 currentSeconds，使 80ms 时间码节流更新只重渲本轻量 HUD，不触发整张画布重渲染。
 const CanvasPlayheadHud = memo(function CanvasPlayheadHud({
@@ -226,6 +235,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
     // armedTool = 持工具态（ADR-0008 §1）：null = 指针底态；选区与工具解耦、常驻不清
     // issue 186：patternPaste = 片段粘贴态（点卡片进态）——粘贴的负载改取自该片段，剪贴板原样不动
     const { armedTool, beatDisplay, scale, setScale, curveConfig, patternPaste, patternPasteWithBpm } = useUI();
+    const curveApplySession = useCurveApplySession();
     const pastePattern = useMemo(
         () => (armedTool === 'paste' && patternPaste ? { pattern: patternPaste, withBpm: patternPasteWithBpm } : null),
         [armedTool, patternPaste, patternPasteWithBpm],
@@ -500,6 +510,24 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
                     onReadonlyReject?.();
                     return;
                 }
+                // issue 294：曲线工具仅重烘焙既有弯曲段 + 产生实际变更 + 当前模板至少支持一种叠加 → 弹出曲线作用浮标
+                const targets = armedTool === 'curve' && curveConfig && availableSpanApplyModes(curveConfig).length >= 2
+                    ? detectCurveApply(notes, op.notes)
+                    : null;
+                if (targets && curveConfig && targetsHaveCurvedContour(notes, targets, beatDisplay)) {
+                    const bounds = computeSessionBounds(op.notes, targets, beatDisplay);
+                    setCurveApplySession(bounds ? {
+                        baseNotes: notes,
+                        targets,
+                        mode: 'replace',
+                        engaged: false,
+                        appliedNotes: op.notes,
+                        config: curveConfig,
+                        bounds,
+                    } : null);
+                } else {
+                    setCurveApplySession(null);
+                }
                 handleNotesChange(op.notes);
             }
             else if (op.t === 'setSelection') setSelectedItems(op.items);
@@ -601,6 +629,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         setMarkerDomHovered(false);
         setMarkerLineHovered(false);
         session.cancel();
+        setCurveApplySession(null);
         lastBpmRef.current = 120;
     }, [projectId, session]);
 
@@ -676,6 +705,8 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         const pos = cssToCanvas(e);
         if (!pos) return;
         const v = canvasToVirtual(pos.x, pos.y);
+        // issue 294：点画布任意处 = 上一步作用浮标落定（若这一击又改了既有弯曲段，applyOps 会开新会话）
+        if (getCurveApplySession()) setCurveApplySession(null);
         applyGesture(session.begin({
             x: pos.x, y: pos.y, vx: v.x, vy: v.y,
             button: e.button, shiftKey: e.shiftKey,
@@ -811,6 +842,9 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             dragGhost: sessionSnap.dragGhost,
             dragging: sessionSnap.dragging,
             curveDraft, curveConfig, // issue 09 S2：曲线工具预览
+            curveApplyGuidePaths: curveApplySession && curveApplySession.mode !== 'replace'
+                ? sessionGuidePaths(curveApplySession.baseNotes, curveApplySession.targets, beatDisplay)
+                : undefined,
             penPreview: sessionSnap.penPreview,
             penActive: sessionSnap.penActive,
             lockedCurvePos: sessionSnap.lockedCurvePos,
@@ -835,7 +869,30 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
         manualScrollRef.current = null;
         target.renderFrame(view);
         notifyScrollListeners(vp.scrollY, vp.scale);
-    }, [notes, selectedItems, viewport, gestureSnap, slideBuffer, beatDisplay, armedTool, hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered, skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality, noteIcons, background, curveDraft, curveConfig, bpmEdit, expandedBpmGroupKey, settings.mirrorMode, notifyScrollListeners]);
+
+        // issue 294：曲线作用浮标 O(1) 极值投影（仅投影 2 个角点，自动兼容镜向显示与倒流区）
+        if (curveApplySession) {
+            const c = makeCoords(geometry, vp, beatDisplay, notes, displayOptions.mirror === true);
+            const b = curveApplySession.bounds;
+            const x1 = c.virtualToCanvas(c.getNoteVirtualX(b.minLane), 0).x;
+            const x2 = c.virtualToCanvas(c.getNoteVirtualX(b.maxLane), 0).x;
+            const y1 = c.virtualToCanvas(0, c.getNoteVirtualY(b.minBeat, 0)).y;
+            const y2 = c.virtualToCanvas(0, c.getNoteVirtualY(b.maxBeat, 0)).y;
+            const { trackStartX, totalTrackWidth } = geometry.trackGeometry(vp.scale);
+            setCurveApplyAnchor({
+                left: Math.min(x1, x2),
+                right: Math.max(x1, x2),
+                top: Math.min(y1, y2),
+                bottom: Math.max(y1, y2),
+                trackLeft: trackStartX,
+                trackRight: trackStartX + totalTrackWidth,
+                canvasW: surf.w,
+                canvasH: surf.h,
+                spanCount: b.spanCount,
+                rightSafeInset: Math.max(geometry.rightReservedWidth, 14),
+            });
+        }
+    }, [notes, selectedItems, viewport, gestureSnap, slideBuffer, beatDisplay, armedTool, hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered, skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality, noteIcons, background, curveDraft, curveConfig, curveApplySession, bpmEdit, expandedBpmGroupKey, settings.mirrorMode, notifyScrollListeners]);
     renderCanvasRef.current = renderCanvas;
 
     useEffect(() => {
@@ -1150,7 +1207,7 @@ const FinalVirtualCanvas = forwardRef<FinalVirtualCanvasHandle, FinalVirtualCanv
             hoverPos, hoverItem, clipboard, pastePayloadAt, markerSeconds, markerHovered,
             skinVersion, geometry, chartEndBeat, renderTick, displayOptions, display.imageQuality,
             noteIcons, background, curveDraft, bpmEdit, expandedBpmGroupKey, scale, surf,
-            settings.mirrorMode,
+            settings.mirrorMode, curveApplySession,
         ],
         armedTool,
         curveConfig,

@@ -418,7 +418,9 @@ export function boxSelectOps(
   // （issue 279：≥2 来源先组合并保参，未选中既有段保形保参）
   // （配置/beatDisplay 缺席时兜底退回纯组合，与 S2 口径一致）
   if (tool === 'curve') {
-    if (curveConfig && beatDisplay !== undefined) return curveBoxOps(notes, items, curveConfig, beatDisplay);
+    if (curveConfig && beatDisplay !== undefined) {
+      return curveBoxOps(notes, items, curveConfig, beatDisplay);
+    }
     return combineOps(notes, items);
   }
   if (tool === 'delete') {

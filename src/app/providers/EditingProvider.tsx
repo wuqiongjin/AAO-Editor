@@ -4,8 +4,8 @@ import { createContext, useContext, useCallback, useMemo, useRef, useState, type
 import type { ChartNote, ChartPosition, SelectionItem } from '../../chart/types';
 import { currentHistory } from '../../chart/editing/History';
 import {
-  createChartEditingState, commitNotes, undoNotes, redoNotes,
-  applyChartCode, resetChartEditingState, type ChartEditingState,
+  createChartEditingState, commitNotes, replaceTopNotes as replaceTopNotesState,
+  undoNotes, redoNotes, applyChartCode, resetChartEditingState, type ChartEditingState,
 } from '../../chart/editing/ChartEditingState';
 import type { ChartCodeFidelity } from '../../chart/editing/ChartConverter';
 import { applyProjectSwitch } from '../../project/workspaceProject';
@@ -34,6 +34,8 @@ export interface EditingContextValue {
   setClipboard: (c: ChartNote[]) => void;
   // 带历史记录的变更入口
   handleNotesChange: (newNotes: ChartNote[]) => void;
+  /** 原子替换栈顶快照（issue 294 曲线作用浮标改口/实时调参，只占 1 步撤销且不清选区） */
+  replaceTopNotes: (newNotes: ChartNote[]) => void;
   /** 谱面代码保真（源文本 + pristine）：与 notes 同一个 state 字段，只能整份读（05 收口） */
   chartCodeFidelity: ChartCodeFidelity;
   /** Apply 成功：回写画布 + 置保真（两者同一次 setState，不会只成一半） */
@@ -123,6 +125,14 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     setSelectedItems([]);
   }, []);
 
+  const replaceTopNotes = useCallback((newNotes: ChartNote[]) => {
+    if (readonlyGateRef.current?.isReadOnly()) {
+      readonlyGateRef.current.onReject();
+      return;
+    }
+    setEditingState(prev => replaceTopNotesState(prev, newNotes));
+  }, []);
+
   const value = useMemo<EditingContextValue>(() => ({
     notes,
     history,
@@ -136,6 +146,7 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     setSelectedItems,
     setClipboard,
     handleNotesChange,
+    replaceTopNotes,
     undo,
     redo,
     chartCodeFidelity,
@@ -152,6 +163,7 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     setSelectedItems,
     setClipboard,
     handleNotesChange,
+    replaceTopNotes,
     undo,
     redo,
     chartCodeFidelity,

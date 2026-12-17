@@ -572,8 +572,33 @@ function resolveToolPreviewCursor(c: Coords, rc: RenderCtx, source: ToolPreviewP
   return freezeGestureCursor(livePos, source.frozenCursor, source.anchored);
 }
 
+/** issue 294：曲线作用浮标处于 `along` / `fill` 时，用轻盈淡青虚线描出操作前原段轨迹作参照 */
+function renderCurveApplyGuidePaths(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
+  const paths = rc.curveApplyGuidePaths;
+  if (!paths || paths.length === 0) return;
+  const es = rc.viewport.scale;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+  ctx.lineWidth = Math.max(1.5, 1.8 * es);
+  ctx.setLineDash([5 * es, 4 * es]);
+  for (const gp of paths) {
+    if (gp.points.length < 2) continue;
+    ctx.beginPath();
+    gp.points.forEach((pt, idx) => {
+      const p = c.virtualToCanvas(c.getNoteVirtualX(pt.lane), c.getNoteVirtualY(pt.beat, pt.subBeat));
+      if (idx === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** 工具态预览：光标/框选处绘制低透明度结果幽灵（ADR-0002 §4） */
 export function renderToolPreview(ctx: CanvasRenderingContext2D, c: Coords, rc: RenderCtx) {
+  if (rc.curveApplyGuidePaths && rc.curveApplyGuidePaths.length > 0) renderCurveApplyGuidePaths(ctx, c, rc);
   let plan = resolveToolPreviewPlan(rc);
   // 候选档位按优先级回落：批量结果（数据相关 handled / fallback / null）→ 曲线段悬停抑制 → 落点/锚点档
   for (;;) {

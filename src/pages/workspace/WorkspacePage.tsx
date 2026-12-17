@@ -7,6 +7,7 @@ import PatternLibraryDrawer from './PatternLibraryDrawer';
 import CurveOptionsCapsule from './CurveOptionsCapsule';
 import PatternPastePill from './PatternPastePill';
 import MirrorOptionsCapsule from './MirrorOptionsCapsule';
+import CurveApplyChip from './CurveApplyChip';
 import ChartMinimap from './ChartMinimap';
 import { MINIMAP_WIDTH } from '../../chart/minimap/minimapMapping';
 import './WorkspacePage.css';
@@ -786,6 +787,7 @@ const Editor: React.FC<EditorProps> = ({ active = true }) => {
                 <CurveOptionsCapsule />
                 <PatternPastePill />
                 <MirrorOptionsCapsule />
+                <CurveApplyChip active={active} />
               </WorkspaceChartHeightContext.Provider>
               {minimapEnabled && surface && (
                 <ChartMinimap
