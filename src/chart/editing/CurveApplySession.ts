@@ -63,7 +63,7 @@ export interface CurveApplyAnchor {
 export interface ChipPlacement {
   left: number;
   top: number;
-  side: 'right' | 'left';
+  side: 'right';
   leader?: { x1: number; x2: number; y: number };
 }
 
@@ -247,10 +247,10 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /**
- * 计算轨外浮标落位（同行轨外 `gutter`，目标段完全滚出视口返回 null）：
+ * 计算轨外浮标落位（同行右侧，目标段完全滚出视口返回 null）：
  * - 优先轨道右外沿（`max(trackRight, 段右缘) + 12px`），扣除右侧边缘/叠加滚动条留白（瞬时浮标允许覆于小地图上方，issue 306）；
- * - 右侧放不下时自动翻转至轨道左外沿（`min(trackLeft, 段左缘) - chipW - 12px`）；
- * - 两侧都放不下时退化钳制在画布安全区内；
+ * - 右侧空间不足时不再翻转至左侧（避开左上角展开的曲线选项胶囊与左侧 BPM 沟槽，issue 307），改为贴画布右安全边向内钳制；
+ * - 纵向恒保留右下角常驻 HUD 安全区；
  * - 单段且浮标与段体存在水平间隙、且纵向上落在段高范围内时输出淡青虚引线。
  */
 export function placeCurveApplyChip(
@@ -266,38 +266,21 @@ export function placeCurveApplyChip(
 
   const rightBound = anchor.canvasW - anchor.rightSafeInset - EDGE_PAD;
   const preferredRightX = Math.max(anchor.trackRight, anchor.right) + GUTTER_GAP;
-  const preferredLeftX = Math.min(anchor.trackLeft, anchor.left) - chipW - GUTTER_GAP;
+  const side = 'right' as const;
+  const left = clamp(preferredRightX, EDGE_PAD, Math.max(EDGE_PAD, rightBound - chipW));
 
-  let side: 'right' | 'left';
-  let left: number;
-  if (preferredRightX + chipW <= rightBound) {
-    side = 'right';
-    left = preferredRightX;
-  } else if (preferredLeftX >= EDGE_PAD) {
-    side = 'left';
-    left = preferredLeftX;
-  } else {
-    // 两侧轨外都放不下：选空间更大的一侧贴边钳制
-    const spaceRight = rightBound - anchor.trackRight;
-    const spaceLeft = anchor.trackLeft - EDGE_PAD;
-    side = spaceRight >= spaceLeft ? 'right' : 'left';
-    left = clamp(side === 'right' ? preferredRightX : preferredLeftX, EDGE_PAD, Math.max(EDGE_PAD, rightBound - chipW));
-  }
-
-  const maxTop = Math.max(
-    EDGE_PAD,
-    anchor.canvasH - chipH - (side === 'right' ? BOTTOM_HUD_SAFE_H : EDGE_PAD),
-  );
+  const maxTop = Math.max(EDGE_PAD, anchor.canvasH - chipH - BOTTOM_HUD_SAFE_H);
   const top = clamp(midY - chipH / 2, EDGE_PAD, maxTop);
   const cy = top + chipH / 2;
 
   let leader: { x1: number; x2: number; y: number } | undefined;
-  if (anchor.spanCount === 1 && cy >= anchor.top - 4 && cy <= anchor.bottom + 4) {
-    if (side === 'right' && left > anchor.right + LEADER_GAP + 4) {
-      leader = { x1: anchor.right + LEADER_GAP, x2: left, y: cy };
-    } else if (side === 'left' && left + chipW + LEADER_GAP + 4 < anchor.left) {
-      leader = { x1: left + chipW, x2: anchor.left - LEADER_GAP, y: cy };
-    }
+  if (
+    anchor.spanCount === 1
+    && cy >= anchor.top - 4
+    && cy <= anchor.bottom + 4
+    && left > anchor.right + LEADER_GAP + 4
+  ) {
+    leader = { x1: anchor.right + LEADER_GAP, x2: left, y: cy };
   }
 
   return { left, top, side, leader };

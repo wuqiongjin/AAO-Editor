@@ -299,6 +299,7 @@
 - **304 粘贴越界与含 BPM 时间轴风险 Toast 提示**（[304](./issues/304-粘贴越界与含BPM时间轴风险Toast提示.md)，`Type: grilling`，resolved / 2026-12-13 已实现、双轴评审修复并锁测，待页面验收）—— **定了什么** = `past-end` 被拒时弹 `warn` Toast（剪贴板与片段共用，不改 `groupMaxBeat ≤ chartEndBeat` 口径）；粘贴新引入风险时按 `首条 BPM 为负 (danger) > 末条 BPM 为负 (danger) > 非 hidden 音符落入 t < 0 (warn) > 含 BPM 改变后续音符时间轴 (warn，提示可切「不含 BPM」)` 优先级单条弹 Toast，经纯 `MatrixOp` 在画布 `applyOps` 消费。
 - **305 粘贴 `past-end` 改按落子后秒域与区间峰值校验**（[305](./issues/305-粘贴past-end改按落子后秒域与区间峰值校验.md)，`Type: grilling`，resolved / 2026-12-13 已实现、双轴评审修复并锁测，待页面验收）—— **定了什么** = 坚守 ADR-0005（不扩 `END` 线）；粘贴 `past-end` 改按**落子后新时间线**的秒域 `<= chartLengthSeconds + 1e-6` 判定（滑条按 `visibleConnections` 区间 `positionRangeOfBeats` 峰值、既有音符被新 BPM 推过 `END` 同样拒绝并豁免未恶化的存量越界、下边界 `t < 0` 仍放行并弹 `notesBeforeOrigin`、复用 `pasteToast.pastEnd`）；`ChartGeometry.isBeyondEnd` 与 `Ctrl+V`（`execPaste`）统一改走位置/时间判定（修订 304 Q2）。
 - **306 小地图半透明透底与瞬时浮标叠加**（[306](./issues/306-小地图半透明透底与瞬时浮标叠加.md)，`Type: feature`，resolved / 2026-12-18 已实现、双轴评审修复、锁测与 Playwright 实机验证通过）—— **改成什么** = ① 小地图改为 `62%` 半透明暗底（不加 `backdrop-filter` 守卫播放期合成性能）+ `clearRect` 透明清屏与透明离屏分块（保留车道微弱底纹区分贴底留空区），让画布背景完整透出；② 曲线作用浮标 `rightSafeInset` 收为 `14` 允许覆于小地图上方（`z-index: 24 > 15`）减少左右跳动；③ 窄窗口轨道左移保护、右下角常驻计数避让、原生滚动条均保持不变。
+- **307 曲线作用浮标取消自动翻左改始终右侧贴边钳制**（[307](./issues/307-曲线作用浮标取消自动翻左改始终右侧贴边钳制.md)，`Type: grilling`，resolved / 2026-12-18 已实现、双轴评审与全量测试通过）—— **定了什么** = 修订 294 水平避让口径：取消右侧空间不足时自动翻转至轨道左侧，改为**始终右侧落位**并在右侧受挤时贴画布右安全边向内钳制（不做额外纵向绕行；重叠目标段时自动隐藏虚引线、纵向恒避让右下 HUD），彻底消除与左侧展开曲线选项胶囊/BPM 沟槽重叠及「右→左→右」横跳。已同步 `CONTEXT.md` 与 `ADR-0009`。
 
 ## Not yet specified
 

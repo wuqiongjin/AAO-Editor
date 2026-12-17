@@ -209,7 +209,7 @@ describe('issue 294 · CurveApplySession 纯逻辑', () => {
     expect(guides[0]!.points.length).toBe(arc.connections.length);
   });
 
-  it('placeCurveApplyChip：优先右轨外 + 虚引线；右侧空间不足翻左轨外；滚出视口返回 null；多段不画引线', () => {
+  it('placeCurveApplyChip：始终右侧落位；空间充裕落右轨外 + 虚引线；右侧受挤向内钳制不翻左；滚出视口返回 null；多段不画引线', () => {
     const baseAnchor: CurveApplyAnchor = {
       left: 300,
       right: 380,
@@ -230,12 +230,30 @@ describe('issue 294 · CurveApplySession 纯逻辑', () => {
     expect(right!.left).toBe(432); // trackRight(420) + 12
     expect(right!.leader).toEqual({ x1: 386, x2: 432, y: right!.top + 14 });
 
-    // 右侧空间不足（canvasW 窄）→ 自动翻转至左轨外并带左侧引线
-    const left = placeCurveApplyChip({ ...baseAnchor, canvasW: 520 }, 160, 28);
-    expect(left).not.toBeNull();
-    expect(left!.side).toBe('left');
-    expect(left!.left).toBe(88); // trackLeft(260) - 160 - 12
-    expect(left!.leader).toEqual({ x1: 248, x2: 294, y: left!.top + 14 });
+    // issue 307：右侧空间不足（canvasW 窄）→ 不再翻左，贴右安全边向内钳制；重叠目标段右缘时隐藏虚引线
+    const clampedOverlap = placeCurveApplyChip({ ...baseAnchor, canvasW: 520 }, 160, 28);
+    expect(clampedOverlap).not.toBeNull();
+    expect(clampedOverlap!.side).toBe('right');
+    expect(clampedOverlap!.left).toBe(336); // rightBound(520 - 16 - 8) - 160
+    expect(clampedOverlap!.leader).toBeUndefined();
+
+    // 右侧受挤向内钳制，但目标段偏左车道未贴近浮标 → 保留短虚引线
+    const clampedWithLeader = placeCurveApplyChip(
+      { ...baseAnchor, canvasW: 520, left: 270, right: 300 },
+      160,
+      28,
+    );
+    expect(clampedWithLeader).not.toBeNull();
+    expect(clampedWithLeader!.side).toBe('right');
+    expect(clampedWithLeader!.left).toBe(336);
+    expect(clampedWithLeader!.leader).toEqual({ x1: 306, x2: 336, y: clampedWithLeader!.top + 14 });
+
+    // 极窄画布（连浮标自身都放不下）→ 安全钳制到 EDGE_PAD，不出负坐标
+    const ultraNarrow = placeCurveApplyChip({ ...baseAnchor, canvasW: 150 }, 160, 28);
+    expect(ultraNarrow).not.toBeNull();
+    expect(ultraNarrow!.side).toBe('right');
+    expect(ultraNarrow!.left).toBe(8);
+    expect(ultraNarrow!.leader).toBeUndefined();
 
     // 多段批量 → 不画引线
     const multi = placeCurveApplyChip({ ...baseAnchor, spanCount: 2 }, 160, 28);
@@ -246,9 +264,14 @@ describe('issue 294 · CurveApplySession 纯逻辑', () => {
     expect(placeCurveApplyChip({ ...baseAnchor, top: -200, bottom: -10 }, 160, 28)).toBeNull();
     expect(placeCurveApplyChip({ ...baseAnchor, top: 610, bottom: 720 }, 160, 28)).toBeNull();
 
-    // 贴近底部时避让右下 HUD 安全区
+    // 贴近底部时（含窄窗向内钳制）均避让右下 HUD 安全区
     const nearBottom = placeCurveApplyChip({ ...baseAnchor, top: 550, bottom: 595 }, 160, 28);
     expect(nearBottom).not.toBeNull();
     expect(nearBottom!.top + 28).toBeLessThanOrEqual(600 - 38);
+
+    const nearBottomNarrow = placeCurveApplyChip({ ...baseAnchor, canvasW: 520, top: 550, bottom: 595 }, 160, 28);
+    expect(nearBottomNarrow).not.toBeNull();
+    expect(nearBottomNarrow!.side).toBe('right');
+    expect(nearBottomNarrow!.top + 28).toBeLessThanOrEqual(600 - 38);
   });
 });
