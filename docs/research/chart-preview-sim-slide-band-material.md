@@ -253,7 +253,7 @@ node scripts/bench-sim-band-raster.mjs --product=1 --scale=1 --notes=2000 --fram
 
 ### 10.3 直带横截面的「糊」到底差在哪
 
-真浏览器（`scripts/verify-sim-band-raster.mjs`，skin00 SP 竖带，y=400）：
+真浏览器（`scripts/verify/verify-sim-band-raster.mjs`，skin00 SP 竖带，y=400）：
 50% 与 100% 的亮缘→带外过渡宽度都是 **6px**，最大斜率 **0.210 / 0.190**，峰值同为 0.667
 —— 17 点 LUT 剖面本身有软边，半分辨率采样 + 2× 双线性放大**并没有**把过渡拉宽一倍，
 票 66 根因节那句「过渡区被拉宽约 2 倍」是推断、不成立。可证伪的差异有三项：
@@ -326,4 +326,4 @@ node scripts/bench-sim-band-raster.mjs --product=1 --scale=1 --notes=2000 --fram
 ### 11.6 入库验收路径（克隆后可跑）
 
 1. `npx vitest run tests/unit/preview/video/SimField.test.ts tests/unit/preview/video/BandMaterialRaster.test.ts tests/static/VideoExportWiring.test.ts` — 实时缺省 50%、导出显式 100%、缓冲复用。
-2. 先 `bash scripts/dev.sh`，再 `node scripts/verify-sim-band-raster.mjs` — 12 条浏览器像素断言（含实时半尺寸 / 导出全尺寸）。
+2. 先 `bash scripts/dev.sh`，再 `node scripts/verify/verify-sim-band-raster.mjs` — 12 条浏览器像素断言（含实时半尺寸 / 导出全尺寸）。

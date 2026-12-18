@@ -13,7 +13,7 @@
 // 修前：重合反向对抵消成洞 ⇒ 中线采不到绿 ⇒ 红。
 //
 // 用法（需 dev server + playwright）：
-//   node scripts/verify-backflow-band-fill.mjs [谱面JSON路径] [--url=http://127.0.0.1:5173/] [--label=after]
+//   node scripts/verify/verify-backflow-band-fill.mjs [谱面JSON路径] [--url=http://127.0.0.1:5173/] [--label=after]
 //   [--seek=5.0,8.0,11.0,12.5] [--viewport=1680x1000]
 // A/B 对照（修前基线）：另起一个 HEAD worktree 的 dev server，同命令换 --url / --label。
 // worktree 缺 gitignore 的运行时产物（键音注册表 / 素材），先补件再起服务；
@@ -25,7 +25,7 @@
 //   cp src/audio/gen/*.ts /tmp/wt45/src/audio/gen/ && cp src/rendering/skin/gen/*.ts /tmp/wt45/src/rendering/skin/gen/
 //   ln -s "$PWD/src/assets/audio/keysounds" /tmp/wt45/src/assets/audio/keysounds
 //   (cd /tmp/wt45 && DEV_PORT=5174 bash scripts/dev.sh) &
-//   node scripts/verify-backflow-band-fill.mjs --url=http://127.0.0.1:5174/ --label=before
+//   node scripts/verify/verify-backflow-band-fill.mjs --url=http://127.0.0.1:5174/ --label=before
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { chromium } from 'playwright';

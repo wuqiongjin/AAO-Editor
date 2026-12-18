@@ -13,6 +13,7 @@ import { t, type MessageKey } from '../../i18n';
 import { useCanvasCapsule } from './useCanvasCapsule';
 import { useCapsuleMaxHeight } from './useCapsuleMaxHeight';
 import { useCapsuleWheelContainment } from './useCapsuleWheelContainment';
+import { useSuppressEnterAnimOnPlay } from '../../ui/useSuppressEnterAnimOnPlay';
 import './CanvasCapsule.css';
 import './MirrorOptionsCapsule.css';
 
@@ -35,6 +36,7 @@ export default memo(function MirrorOptionsCapsule() {
   const { open, toggle, dismiss, rootRef, pillRef } = useCanvasCapsule(visible);
   useCapsuleMaxHeight(rootRef, visible);
   useCapsuleWheelContainment(rootRef, visible);
+  useSuppressEnterAnimOnPlay(rootRef, visible);
 
   const current = mode === 'vertical' ? MODES[1]! : MODES[0]!;
   const CurrentIcon = current.icon;

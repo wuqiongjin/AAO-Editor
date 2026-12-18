@@ -2,7 +2,7 @@
 //
 // 为什么在 static/ 而非 dom/：jsdom 无真实 CSS 层叠排版引擎，无法验证 contain: layout
 // 建起的隐式层叠上下文是否被相邻粘性画布 / 加载遮罩压住（Playwright 命中探针另在
-// scripts/smoke-workspace-playback.mjs 兜底）。这里锁住生产样式的层叠契约，防止回退。
+// scripts/verify/smoke-workspace-playback.mjs 兜底）。这里锁住生产样式的层叠契约，防止回退。
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { cssRuleBodyExact, readStripped, repoRoot, sourceFiles } from '@/tests/support/source';

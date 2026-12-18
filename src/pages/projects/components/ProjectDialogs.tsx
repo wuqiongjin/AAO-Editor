@@ -458,12 +458,13 @@ export function EditInfoDialog({ project, onClose, onSave, onOpenAudio }: {
                     className="dialog-field__help-btn"
                     title={sourceHint}
                     aria-label={sourceHint}
+                    data-tooltip="off"
                     onClick={() => setShowSourceHelp((prev) => !prev)}
                   >
                     <CircleHelp size={13} />
                   </button>
                   {showSourceHelp && (
-                    <div className="dialog-field__popover" role="tooltip">
+                    <div className="dialog-field__popover ui-tooltip" role="tooltip">
                       {sourceHint}
                     </div>
                   )}

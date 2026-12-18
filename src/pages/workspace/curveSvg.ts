@@ -92,10 +92,10 @@ export function buildTemplateSvgPath(
     const x0 = isEndpointInterp ? inset : cx;
     const x1 = isEndpointInterp ? width - inset : cx;
     const maxSwing = (cx - padX) * 0.88;
-    const mapX = (off: number) => Math.max(2, Math.min(width - 2,
+    const mapX = (off: number, t: number, pointEnv?: number) => Math.max(2, Math.min(width - 2,
       isEndpointInterp
         ? x0 + (x1 - x0) * off
-        : cx + relativeChordOffset(off, mirrored, tp, resolvedExtra) * ampScale * maxSwing,
+        : cx + relativeChordOffset(off, mirrored, tp, resolvedExtra, t, pointEnv) * ampScale * maxSwing,
     ));
     const startPt: [number, number] = [x0, y0];
     const endPt: [number, number] = [x1, y1];
@@ -103,7 +103,7 @@ export function buildTemplateSvgPath(
       { t: 0, x: x0, y: y0 },
       ...rawPts.map((p) => ({
         t: p.t,
-        x: mapX(p.off),
+        x: mapX(p.off, p.t, p.env),
         y: y0 - p.t * (y0 - y1),
       })),
       { t: 1, x: x1, y: y1 },

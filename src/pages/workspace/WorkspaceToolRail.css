@@ -82,7 +82,8 @@
   outline-offset: 1px;
 }
 
-/* 自绘 tooltip：名称 + 快捷键，贴工具轨右侧 */
+/* 自绘 tooltip：名称 + 快捷键，贴工具轨右侧。
+   视觉 token 与公共 `.ui-tooltip`（票 291）对齐；位置 / 显隐 / 快捷键排版仍由工具轨自己管。 */
 .wtr__tip {
   position: absolute;
   left: calc(100% + 10px);
@@ -92,13 +93,15 @@
   align-items: center;
   gap: 8px;
   padding: 5px 8px;
-  border-radius: var(--radius-sm);
+  /* 与 .ui-tooltip 同值（票 291 定案的 8px，radius token 只有 6 / 10 / 14） */
+  border-radius: 8px;
   background: var(--bg-elevated);
-  color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  font-size: 12px;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  font-size: var(--text-xs);
+  line-height: 1.55;
   white-space: nowrap;
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-lg);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms var(--ease), transform 120ms var(--ease);

@@ -289,19 +289,19 @@ Opus 实测可编码：48 kHz 立体声 1 秒 → 51 个 chunk、16,691 B。
 bash scripts/dev.sh
 
 # 2. 全量实测（约 3–5 分钟；JSON 落在指定路径）
-node scripts/measure-export-limits.mjs --json=/tmp/export-limits.json
+node scripts/verify/measure-export-limits.mjs --json=/tmp/export-limits.json
 
 # 只跑某一节：--only=env|limits|sheet|sim|codecs|recorder
-node scripts/measure-export-limits.mjs --only=limits
-node scripts/measure-export-limits.mjs --only=codecs
+node scripts/verify/measure-export-limits.mjs --only=limits
+node scripts/verify/measure-export-limits.mjs --only=codecs
 
 # 换语料（3 分钟档 / 5 分钟档各自可指定）
-node scripts/measure-export-limits.mjs \
+node scripts/verify/measure-export-limits.mjs \
   --chart=docs/resource/SampleChartCode/Official/684_SP.json \
   --chart5=docs/resource/SampleChartCode/Community/220693.json
 ```
 
-探针脚本 **`scripts/measure-export-limits.mjs` 保留在本仓**（票面允许报完即删，但它是本笔记「复算命令」的本体，
+探针脚本 **`scripts/verify/measure-export-limits.mjs` 保留在本仓**（票面允许报完即删，但它是本笔记「复算命令」的本体，
 删了这份笔记就不可复核；`scripts/README.md` 已把它登记为「验收 / 取证」类）。
 
 **真机 Electron 复验**（本工作区跑不了 Electron，见 §1）——在有 GTK 的机器上：
@@ -309,7 +309,7 @@ node scripts/measure-export-limits.mjs \
 ```bash
 npm run electron:dev          # 起 Vite + Electron
 # 然后在窗口里开 devtools 执行同一组探针，或直接：
-URL=http://127.0.0.1:5173/ node scripts/measure-export-limits.mjs --only=env,codecs
+URL=http://127.0.0.1:5173/ node scripts/verify/measure-export-limits.mjs --only=env,codecs
 # 关注三处与浏览器的差异：① Chromium 版本（Electron 38 = 140）；
 # ② 光栅后端（真机应是有 GPU 的 ANGLE，不是 SwiftShader）；③ mp4a.40.2（AAC）是否为 true。
 ```

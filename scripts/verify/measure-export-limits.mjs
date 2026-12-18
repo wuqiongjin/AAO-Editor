@@ -13,10 +13,10 @@
 //   5. recorder  MediaRecorder + captureStream 对照（本 effort 已选离线逐帧，此条只存档）
 //
 // 用法（需 dev server 已起：bash scripts/dev.sh）：
-//   node scripts/measure-export-limits.mjs
-//   node scripts/measure-export-limits.mjs --only=limits,codecs
-//   node scripts/measure-export-limits.mjs --chart=docs/resource/SampleChartCode/Official/HOHSSP.json
-//   node scripts/measure-export-limits.mjs --json=/tmp/export-limits.json
+//   node scripts/verify/measure-export-limits.mjs
+//   node scripts/verify/measure-export-limits.mjs --only=limits,codecs
+//   node scripts/verify/measure-export-limits.mjs --chart=docs/resource/SampleChartCode/Official/HOHSSP.json
+//   node scripts/verify/measure-export-limits.mjs --json=/tmp/export-limits.json
 //
 // 测量口径（重要）：**canvas 2D 的绘制命令是延迟光栅的**——只 `drawSimFrameAt` 然后计时，量到
 // 的是「命令录制」（0.1ms 量级），真正的光栅要等 flush（读回 / 合成 / VideoFrame 快照）才发生。

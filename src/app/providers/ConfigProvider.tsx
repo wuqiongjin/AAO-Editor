@@ -97,6 +97,8 @@ export interface ConfigContextValue {
    * 静态演示版没有那条桥 → 静默跳过。
    */
   setCachePolicy: (patch: Partial<AppSettings['cachePolicy']>) => void;
+  /** 谱面代码弹窗编辑器显示偏好（issue 296）：字段级浅合并写回并持久化 */
+  setCodeEditor: (patch: Partial<AppSettings['codeEditor']>) => void;
 }
 
 export const ConfigContext = createContext<ConfigContextValue | null>(null);
@@ -295,6 +297,10 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     commit({ cachePolicy: patch }, { onCommit: next => syncAssetCachePolicy(next.cachePolicy) });
   }, [commit]);
 
+  const setCodeEditor = useCallback((patch: Partial<AppSettings['codeEditor']>) => {
+    commit({ codeEditor: patch });
+  }, [commit]);
+
   // 兼容旧 API 形态（保留 default shortcut config 作为回退）
   void getDefaultConfig;
 
@@ -330,6 +336,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     setProjectListWidth,
     setAllSettings,
     setCachePolicy,
+    setCodeEditor,
   }), [
     settings,
     setShortcutConfig,
@@ -362,6 +369,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     setProjectListWidth,
     setAllSettings,
     setCachePolicy,
+    setCodeEditor,
   ]);
   return <ConfigContext.Provider value={value}>{children}</ConfigContext.Provider>;
 }

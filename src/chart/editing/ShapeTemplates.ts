@@ -66,6 +66,17 @@ export const TEMPLATE_DENSITY_RANGE: TemplateNumberRange = { min: 0.25, max: 4, 
 /** 振荡基线范围（相对各模板特征半幅的百分比）：跨模板通用单值，不随模板 ID 分记 */
 export const TEMPLATE_BASELINE_RANGE: TemplateNumberRange = { min: -200, max: 200, step: 5, defaultValue: 0 };
 
+/** 跨模板通用包络三档（仅无内置固定包络的周期/面筋/锁链相对弦偏移型生效） */
+export const TEMPLATE_ENVELOPES = ['fade-out', 'flat', 'fade-in'] as const;
+export type TemplateEnvelope = (typeof TEMPLATE_ENVELOPES)[number];
+
+export interface TemplateSamplePoint {
+  t: number;
+  off: number;
+  /** 可选内置逐点包络（如 damped / gluten-spindle），未传时由模板通用 envelope 决定 */
+  env?: number;
+}
+
 export interface ShapeTemplate {
   id: string;
   label: string;
@@ -86,18 +97,18 @@ export interface ShapeTemplate {
   extraParams?: readonly TemplateExtraParamSpec[];
   /**
    * 绕弦双侧摆动的特征半幅（归一化 |off| 峰值）。声明后烘焙按
-   * `AMP × ampScale × (sign × off + (baseline/100) × oscillationHalf)` 叠加振荡基线偏移。
+   * `AMP × ampScale × E(t) × (sign × off + (baseline/100) × oscillationHalf)` 叠加振荡基线偏移。
    */
   oscillationHalf?: number;
   /** 默认点列（用于无参数静态兜底） */
-  points: { t: number; off: number }[];
+  points: TemplateSamplePoint[];
   /** 动态采样生成器：平滑类按 precision 细分，分段/面筋/锁链按 densityScale 调节段落密度 */
   sample?: (
     spanBeats: number,
     precision?: CurvePrecision,
     densityScale?: number,
     extra?: Record<string, TemplateExtraValue>,
-  ) => { t: number; off: number }[];
+  ) => TemplateSamplePoint[];
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
@@ -124,6 +135,80 @@ export const templateSupportsAmplitude = (tp: ShapeTemplate): boolean =>
 /** 模板是否声明了「振荡基线」（跨模板通用项；声明即渲染，唯一判定处） */
 export const templateSupportsBaseline = (tp: ShapeTemplate): boolean =>
   tp.extraParams?.some((spec) => spec.key === 'baseline') ?? false;
+
+/** 模板是否声明了通用「包络」（跨模板通用项；无内置固定包络的周期/面筋模板声明） */
+export const templateSupportsEnvelope = (tp: ShapeTemplate): boolean =>
+  tp.extraParams?.some((spec) => spec.key === 'envelope') ?? false;
+
+/**
+ * 既有段作用方式三态（issue 294，用户 2026-12-06 拍板）：
+ * - `replace`（默认）：现行覆盖重烘焙并写入段参数；
+ * - `along`：以该段当前轨迹为中心线叠加模板相对弦偏移（产物退化为自由段）；
+ * - `fill`：以该段当前轨迹相对直弦的偏离为外轮廓 1:1 填充（产物退化为自由段）。
+ * 临时态、不跨会话持久化；能力与降级口径见 {@link effectiveSpanApplyMode}。
+ */
+export const SPAN_APPLY_MODES = ['replace', 'along', 'fill'] as const;
+export type SpanApplyMode = (typeof SPAN_APPLY_MODES)[number];
+
+/** 「填充」面向无内置固定包络的纹理类模板（与通用包络同集）及 `pulse`（尖刺，2026-12-17 issue 294 修订） */
+export const templateSupportsFill = (tp: ShapeTemplate): boolean =>
+  templateSupportsEnvelope(tp) || tp.id === 'pulse';
+
+/**
+ * 填充（issue 294）的双侧判定：声明振荡半幅 = 模板波绕弦双侧摆动。
+ * 单侧模板（`chain-bead` / `pulse`）按归一化波 $u(t) \in [0,1]$ 从弦映射到原曲线；
+ * 双侧模板（`zigzag` / `gluten-saw` / `chain-square` / `chain-alt`）响应 `baseline`
+ * 在「居中双侧对称 ±|E|」与「贴边单侧 1:1」之间过渡。
+ */
+export const templateFillsBothSides = (tp: ShapeTemplate): boolean => tp.oscillationHalf !== undefined;
+
+/** 模板是否能作为「既有段」作用目标（仅相对弦偏移型；端点插值型同轨退化直线） */
+export const templateSupportsSpanApply = (tp: ShapeTemplate): boolean =>
+  templateMappingMode(tp) === 'chord-offset';
+
+/**
+ * 运行时生效的既有段作用方式（issue 294）：缓动页 / 端点插值型模板 /
+ * 不支持填充的模板选 `fill` 时降级为 `replace`。
+ */
+export function effectiveSpanApplyMode(
+  tp: ShapeTemplate | undefined,
+  mode: SpanApplyMode,
+): SpanApplyMode {
+  if (!tp || mode === 'replace' || !templateSupportsSpanApply(tp)) return 'replace';
+  if (mode === 'fill' && !templateSupportsFill(tp)) return 'replace';
+  return mode;
+}
+
+/** 通用包络求值：$E(t) \in [0, 1]$ */
+export function envelopeFactor(envelope: TemplateEnvelope, t: number): number {
+  const u = clamp(t, 0, 1);
+  switch (envelope) {
+    case 'fade-out':
+      return (1 - u) * (1 - u);
+    case 'fade-in':
+      return u * u;
+    case 'flat':
+    default:
+      return 1;
+  }
+}
+
+/**
+ * 锁链离散单元包络（每节/每珠取单元中点恒定缩放，保持竖壁平直、珠体对称且首尾递变清晰；
+ * 满足时间反转对称：`fade-out(k) === fade-in(count - 1 - k)`）。
+ */
+function chainUnitEnvelope(envelope: TemplateEnvelope, index: number, count: number): number {
+  if (envelope === 'flat' || count <= 0) return 1;
+  const u = (index + 0.5) / count;
+  return envelope === 'fade-out' ? 1 - u : u;
+}
+
+/** 归一化通用包络枚举（非法或缺失回落 `'flat'`，配置与数学层共用） */
+export function resolveTemplateEnvelope(raw: unknown): TemplateEnvelope {
+  return typeof raw === 'string' && (TEMPLATE_ENVELOPES as readonly string[]).includes(raw)
+    ? (raw as TemplateEnvelope)
+    : 'flat';
+}
 
 type NumericRange = Pick<TemplateNumberRange, 'min' | 'max' | 'step'>;
 
@@ -274,7 +359,8 @@ const makeContinuousSample = (
 ) => (spanBeats: number, precision: CurvePrecision = 16) =>
   adaptiveTemplatePoints(fn, spanBeats, templateMinSegments(id, precision), precision);
 
-const positiveOrOne = (v?: number) =>
+/** 正数或 1：幅度 / 段密等可选系数的统一兜底（0 / 负数 / 非法值按缺省 1 处理） */
+export const positiveOrOne = (v?: number) =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 1;
 
 /** 双侧摆动模板共用的振荡基线声明：取值源是跨模板单值 `CurveConfig.templateBaseline` */
@@ -294,6 +380,20 @@ export const OSCILLATION_BASELINE_SPEC: Extract<TemplateExtraParamSpec, { kind: 
     { value: 100, labelKey: 'curve.extra.baseline.right' },
   ],
   mirrorValue: (v) => -v,
+};
+
+/** 无内置包络的周期/面筋/锁链模板共用的通用包络声明：取值源是跨模板单值 `CurveConfig.templateEnvelope` */
+export const ENVELOPE_SPEC: Extract<TemplateExtraParamSpec, { kind: 'choice' }> = {
+  kind: 'choice',
+  key: 'envelope',
+  labelKey: 'curve.extra.envelope',
+  hintKey: 'curve.extra.envelopeHint',
+  defaultValue: 'flat',
+  options: [
+    { value: 'fade-out', labelKey: 'curve.extra.envelope.fadeOut' },
+    { value: 'flat', labelKey: 'curve.extra.envelope.flat' },
+    { value: 'fade-in', labelKey: 'curve.extra.envelope.fadeIn' },
+  ],
 };
 
 /** 18 款内置形状模板目录（三分类；老 5 ID 全数保留向后兼容） */
@@ -380,11 +480,31 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     precisionSensitive: false,
     adjustableDensity: true,
     oscillationHalf: 0.45,
-    extraParams: [OSCILLATION_BASELINE_SPEC],
+    extraParams: [
+      OSCILLATION_BASELINE_SPEC,
+      ENVELOPE_SPEC,
+      {
+        kind: 'choice',
+        key: 'waveShape',
+        labelKey: 'curve.extra.waveShape',
+        hintKey: 'curve.extra.waveShapeHint',
+        defaultValue: 'sharp',
+        options: [
+          { value: 'sharp', labelKey: 'curve.extra.waveShape.sharp' },
+          { value: 'smooth', labelKey: 'curve.extra.waveShape.smooth' },
+        ],
+      },
+    ],
     points: [],
-    sample: (span, _p, density) => {
+    sample: (span, _p, density, extra) => {
+      if (extra?.waveShape === 'smooth') {
+        const maxCycles = Math.floor(TEMPLATE_SEGMENTED_MAX_POINTS / 8);
+        const cycles = Math.max(1, Math.min(maxCycles, Math.round(span * 4 * positiveOrOne(density))));
+        const pointsPerCycle = Math.min(24, Math.floor(TEMPLATE_SEGMENTED_MAX_POINTS / cycles));
+        return sample((t) => 0.45 * Math.sin(2 * Math.PI * cycles * t), cycles * pointsPerCycle);
+      }
       const teeth = segmentedCount('zigzag', span, density);
-      const out: { t: number; off: number }[] = [];
+      const out: TemplateSamplePoint[] = [];
       for (let k = 1; k < teeth; k++) {
         out.push({ t: k / teeth, off: (k % 2 === 1 ? 1 : -1) * 0.45 });
       }
@@ -402,11 +522,11 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     points: [],
     sample: (span, _p, density) => {
       const teeth = Math.max(6, Math.min(TEMPLATE_SEGMENTED_MAX_POINTS, Math.round(span * 16 * positiveOrOne(density))));
-      const out: { t: number; off: number }[] = [];
+      const out: TemplateSamplePoint[] = [];
       for (let k = 1; k < teeth; k++) {
         const t = k / teeth;
         const env = Math.pow(1 - t, 1.15);
-        out.push({ t, off: (k % 2 === 1 ? 1 : -1) * 0.75 * env });
+        out.push({ t, off: (k % 2 === 1 ? 1 : -1) * 0.75, env });
       }
       return out;
     },
@@ -434,14 +554,36 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
           { value: 100, labelKey: 'curve.extra.pulsePos.end' },
         ],
       },
+      {
+        kind: 'range',
+        key: 'pulseWidth',
+        labelKey: 'curve.extra.pulseWidth',
+        hintKey: 'curve.extra.pulseWidthHint',
+        defaultValue: 40,
+        min: 5,
+        max: 100,
+        step: 1,
+        unit: '%',
+        presets: [
+          { value: 12, labelKey: 'curve.extra.pulseWidth.narrow' },
+          { value: 40, labelKey: 'curve.extra.pulseWidth.standard' },
+          { value: 70, labelKey: 'curve.extra.pulseWidth.wide' },
+        ],
+      },
     ],
     points: [],
     sample: (span, _p, density, extra) => {
       const count = Math.max(1, Math.min(80, Math.round(span * 2 * positiveOrOne(density))));
       const rawPos = typeof extra?.pulsePos === 'number' && Number.isFinite(extra.pulsePos) ? extra.pulsePos : 50;
       const pos = clamp(rawPos, 0, 100) / 100;
-      const hw = 0.2;
-      const out: { t: number; off: number }[] = [];
+      const rawWidth = typeof extra?.pulseWidth === 'number' && Number.isFinite(extra.pulseWidth) ? extra.pulseWidth : 40;
+      const hw = clamp(rawWidth, 5, 100) / 200;
+      const out: TemplateSamplePoint[] = [];
+      const pushZero = (t: number) => {
+        const prev = out[out.length - 1];
+        if (prev && Math.abs(prev.t - t) < 1e-12 && prev.off === 0) return;
+        out.push({ t, off: 0 });
+      };
       for (let k = 0; k < count; k++) {
         const a = k / count;
         const w = 1 / count;
@@ -449,15 +591,15 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
         const tPeak = a + w * pos;
         const tR = a + w * Math.min(1, pos + hw);
         if (pos <= 0) {
-          if (k > 0) out.push({ t: a, off: 0 });
+          if (k > 0) pushZero(a);
           out.push({ t: a, off: 1 });
           out.push({ t: tR, off: 0 });
         } else if (pos >= 1) {
-          out.push({ t: tL, off: 0 });
+          pushZero(tL);
           out.push({ t: a + w, off: 1 });
           if (k < count - 1) out.push({ t: a + w, off: 0 });
         } else {
-          if (tL > 1e-9) out.push({ t: tL, off: 0 });
+          if (tL > 1e-9) pushZero(tL);
           out.push({ t: tPeak, off: 1 });
           if (tR < 1 - 1e-9) out.push({ t: tR, off: 0 });
         }
@@ -521,11 +663,11 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     points: [],
     sample: (span, _p, density) => {
       const steps = segmentedCount('spindle', span, density);
-      const out: { t: number; off: number }[] = [];
+      const out: TemplateSamplePoint[] = [];
       for (let k = 1; k < steps; k++) {
         const t = k / steps;
         const env = Math.sin(Math.PI * t);
-        out.push({ t, off: (k % 2 === 1 ? 1 : -1) * 0.85 * env });
+        out.push({ t, off: (k % 2 === 1 ? 1 : -1) * 0.85, env });
       }
       return out;
     },
@@ -538,11 +680,11 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     adjustableDensity: true,
     hasZeroBeatJump: true,
     oscillationHalf: 0.75,
-    extraParams: [OSCILLATION_BASELINE_SPEC],
+    extraParams: [OSCILLATION_BASELINE_SPEC, ENVELOPE_SPEC],
     points: [],
     sample: (span, _p, density) => {
       const ribs = Math.max(4, Math.min(128, Math.round(span * 8 * positiveOrOne(density))));
-      const out: { t: number; off: number }[] = [];
+      const out: TemplateSamplePoint[] = [];
       for (let k = 0; k < ribs; k++) {
         const t0 = k / ribs;
         const t1 = (k + 1) / ribs;
@@ -571,7 +713,7 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
       // 每循环至多产出 7 个点（首循环 5 点），限制循环上限以守住 TEMPLATE_SEGMENTED_MAX_POINTS (256)
       const maxCycles = Math.floor((TEMPLATE_SEGMENTED_MAX_POINTS + 2) / 7);
       const cycles = Math.max(2, Math.min(maxCycles, Math.round(span * 4 * positiveOrOne(density))));
-      const out: { t: number; off: number }[] = [];
+      const out: TemplateSamplePoint[] = [];
       const spineOff = (t: number) => -0.32 * Math.sin(Math.PI * t);
       const railOff = 0.72;
       const ticks: readonly { sub: number; kind: 'both' | 'spine' | 'rail' }[] = [
@@ -606,18 +748,20 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     precisionSensitive: false,
     adjustableDensity: true,
     oscillationHalf: 0.55,
-    extraParams: [OSCILLATION_BASELINE_SPEC],
+    extraParams: [OSCILLATION_BASELINE_SPEC, ENVELOPE_SPEC],
     points: [],
-    sample: (span, _p, density) => {
+    sample: (span, _p, density, extra) => {
       const links = segmentedCount('square', span, density);
-      const out: { t: number; off: number }[] = [];
+      const envMode = resolveTemplateEnvelope(extra?.envelope);
+      const out: TemplateSamplePoint[] = [];
       for (let k = 0; k < links; k++) {
         const t0 = k / links;
         const t1 = (k + 1) / links;
         const dt = (t1 - t0) * 0.14;
         const side = (k % 2 === 0 ? 1 : -1) * 0.55;
-        out.push({ t: Math.min(0.995, Math.max(0.005, t0 + dt)), off: side });
-        out.push({ t: Math.min(0.998, Math.max(0.008, t1 - dt)), off: side });
+        const env = envMode === 'flat' ? undefined : chainUnitEnvelope(envMode, k, links);
+        out.push({ t: Math.min(0.995, Math.max(0.005, t0 + dt)), off: side, ...(env !== undefined ? { env } : {}) });
+        out.push({ t: Math.min(0.998, Math.max(0.008, t1 - dt)), off: side, ...(env !== undefined ? { env } : {}) });
       }
       return out;
     },
@@ -628,11 +772,24 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     category: 'special',
     precisionSensitive: false,
     adjustableDensity: true,
+    extraParams: [ENVELOPE_SPEC],
     points: [],
-    sample: (span, precision = 16, density) => {
+    sample: (span, precision = 16, density, extra) => {
       const lobes = Math.max(2, Math.min(48, Math.round(span * 4 * positiveOrOne(density))));
       const n = Math.min(TEMPLATE_SEGMENTED_MAX_POINTS, Math.max(Math.ceil(span * precision), lobes * 14));
-      return sample((t) => Math.pow(Math.abs(Math.sin(lobes * Math.PI * t)), 0.55) * 0.75, n);
+      const envMode = resolveTemplateEnvelope(extra?.envelope);
+      if (envMode === 'flat') {
+        return sample((t) => Math.pow(Math.abs(Math.sin(lobes * Math.PI * t)), 0.55) * 0.75, n);
+      }
+      const out: TemplateSamplePoint[] = [];
+      for (let i = 1; i < n; i++) {
+        const t = i / n;
+        const lobeIndex = Math.min(lobes - 1, Math.floor(t * lobes));
+        const rawSin = Math.abs(Math.sin(lobes * Math.PI * t));
+        const off = rawSin < 1e-9 ? 0 : Math.pow(rawSin, 0.55) * 0.75;
+        out.push({ t, off, env: chainUnitEnvelope(envMode, lobeIndex, lobes) });
+      }
+      return out;
     },
   },
   {
@@ -643,19 +800,21 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     adjustableDensity: true,
     hasZeroBeatJump: true,
     oscillationHalf: 0.6,
-    extraParams: [OSCILLATION_BASELINE_SPEC],
+    extraParams: [OSCILLATION_BASELINE_SPEC, ENVELOPE_SPEC],
     points: [],
-    sample: (span, _p, density) => {
+    sample: (span, _p, density, extra) => {
       const segs = segmentedCount('alt', span, density);
-      const out: { t: number; off: number }[] = [];
+      const envMode = resolveTemplateEnvelope(extra?.envelope);
+      const out: TemplateSamplePoint[] = [];
       for (let k = 0; k < segs; k++) {
         const t0 = k / segs;
         const t1 = (k + 1) / segs;
         const side = (k % 2 === 0 ? 1 : -1) * 0.6;
         const s = k === 0 ? 0.002 : t0;
         const e = k === segs - 1 ? 0.998 : t1;
-        out.push({ t: s, off: side });
-        out.push({ t: e, off: side });
+        const env = envMode === 'flat' ? undefined : chainUnitEnvelope(envMode, k, segs);
+        out.push({ t: s, off: side, ...(env !== undefined ? { env } : {}) });
+        out.push({ t: e, off: side, ...(env !== undefined ? { env } : {}) });
       }
       return out;
     },
@@ -673,24 +832,32 @@ export const shapeTemplateById = (id: string): ShapeTemplate | undefined =>
   SHAPE_TEMPLATES.find((tp) => tp.id === id);
 
 /**
- * 相对弦横向偏移量（归一化 off 单位）：`sign × off + (baseline/100) × half`。
- * 基线加在 sign 外侧，与偏向正交。烘焙与 SVG 预览共用，避免口径分叉。
+ * 相对弦横向偏移量（归一化 off 单位）：`E(t) × (sign × off + (baseline/100) × half)`。
+ * 基线加在 sign 外侧（与偏向正交），再整体乘以包络（内置逐点 env 或通用 envelope），
+ * 确保 `±100%` 基线贴弦且在包络衰减处自然收口。烘焙与 SVG 预览共用，避免口径分叉。
  */
 export function relativeChordOffset(
   off: number,
   mirrored: boolean,
   template: ShapeTemplate,
   extra: Record<string, TemplateExtraValue>,
+  t?: number,
+  pointEnv?: number,
 ): number {
   const sign = mirrored ? -1 : 1;
   const baseline = typeof extra.baseline === 'number' ? extra.baseline : 0;
   const half = templateSupportsBaseline(template) ? (template.oscillationHalf ?? 0) : 0;
-  return sign * off + (baseline / 100) * half;
+  const env = pointEnv !== undefined
+    ? pointEnv
+    : (t !== undefined && templateSupportsEnvelope(template)
+        ? envelopeFactor(resolveTemplateEnvelope(extra.envelope), t)
+        : 1);
+  return env * (sign * off + (baseline / 100) * half);
 }
 
 /**
  * 套用模板：段两端可见结点之间按点列生成 hidden 采样点（不含端点）。
- * - 相对弦偏移型：lane = 弦插值 + AMP × ampScale × (sign × off + (baseline/100) × half)，钳制 0..6；
+ * - 相对弦偏移型：lane = 弦插值 + AMP × ampScale × E(t) × (sign × off + (baseline/100) × half)，钳制 0..6；
  * - 端点插值型：lane = from.lane + (to.lane - from.lane) × off（同轨按 precision 生成直线 hidden 点，保持 SP 曲线形态）；
  * beat = t 线性映射（普通曲线严格递增；同拍跃迁模板弱单调递增）。
  */
@@ -734,12 +901,12 @@ export function bakeTemplatePoints(
     }));
   }
   const ampScale = positiveOrOne(amplitudeScale);
-  return pts.map(({ t, off }) => ({
+  return pts.map(({ t, off, env }) => ({
     beat: mapBeat(t),
     lane: clamp(
       from.lane
         + (to.lane - from.lane) * t
-        + TEMPLATE_AMPLITUDE * ampScale * relativeChordOffset(off, mirrored, template, resolvedExtra),
+        + TEMPLATE_AMPLITUDE * ampScale * relativeChordOffset(off, mirrored, template, resolvedExtra, t, env),
       0,
       6,
     ),
@@ -827,13 +994,13 @@ export function timeReverseTemplateParam(
     case 's-curve':
     case 'wave':
       writeMirrored(!param.mirrored);
-      return next;
+      break;
     case 'hook-head':
       next.templateId = 'hook-tail';
-      return next;
+      break;
     case 'hook-tail':
       next.templateId = 'hook-head';
-      return next;
+      break;
     case 'pulse': {
       const raw = param.extra?.pulsePos;
       const pulsePos = typeof raw === 'number' && Number.isFinite(raw) ? raw : 50;
@@ -841,26 +1008,37 @@ export function timeReverseTemplateParam(
       const stripped = stripDefaultTemplateExtra(tp, extra);
       if (stripped) next.extra = stripped;
       else delete next.extra;
-      return next;
+      break;
     }
     case 'zigzag':
-      if (segmentedCount('zigzag', spanBeats, param.densityScale) % 2 === 1) writeMirrored(!param.mirrored);
-      return next;
+      // 圆滑波形为整数周期正弦 sin(2πC(1-t)) = -sin(2πCt)，恒翻 mirrored；尖角按 teeth 奇偶翻
+      if (param.extra?.waveShape === 'smooth' || segmentedCount('zigzag', spanBeats, param.densityScale) % 2 === 1) {
+        writeMirrored(!param.mirrored);
+      }
+      break;
     case 'gluten-spindle':
       if (segmentedCount('spindle', spanBeats, param.densityScale) % 2 === 1) writeMirrored(!param.mirrored);
-      return next;
+      break;
     case 'chain-square':
       if (segmentedCount('square', spanBeats, param.densityScale) % 2 === 0) writeMirrored(!param.mirrored);
-      return next;
+      break;
     case 'chain-alt':
       if (segmentedCount('alt', spanBeats, param.densityScale) % 2 === 0) writeMirrored(!param.mirrored);
-      return next;
+      break;
     case 'arc':
     case 'double-arc':
     case 'chain-bead':
     case 'step':
-      return next;
+      break;
     default:
       return null;
   }
+  if (templateSupportsEnvelope(tp)) {
+    const env = resolveTemplateEnvelope(next.extra?.envelope);
+    const revEnv = env === 'fade-out' ? 'fade-in' : env === 'fade-in' ? 'fade-out' : env;
+    const stripped = stripDefaultTemplateExtra(tp, { ...(next.extra ?? {}), envelope: revEnv });
+    if (stripped) next.extra = stripped;
+    else delete next.extra;
+  }
+  return next;
 }

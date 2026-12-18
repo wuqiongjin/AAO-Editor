@@ -20,7 +20,7 @@ function rule(css: string, selector: string): string {
 describe('basic-editor 242 · 缓动页图形化选型结构', () => {
   it('缓动族网格 5 列 × 2 行、自身不滚（两行铺满即免滚动条）', () => {
     const grid = rule(PANEL_CSS, '.ccp__easing-grid');
-    expect(grid).toMatch(/grid-template-columns:\s*repeat\(5,\s*1fr\)/);
+    expect(grid).toMatch(/grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
     expect(grid).not.toMatch(/overflow/);
     expect(grid).not.toMatch(/max-height/);
   });
@@ -159,7 +159,7 @@ describe('basic-editor 265 · 全工作台浮层双阶段预热、保活隐藏�
     expect(readStripped('src/pages/workspace/ChartSwitcher.css')).toMatch(/\.chart-switcher__panel\[hidden\]\s*\{[^}]*display:\s*none/);
   });
 
-  it('CurveConfigPanel 档位与自由控件通过 hidden 共驻保活，且播放态属性选择器关闭胶囊入场动画', () => {
+  it('CurveConfigPanel 档位与自由控件通过 hidden 共驻保活，且胶囊通过入口锁存关闭播放态入场动画（禁止播放态根选择器直接覆写导致暂停闪烁）', () => {
     const ccpSrc = readStripped(PANEL_TSX);
     expect(ccpSrc).toContain('hidden={!isFree}');
     expect(ccpSrc).toContain('hidden={isFree}');
@@ -167,8 +167,18 @@ describe('basic-editor 265 · 全工作台浮层双阶段预热、保活隐藏�
     expect(ccpCss).toMatch(/\.ccp__free-ctrl\[hidden\][\s\S]*display:\s*none/);
 
     const ccapCss = readStripped('src/pages/workspace/CanvasCapsule.css');
-    expect(ccapCss).toMatch(/\[data-ws-playing="true"\]\s+\.ccap\s*\{[^}]*animation:\s*none/);
+    expect(ccapCss).toMatch(/animation:\s*ccap-pop/);
+    expect(ccapCss).toMatch(/\.ccap\[data-no-enter-anim="true"\]\s*\{[^}]*animation:\s*none/);
+    expect(ccapCss).not.toMatch(/\[data-ws-playing="true"\]\s+\.ccap/);
+
     const bscCss = readStripped('src/pages/workspace/BeatSnapCapsule.css');
-    expect(bscCss).toMatch(/\[data-ws-playing="true"\]\s+\.bsc__pop\s*\{[^}]*animation:\s*none/);
+    expect(bscCss).toMatch(/animation:\s*bsc-pop/);
+    expect(bscCss).toMatch(/\.bsc__pop\[data-no-enter-anim="true"\]\s*\{[^}]*animation:\s*none/);
+    expect(bscCss).not.toMatch(/\[data-ws-playing="true"\]\s+\.bsc__pop/);
+
+    expect(readStripped(CAPSULE_TSX)).toContain('useSuppressEnterAnimOnPlay');
+    expect(readStripped('src/pages/workspace/MirrorOptionsCapsule.tsx')).toContain('useSuppressEnterAnimOnPlay');
+    expect(readStripped('src/pages/workspace/PatternPastePill.tsx')).toContain('useSuppressEnterAnimOnPlay');
+    expect(readStripped('src/pages/workspace/BeatSnapCapsule.tsx')).toContain('useSuppressEnterAnimOnPlay');
   });
 });

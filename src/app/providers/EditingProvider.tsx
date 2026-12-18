@@ -2,12 +2,10 @@
 // 以及编辑操作（复制/剪切/粘贴/删除/镜像/编辑工具态）。放置走 ToolActionMatrix.clickOps。
 import { createContext, useContext, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChartNote, ChartPosition, SelectionItem } from '../../chart/types';
-import { deleteSelection, copySelection, cutSelection } from '../../chart/editing/SelectionEditing';
-import { horizontalMirrorSelection } from '../../chart/editing/HorizontalMirror';
 import { currentHistory } from '../../chart/editing/History';
 import {
-  createChartEditingState, commitNotes, undoNotes, redoNotes,
-  applyChartCode, resetChartEditingState, type ChartEditingState,
+  createChartEditingState, commitNotes, replaceTopNotes as replaceTopNotesState,
+  undoNotes, redoNotes, applyChartCode, resetChartEditingState, type ChartEditingState,
 } from '../../chart/editing/ChartEditingState';
 import type { ChartCodeFidelity } from '../../chart/editing/ChartConverter';
 import { applyProjectSwitch } from '../../project/workspaceProject';
@@ -36,6 +34,8 @@ export interface EditingContextValue {
   setClipboard: (c: ChartNote[]) => void;
   // 带历史记录的变更入口
   handleNotesChange: (newNotes: ChartNote[]) => void;
+  /** 原子替换栈顶快照（issue 294 曲线作用浮标改口/实时调参，只占 1 步撤销且不清选区） */
+  replaceTopNotes: (newNotes: ChartNote[]) => void;
   /** 谱面代码保真（源文本 + pristine）：与 notes 同一个 state 字段，只能整份读（05 收口） */
   chartCodeFidelity: ChartCodeFidelity;
   /** Apply 成功：回写画布 + 置保真（两者同一次 setState，不会只成一半） */
@@ -43,11 +43,6 @@ export interface EditingContextValue {
   // 历史
   undo: () => void;
   redo: () => void;
-  // 编辑操作
-  copy: () => void;
-  cut: () => void;
-  deleteSelected: () => void;
-  mirror: () => void;
   // 只读闸门注册
   setReadonlyGate?: (gate: ReadonlyGateHandler | null) => void;
 }
@@ -130,45 +125,13 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     setSelectedItems([]);
   }, []);
 
-  const copy = useCallback(() => {
-    if (selectedItems.length > 0) setClipboard(copySelection(notes, selectedItems));
-  }, [notes, selectedItems]);
-
-  const cut = useCallback(() => {
-    if (selectedItems.length > 0) {
-      if (readonlyGateRef.current?.isReadOnly()) {
-        readonlyGateRef.current.onReject();
-        return;
-      }
-      const { clipboard: cb, newNotes } = cutSelection(notes, selectedItems);
-      setClipboard(cb);
-      handleNotesChange(newNotes);
-      setSelectedItems([]);
-    }
-  }, [notes, selectedItems, handleNotesChange]);
-
-  const deleteSelected = useCallback(() => {
-    if (selectedItems.length > 0) {
-      if (readonlyGateRef.current?.isReadOnly()) {
-        readonlyGateRef.current.onReject();
-        return;
-      }
-      handleNotesChange(deleteSelection(notes, selectedItems));
-      setSelectedItems([]);
-    }
-  }, [notes, selectedItems, handleNotesChange]);
-
-  // issue 273：基础签名兜底（Ctrl+Q 已改走画布句柄，带上 beatDisplay 与 stretchCurveOnNodeDrag）；
-  // 空操作（第 3 轨自对称等）不提交 setNotes，保住 chartCodeFidelity.pristine。
-  const mirror = useCallback(() => {
-    if (selectedItems.length === 0) return;
+  const replaceTopNotes = useCallback((newNotes: ChartNote[]) => {
     if (readonlyGateRef.current?.isReadOnly()) {
       readonlyGateRef.current.onReject();
       return;
     }
-    const r = horizontalMirrorSelection(notes, selectedItems, { beatDisplay: 4 });
-    if (r.changed) handleNotesChange(r.notes);
-  }, [notes, selectedItems, handleNotesChange]);
+    setEditingState(prev => replaceTopNotesState(prev, newNotes));
+  }, []);
 
   const value = useMemo<EditingContextValue>(() => ({
     notes,
@@ -183,12 +146,9 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     setSelectedItems,
     setClipboard,
     handleNotesChange,
+    replaceTopNotes,
     undo,
     redo,
-    copy,
-    cut,
-    deleteSelected,
-    mirror,
     chartCodeFidelity,
     applyChartCodeToCanvas,
     setReadonlyGate,
@@ -203,12 +163,9 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     setSelectedItems,
     setClipboard,
     handleNotesChange,
+    replaceTopNotes,
     undo,
     redo,
-    copy,
-    cut,
-    deleteSelected,
-    mirror,
     chartCodeFidelity,
     applyChartCodeToCanvas,
     setReadonlyGate,

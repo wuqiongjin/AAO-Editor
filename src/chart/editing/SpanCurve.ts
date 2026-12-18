@@ -13,7 +13,7 @@ import type { ConnectionNote, SlideNote, LongNote, SpanEasingParam, SpanParam, S
 import { trueBeat } from './ChartEndBounds';
 import { slideSpans, regionIdentity, type ConnSpan } from './SlideSegments';
 import { easing, type CurvePrecision } from './Easing';
-import { bakeTemplateParam, mirrorTemplateExtra, shapeTemplateById, templateSupportsMirror } from './ShapeTemplates';
+import { bakeTemplateParam, mirrorTemplateExtra, positiveOrOne, relativeChordOffset, resolveTemplateExtra, shapeTemplateById, templateFillsBothSides, templateSupportsMirror, templateSupportsSpanApply, TEMPLATE_AMPLITUDE, type SpanApplyMode } from './ShapeTemplates';
 
 /** 连接点真实拍位（复用 `ChartEndBounds.trueBeat`：负 `subBeat` 归 0，且防护 `beatDisplay <= 0`） */
 export function connTrueBeat(conn: { beat: number; subBeat?: number }, beatDisplay: number): number {
@@ -205,15 +205,17 @@ export function buildPenSlide(
  * 对滑条**选中的逻辑段**应用同一参数（issue 279：曲线工具按选区精确粒度重烘焙）。
  * 未选中的段**原样保留**（含段内既有 hidden 与 `spanParams`）；
  * 选中段的 hidden 重新烘焙、参数覆盖写入。一次扫描完成，禁止在循环内重复调用 `regenerateSpan`。
+ * `mode` = 既有段三态（issue 294，缺省 `replace`）。
  */
 export function applyParamToSelectedSpans(
   slide: SlideNote | LongNote,
   ordinals: ReadonlySet<number>,
   param: SpanParam,
   beatDisplay: number,
+  mode: SpanApplyMode = 'replace',
 ): SlideNote | LongNote {
   if (ordinals.size === 0) return slide;
-  return applyParamToSpans(slide, (ordinal) => ordinals.has(ordinal), param, beatDisplay);
+  return applyParamToSpans(slide, (ordinal) => ordinals.has(ordinal), param, beatDisplay, mode);
 }
 
 /**
@@ -241,8 +243,9 @@ function applyParamToSpans(
   shouldApply: (ordinal: number) => boolean,
   param: SpanParam,
   beatDisplay: number,
+  mode: SpanApplyMode = 'replace',
 ): SlideNote | LongNote {
-  return rebuildSpans(slide, (ordinal) => (shouldApply(ordinal) ? param : undefined), beatDisplay);
+  return rebuildSpans(slide, (ordinal) => (shouldApply(ordinal) ? param : undefined), beatDisplay, mode);
 }
 
 /**
@@ -264,12 +267,14 @@ function rebuildSpans(
   slide: SlideNote | LongNote,
   paramForOrdinal: (ordinal: number) => SpanParam | undefined,
   beatDisplay: number,
+  mode: SpanApplyMode = 'replace',
 ): SlideNote | LongNote {
   const conns = slide.connections;
   const spans = slideSpans(conns);
   if (spans.length === 0) return slide;
   const out: ConnectionNote[] = [];
   const bySpan = { ...effectiveSpanParams(slide) };
+  let mutated = false;
   let cursor = 0;
   for (let ordinal = 0; ordinal < spans.length; ordinal++) {
     const sp = spans[ordinal]!;
@@ -280,46 +285,195 @@ function rebuildSpans(
       const to = conns[sp.end]!;
       const fromBeat = connTrueBeat(from, beatDisplay);
       const toBeat = connTrueBeat(to, beatDisplay);
-      if (toBeat > fromBeat) out.push(...bakeSpanPoints(from, to, fromBeat, toBeat, param));
-      bySpan[ordinal] = param;
+      const middle = conns.slice(sp.start + 1, sp.end);
+      const spanHasLength = toBeat > fromBeat;
+      const baked = spanHasLength
+        ? bakeSpanByApplyMode(from, to, fromBeat, toBeat, param, middle, mode, beatDisplay)
+        : null;
+      if (!spanHasLength) {
+        // 零跨度段：替换沿用现行口径（只写段参数、丢弃失效 hidden）；沿线/填充无事发生原样保留
+        if (mode === 'replace') {
+          bySpan[ordinal] = param;
+          mutated = true;
+        } else {
+          for (let i = sp.start + 1; i < sp.end; i++) out.push(conns[i]!);
+        }
+      } else if (baked === null) {
+        // 「填充」遇到完全贴弦的原段：无事发生，整段（含原参数）原样保留
+        for (let i = sp.start + 1; i < sp.end; i++) out.push(conns[i]!);
+      } else {
+        out.push(...baked);
+        mutated = true;
+        // 「沿线 / 填充」产物退化为自由段；「替换」维持现行覆盖重烘焙并写入段参数
+        if (mode === 'replace') bySpan[ordinal] = param;
+        else delete bySpan[ordinal];
+      }
     } else {
       for (let i = sp.start + 1; i < sp.end; i++) out.push(conns[i]!);
     }
     cursor = sp.end;
   }
   for (let i = cursor; i < conns.length; i++) out.push(conns[i]!);
+  if (!mutated) return slide;
+  const hasParams = Object.keys(bySpan).length > 0;
   return {
     ...slide,
     connections: out,
-    spanParams: { visibleCount: countVisibleNodes(out), bySpan },
+    spanParams: hasParams ? { visibleCount: countVisibleNodes(out), bySpan } : undefined,
   };
+}
+
+/**
+ * 既有段轨迹在给定归一化拍位处的 lane 采样（issue 294）：
+ * 单调双指针单趟扫描 $O(N_{\text{old}} + M)$。旧点 beat 非单调（代码导入的异常点序）时
+ * 回落按 beat 稳定排序再采（与 `displayConnections` 的投影口径一致）；同拍点取数组序最后一个。
+ */
+export function sampleLaneProfile(
+  from: { beat: number; lane: number; subBeat?: number },
+  middle: readonly ConnectionNote[],
+  to: { beat: number; lane: number; subBeat?: number },
+  ratios: readonly number[],
+  beatDisplay: number,
+): number[] {
+  const fromBeat = connTrueBeat(from, beatDisplay);
+  const toBeat = connTrueBeat(to, beatDisplay);
+  if (!(toBeat > fromBeat)) return ratios.map(() => from.lane);
+  const pts: { beat: number; lane: number }[] = [
+    { beat: fromBeat, lane: from.lane },
+    ...middle.map((p) => ({ beat: connTrueBeat(p, beatDisplay), lane: p.lane })),
+    { beat: toBeat, lane: to.lane },
+  ];
+  let monotonic = true;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i]!.beat < pts[i - 1]!.beat) {
+      monotonic = false;
+      break;
+    }
+  }
+  if (!monotonic) pts.sort((a, b) => a.beat - b.beat);
+  const out: number[] = [];
+  let j = 1;
+  for (const t of ratios) {
+    const b = clamp(fromBeat + t * (toBeat - fromBeat), fromBeat, toBeat);
+    while (j < pts.length - 1 && pts[j]!.beat <= b) j++;
+    if (b <= fromBeat) {
+      out.push(from.lane);
+      continue;
+    }
+    const prev = pts[j - 1]!;
+    const cur = pts[j]!;
+    const w = cur.beat - prev.beat;
+    out.push(w > 0 ? prev.lane + ((cur.lane - prev.lane) * (b - prev.beat)) / w : cur.lane);
+  }
+  return out;
+}
+
+/** 采样点列的最大 |off|：把模板波归一化为 $u(t) \in [0,1]$（「填充」的单侧口径） */
+function templateWavePeak(points: readonly { off: number }[]): number {
+  let peak = 0;
+  for (const p of points) peak = Math.max(peak, Math.abs(p.off));
+  return peak;
+}
+
+/**
+ * 按既有段作用方式生成段内 hidden（issue 294 三态统一入口）。
+ * @returns `null` = 「填充」遇到完全贴弦的原段，无事发生（调用方原样保留该段）
+ */
+function bakeSpanByApplyMode(
+  from: ConnectionNote,
+  to: ConnectionNote,
+  fromBeat: number,
+  toBeat: number,
+  param: SpanParam,
+  middle: readonly ConnectionNote[],
+  mode: SpanApplyMode,
+  beatDisplay: number,
+): ConnectionNote[] | null {
+  if (mode === 'replace' || param.kind !== 'template') {
+    return bakeSpanPoints(from, to, fromBeat, toBeat, param);
+  }
+  const tp = shapeTemplateById(param.templateId);
+  if (!tp || !templateSupportsSpanApply(tp)) {
+    return bakeSpanPoints(from, to, fromBeat, toBeat, param);
+  }
+  const span = toBeat - fromBeat;
+  const extra = resolveTemplateExtra(tp, param.extra);
+  const pts = tp.sample
+    ? tp.sample(span, param.precision ?? 16, param.densityScale ?? 1, extra)
+    : tp.points;
+  if (pts.length === 0) return [];
+  const lanes = sampleLaneProfile(from, middle, to, pts.map((p) => p.t), beatDisplay);
+  const mapBeat = (t: number) => clamp(fromBeat + t * span, fromBeat, toBeat);
+
+  if (mode === 'along') {
+    // 沿线：原轨迹 = 弯曲中心线，模板相对弦偏移（含幅度 / 包络 / 基线）等宽叠上去
+    const ampScale = positiveOrOne(param.amplitudeScale);
+    const mirrored = !!param.mirrored;
+    return pts.map(({ t, off, env }, i) => ({
+      beat: mapBeat(t),
+      lane: clamp(
+        lanes[i]! + TEMPLATE_AMPLITUDE * ampScale * relativeChordOffset(off, mirrored, tp, extra, t, env),
+        0,
+        6,
+      ),
+      hidden: true as const,
+    }));
+  }
+
+  // 填充：原轨迹相对直弦的带符号偏离 = 外轮廓；显式忽略幅度与包络（外轮廓已由原曲线 1:1 决定）。
+  // 注意：这里的 baseline 语义与烘焙期 `relativeChordOffset` 的内侧基线不同（ADR-0009 §2.3 定的
+  // 「贴边单侧 1:1 / 居中双侧 ±|E|」过渡），故不复用那条公式。
+  const baseline = clamp(typeof extra.baseline === 'number' ? extra.baseline : 0, -100, 100) / 100;
+  const bothSides = templateFillsBothSides(tp);
+  const peak = templateWavePeak(pts);
+  const sign = param.mirrored ? -1 : 1;
+  let changed = false;
+  const out = pts.map(({ t, off }, i) => {
+    const chord = from.lane + (to.lane - from.lane) * t;
+    const dev = lanes[i]! - chord;
+    if (Math.abs(dev) > 1e-9) changed = true;
+    const offset = bothSides
+      // 双侧：居中 0% 绕弦对称贴合 ±|E|；贴边 ±100% 单侧 1:1 贴合「弦 ↔ 原曲线」
+      ? dev * (baseline + (1 - Math.abs(baseline)) * (off < 0 ? -1 : 1) * sign)
+      // 单侧：按归一化波 u(t) ∈ [0,1] 从弦映射到原曲线
+      : dev * (peak > 0 ? Math.abs(off) / peak : 0);
+    return { beat: mapBeat(t), lane: clamp(chord + offset, 0, 6), hidden: true as const };
+  });
+  return changed ? out : null;
 }
 
 /**
  * 对既有滑条的某个段**重新应用**缓动参数（就地编辑/换缓动的唯一写路径，ADR-0009 §2 三来源切换）：
  * 清掉段内既有 hidden 点 → 按 param 重烘焙 → 记录参数（护栏计数取重烘焙后的可见数，不变）。
+ * `mode` = 既有段三态（issue 294，缺省 `replace`；`along` / `fill` 产物清参退自由段）。
  */
 export function regenerateSpan(
   slide: SlideNote | LongNote,
   spanOrdinal: number,
   param: SpanParam,
   beatDisplay: number,
+  mode: SpanApplyMode = 'replace',
 ): SlideNote | LongNote {
-  const conns = slide.connections;
-  const sp = slideSpans(conns)[spanOrdinal];
-  if (!sp) return slide;
-  const from = conns[sp.start]!;
-  const to = conns[sp.end]!;
-  const fromBeat = connTrueBeat(from, beatDisplay);
-  const toBeat = connTrueBeat(to, beatDisplay);
-  const baked = toBeat > fromBeat ? bakeSpanPoints(from, to, fromBeat, toBeat, param) : [];
-  const connections = [...conns.slice(0, sp.start + 1), ...baked, ...conns.slice(sp.end)];
-  const bySpan = { ...effectiveSpanParams(slide), [spanOrdinal]: param };
-  return {
-    ...slide,
-    connections,
-    spanParams: { visibleCount: countVisibleNodes(connections), bySpan },
-  };
+  return applyTemplateToSpan(slide, spanOrdinal, param, mode, beatDisplay);
+}
+
+/**
+ * 既有段应用当前模板（issue 294 三态统一入口）：
+ * - `replace`：现行覆盖重烘焙并写入段参数；
+ * - `along`：以该段当前轨迹为中心线叠加当前模板相对弦偏移，产物清参退化为自由段；
+ * - `fill`：以该段当前轨迹相对直弦的偏离为外轮廓 1:1 填充，产物清参退化为自由段
+ *   （显式忽略幅度与包络；原段完全贴弦时无事发生，返回**原引用**）。
+ * 段序数不存在 / 滑条无逻辑段 → 原引用。
+ */
+export function applyTemplateToSpan(
+  slide: SlideNote | LongNote,
+  spanOrdinal: number,
+  param: SpanParam,
+  mode: SpanApplyMode,
+  beatDisplay: number,
+): SlideNote | LongNote {
+  if (!slideSpans(slide.connections)[spanOrdinal]) return slide;
+  return rebuildSpans(slide, (ordinal) => (ordinal === spanOrdinal ? param : undefined), beatDisplay, mode);
 }
 
 /**

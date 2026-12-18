@@ -17,6 +17,9 @@ import { timeMirrorSelection, verticalMirrorTargets, type MirrorMode } from './T
 
 export type { MirrorMode } from './TimeMirror';
 import { buildPatternPastePayload, type PatternPasteRequest } from '../../patterns/paste';
+import { resolvePasteWarning, type PasteWarningKey, type PasteWarningNotice } from './PasteWarning';
+export type { PasteWarningKey } from './PasteWarning';
+import type { CurveApplyTarget } from './CurveApplySession';
 import { curveBoxOps, curveToolClickOps, type CurveConfig, type CurveDraft } from './CurveTool';
 // 对象视图目标（issue 59 §4）在 NoteCodeOps 定义（回写走同一类型），转出供 op 与调用方使用
 import { noteCodeTargetForHit, type NoteCodeTarget } from './NoteCodeOps';
@@ -49,14 +52,20 @@ export interface MirrorContext {
 }
 
 export type MatrixOp =
-  | { t: 'setNotes'; notes: ChartNote[] }          // handleNotesChange（单快照）
+  | {
+      t: 'setNotes';
+      notes: ChartNote[];
+      /** issue 294：仅由曲线工具既有段重烘焙（单段单击 / 非组合选区批量）显式携带，杜绝误判镜像/删段等操作 */
+      curveApplyTargets?: CurveApplyTarget[];
+    } // handleNotesChange（单快照）
   | { t: 'setSelection'; items: SelectionItem[] }  // setSelectedItems
   | { t: 'setClipboard'; notes: ChartNote[] }      // setClipboard
   | { t: 'setSlideBuffer'; point: SlidePoint | null }
   | { t: 'setCurveBuffer'; draft: CurveDraft | null } // issue 09 S2：曲线草稿（组件侧 state，不入历史）
   | { t: 'openBpmEditor'; beat: number; value: string } // §5 就地编辑
   | { t: 'openNoteCode'; target: NoteCodeTarget }        // issue 59 §3：打开该音符/结点的代码弹窗
-  | { t: 'openBpmGroupCode'; memberIndexes: number[] };  // issue 264：打开同位BPM 视图
+  | { t: 'openBpmGroupCode'; memberIndexes: number[] }   // issue 264：打开同位BPM 视图
+  | { t: 'toast'; key: PasteWarningKey; tone: PasteWarningNotice['tone'] }; // issue 304：粘贴越界 / 含 BPM 风险提示
 
 const isKeyTool = (tool: MatrixTool): tool is 'single' | 'flick' | 'skill' | 'ldirectional' | 'rdirectional' =>
   tool === 'single' || tool === 'flick' || tool === 'skill' || tool === 'ldirectional' || tool === 'rdirectional';
@@ -225,6 +234,8 @@ export interface ClickInput {
   pastePattern?: PatternPasteRequest | null;
   /** 谱面末端（ADR-0005 §5）；issue 73：粘贴按**整组**校验末端，与放置同口径 */
   chartEndBeat: number;
+  /** issue 305：显式谱面总时长（秒）；传入时粘贴越界按落子后秒域与区间峰值校验 */
+  chartLengthSeconds?: number;
   /** 子拍细分（subBeat 的单位分母）；粘贴的末端校验需要它折算真实拍位 */
   beatDisplay: number;
   /** 当前选区（issue 88 / 254）：命中 ∈ 选区或被子件所属的整条 `{kind:'note'}` 覆盖 → 整片；否则只作用被点那一个 */
@@ -242,7 +253,7 @@ export interface ClickInput {
 
 /** §2 单击矩阵（工具族行 × 音符/空白列）；指针行不走此函数（指针行在画布侧 selectItemAtPoint） */
 export function clickOps(input: ClickInput): MatrixOp[] {
-  const { tool, notes, hit, pos, slideBuffer, lastBpm, clipboard, pastePattern, chartEndBeat, beatDisplay, selectedItems } = input;
+  const { tool, notes, hit, pos, slideBuffer, lastBpm, clipboard, pastePattern, chartEndBeat, chartLengthSeconds, beatDisplay, selectedItems } = input;
   const mirror = input.mirror ?? null;
   // §2 原则 6：**非指针态单击画布 = 新意图 → 清空选区**，与落点是否合法、动作是否生效无关
   // （含"点轨道外/谱面末端外"这种非法落点：动作按 §1 无事发生，但选中态照样取消——
@@ -314,14 +325,20 @@ export function clickOps(input: ClickInput): MatrixOp[] {
     if (payload.length === 0) return [clearSel]; // 空剪贴板 / 空片段：只清选区
     // 选区 = 实际写入/改动的下标（重叠替换与拆条会让下标不连续，不能用 newStartIndex+i）
     const { newNotes, written, rejected } = pasteChartNotes(notes, payload, pos.beat, pos.lane,
-      { chartEndBeat, beatDisplay });
-    // issue 73：整组越出谱面末端 → 拒绝整组（只清选区，不写谱面）
+      { chartEndBeat, beatDisplay, chartLengthSeconds });
+    // issue 73 / 304：整组越出谱面末端 → 拒绝整组（清选区，不写谱面，弹越界提示）
+    if (rejected === 'past-end') {
+      return [clearSel, { t: 'toast', key: 'pasteToast.pastEnd', tone: 'warn' }];
+    }
     if (rejected) return [clearSel];
     // BPM / System 不进选区（issue 71）：剪贴板里本来就没有它们，但片段粘贴会把 BPM 一起写进去
     const items = written
       .filter(i => isSelectableNote(newNotes[i]))
       .map(i => ({ kind: 'note' as const, noteIndex: i }));
-    return [{ t: 'setNotes', notes: newNotes }, { t: 'setSelection', items }];
+    const ops: MatrixOp[] = [{ t: 'setNotes', notes: newNotes }, { t: 'setSelection', items }];
+    const toast = resolvePasteWarning(notes, newNotes, written, pos.beat, beatDisplay);
+    if (toast) ops.push({ t: 'toast', key: toast.key, tone: toast.tone });
+    return ops;
   }
   if (tool === 'noteCode') {
     // §3「音符代码」：点音符 = 打开该音符/结点的代码（点击优先于选区，粒度沿用 findItemAt）；
@@ -407,7 +424,9 @@ export function boxSelectOps(
   // （issue 279：≥2 来源先组合并保参，未选中既有段保形保参）
   // （配置/beatDisplay 缺席时兜底退回纯组合，与 S2 口径一致）
   if (tool === 'curve') {
-    if (curveConfig && beatDisplay !== undefined) return curveBoxOps(notes, items, curveConfig, beatDisplay);
+    if (curveConfig && beatDisplay !== undefined) {
+      return curveBoxOps(notes, items, curveConfig, beatDisplay);
+    }
     return combineOps(notes, items);
   }
   if (tool === 'delete') {

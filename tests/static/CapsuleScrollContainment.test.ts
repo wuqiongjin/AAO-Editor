@@ -48,10 +48,16 @@ describe('basic-editor 246 · 曲线选项胶囊高度上限与滚动封口', ()
 
   it('262 · 经典滚动条补偿只在 gate class 下生效，且安装先于 React 渲染', () => {
     const grid = rule(PANEL_CSS, '.ccp__grid');
+    expect(grid).toMatch(/grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/);
     expect(grid).toMatch(/overflow-y:\s*auto/);
     expect(grid).toMatch(/max-height:\s*228px/);
     expect(grid).not.toMatch(/(?:^|;)\s*height\s*:/);
     expect(grid).not.toMatch(/scrollbar-gutter/);
+
+    const card = cssRuleBodyExact(readStripped(PANEL_CSS), '.ccp__card,\n.ccp__easing-card')
+      ?? readStripped(PANEL_CSS).match(/\.ccp__card,\s*\.ccp__easing-card\s*\{([^}]*)\}/)?.[1]
+      ?? '';
+    expect(card).toMatch(/min-width:\s*0/);
 
     const gated = rule(PANEL_CSS, 'html.has-classic-scrollbar .ccp__grid');
     expect(gated).toMatch(/scrollbar-gutter:\s*stable\s*;/);

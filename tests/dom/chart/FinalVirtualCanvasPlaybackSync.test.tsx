@@ -28,13 +28,22 @@ stubPageShellEnv();
 const SURFACE = { w: 750, h: 900 };
 const BEAT_DISPLAY = 4;
 
-function setupCanvas(initialNotes: ChartNote[], initialTool: Parameters<ReturnType<typeof useUI>['setArmedTool']>[0] = null) {
+function setupCanvas(
+  initialNotes: ChartNote[],
+  initialTool: Parameters<ReturnType<typeof useUI>['setArmedTool']>[0] = null,
+  extra?: {
+    onScrollChange?: (scrollY: number, virtualHeight: number) => void;
+    scrollHostEl?: HTMLDivElement | null;
+    judgeLineOffsetY?: number;
+  },
+) {
   const geometry = new ChartGeometry(
     initialNotes.filter((n): n is Extract<ChartNote, { type: 'BPM' }> => n.type === 'BPM'),
     { endBeat: 100 },
     SURFACE,
   );
   const canvasRef = createRef<FinalVirtualCanvasHandle>();
+  const scrollHostRef = { current: extra?.scrollHostEl ?? null };
   let editing!: ReturnType<typeof useEditing>;
   let ui!: ReturnType<typeof useUI>;
   let codeEditor!: ReturnType<typeof useChartCodeEditor>;
@@ -49,6 +58,9 @@ function setupCanvas(initialNotes: ChartNote[], initialTool: Parameters<ReturnTy
         projectId="p-286"
         geometry={geometry}
         surface={SURFACE}
+        scrollHostRef={scrollHostRef}
+        onScrollChange={extra?.onScrollChange}
+        judgeLineOffsetY={extra?.judgeLineOffsetY}
         active
       />
     );
@@ -103,6 +115,7 @@ function setupCanvas(initialNotes: ChartNote[], initialTool: Parameters<ReturnTy
     getClipboard: () => editing.clipboard,
     getCodeTarget: () => codeEditor.target,
     closeCode: () => codeEditor.close(),
+    getUi: () => ui,
   };
 }
 
@@ -255,5 +268,80 @@ describe('issue 286 #3 / #6 · FinalVirtualCanvas 播放态 hover/执行键视�
     });
     expect(h.getNotes().some((n) => n.type === 'Single' && n.lane === 4 && n.beat === 3)).toBe(false);
     expect(h.getNotes()).toContainEqual({ type: 'Single', lane: 2, beat: 2, subBeat: 0 });
+  });
+
+  it('issue 301 · 播放中画布非 Ctrl 滚轮被拦截不改 scrollHost，缩放时 onScrollChange 上报实时 scrollYRef 且补偿判定线偏移', () => {
+    const hostEl = document.createElement('div');
+    let hostScrollTop = 500;
+    Object.defineProperty(hostEl, 'clientHeight', { configurable: true, get: () => SURFACE.h });
+    Object.defineProperty(hostEl, 'scrollTop', {
+      configurable: true,
+      get: () => hostScrollTop,
+      set: (v: number) => { hostScrollTop = v; },
+    });
+
+    const onScrollChange = vi.fn();
+    const h = setupCanvas([{ type: 'BPM', beat: 0, bpm: 120 }], null, {
+      onScrollChange,
+      scrollHostEl: hostEl,
+      judgeLineOffsetY: 180,
+    });
+
+    const liveScrollY = h.initialScrollY - 2400;
+    act(() => {
+      h.canvasRef.current!.setPlaybackActive?.(true);
+      h.canvasRef.current!.setScrollY(liveScrollY, 'playback');
+    });
+    onScrollChange.mockClear();
+
+    // 1) 播放中 Shift+滚轮（原本会走 applyChartWheelScroll 写 host.scrollTop）与普通滚轮均被 preventDefault 拦截
+    const shiftWheel = new WheelEvent('wheel', { deltaY: 120, shiftKey: true, bubbles: true, cancelable: true });
+    h.canvasEl.dispatchEvent(shiftWheel);
+    expect(shiftWheel.defaultPrevented).toBe(true);
+    expect(hostScrollTop).toBe(500);
+
+    const plainWheel = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+    h.canvasEl.dispatchEvent(plainWheel);
+    expect(plainWheel.defaultPrevented).toBe(true);
+    expect(hostScrollTop).toBe(500);
+
+    // 2) 播放中 Ctrl+滚轮缩放：照常生效，judgeLineOffsetY>0 时同步补偿 scrollYRef，且 onScrollChange 上报实时值而非开播前旧值
+    const beforeScale = h.canvasRef.current!.getLiveScroll!().effectiveScale;
+    act(() => {
+      const ctrlWheel = new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true });
+      h.canvasEl.dispatchEvent(ctrlWheel);
+      expect(ctrlWheel.defaultPrevented).toBe(true);
+    });
+    const afterLive = h.canvasRef.current!.getLiveScroll!();
+    expect(afterLive.effectiveScale).toBeGreaterThan(beforeScale);
+    const expectedLiveY = liveScrollY + 180 * (1 / afterLive.effectiveScale - 1 / beforeScale);
+    expect(afterLive.scrollY).toBeCloseTo(expectedLiveY, 6);
+    expect(onScrollChange).toHaveBeenCalled();
+    const lastReport = onScrollChange.mock.calls[onScrollChange.mock.calls.length - 1]!;
+    expect(lastReport[0]).toBeCloseTo(expectedLiveY, 6);
+    expect(Math.abs(lastReport[0] - h.initialScrollY)).toBeGreaterThan(1000);
+  });
+
+  it('issue 301 · 暂停态顶栏缩放（ui.scale 通路）同样锚定判定线：scrollY 按 dOff 同步位移并上报新值', () => {
+    const onScrollChange = vi.fn();
+    const h = setupCanvas([{ type: 'BPM', beat: 0, bpm: 120 }], null, {
+      onScrollChange,
+      judgeLineOffsetY: 180,
+    });
+
+    const before = h.canvasRef.current!.getLiveScroll!();
+    // 缩小一档（保证不受 fitScale 钳制影响，必然产生真实缩放）
+    const requested = before.effectiveScale * 0.85;
+    onScrollChange.mockClear();
+    act(() => { h.getUi().setScale(requested); });
+
+    const after = h.canvasRef.current!.getLiveScroll!();
+    expect(after.effectiveScale).toBeLessThan(before.effectiveScale);
+    // 与 Ctrl+滚轮同一条判定线锚定公式：判定线处内容不动，scrollY 必然位移
+    const expectedY = before.scrollY + 180 * (1 / after.effectiveScale - 1 / before.effectiveScale);
+    expect(after.scrollY).toBeCloseTo(expectedY, 4);
+    expect(Math.abs(after.scrollY - before.scrollY)).toBeGreaterThan(1);
+    const last = onScrollChange.mock.calls[onScrollChange.mock.calls.length - 1]!;
+    expect(last[0]).toBeCloseTo(expectedY, 4);
   });
 });

@@ -12,9 +12,11 @@ import { t } from '../../i18n';
 import CurveConfigPanel from './CurveConfigPanel';
 import { MiniEasingSvg, MiniTemplateSvg } from './CurveMiniSvg';
 import { curveConfigSummary } from './curveLabels';
+import { useIsCurveApplyFillActive } from '../../chart/editing/curveApplyStore';
 import { useCapsuleMaxHeight } from './useCapsuleMaxHeight';
 import { useCapsuleWheelContainment } from './useCapsuleWheelContainment';
 import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
+import { useSuppressEnterAnimOnPlay } from '../../ui/useSuppressEnterAnimOnPlay';
 import './CanvasCapsule.css';
 import './CurveOptionsCapsule.css';
 
@@ -81,6 +83,7 @@ function TemplateParamModeSeg({
 export default memo(function CurveOptionsCapsule() {
   const { armedTool, curveConfig, setCurveConfig } = useUI();
   const { settings, setCurveCapsuleOpen } = useConfig();
+  const fillActive = useIsCurveApplyFillActive();
   const visible = armedTool === 'curve';
   const open = settings.layout.curveCapsuleOpen;
   const rootRef = useRef<HTMLDivElement>(null);
@@ -90,6 +93,7 @@ export default memo(function CurveOptionsCapsule() {
   const toggle = useCallback(() => setCurveCapsuleOpen(!open), [open, setCurveCapsuleOpen]);
   useCapsuleMaxHeight(rootRef, visible);
   useCapsuleWheelContainment(rootRef, visible);
+  useSuppressEnterAnimOnPlay(rootRef, visible);
 
   // 即使胶囊首次挂载时就已处于展开态，也要对隐藏的子页签（如形状模板 / 缓动）完成分帧预热，
   // 且用户中途切入工具或切换页签时保留可见态并仅补预热剩余 `[hidden]` 子页签。
@@ -150,7 +154,11 @@ export default memo(function CurveOptionsCapsule() {
         </CapsuleToggle>
       )}
       <div ref={bodyRef} className="ccap__body coc__body" role="group" aria-label={t('curve.title')} hidden={!open}>
-        <CurveConfigPanel config={curveConfig} onChange={setCurveConfig} />
+        <CurveConfigPanel
+          config={curveConfig}
+          onChange={setCurveConfig}
+          fillDimmed={fillActive}
+        />
       </div>
     </div>
   );

@@ -170,6 +170,8 @@ export default function HelpHint({ text, placement = 'up', active = true }: {
 
   return (
     <span className="dialog-field__label-left" ref={wrapRef}>
+      {/* 票 291：全局 TooltipLayer 跳过本钮的自绘气泡（已有点击气泡，避免双弹）；
+          原生 title 仍会被摘除，避免悬停时冒出 OS 灰框 */}
       <button
         ref={btnRef}
         type="button"
@@ -177,6 +179,7 @@ export default function HelpHint({ text, placement = 'up', active = true }: {
         title={text}
         aria-label={text}
         aria-expanded={open}
+        data-tooltip="off"
         onClick={() => setOpen((v) => !v)}
       >
         <CircleHelp size={13} />
@@ -184,7 +187,7 @@ export default function HelpHint({ text, placement = 'up', active = true }: {
       {open && createPortal(
         <span
           ref={popoverRef}
-          className={`dialog-field__popover is-portaled${resolvedLayout.placement === 'down' ? ' is-below' : ''}`}
+          className={`dialog-field__popover is-portaled ui-tooltip${resolvedLayout.placement === 'down' ? ' is-below' : ''}`}
           style={popoverStyle}
           role="tooltip"
         >

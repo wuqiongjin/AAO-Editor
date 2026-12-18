@@ -610,13 +610,55 @@ describe('issue 49 · 谱面域预检（width 值域，上传前硬拦）', () =
     expect(precheck.chartIssues[0]).toMatchObject({ noteIndex: 3, field: 'width' });
   });
 
-  it('precheckPublish：width 1/2/3 放行；越界 lane 不进规则集（在野反例，平台收）', () => {
+  it('precheckPublish：width 1/2/3 与 hidden 小数 lane ∈ [-0.5, 6.5] 放行（794 张语料 0 误伤）', () => {
     for (const width of [1, 2, 3]) {
       const precheck = precheckPublish(makeInput({
-        chartCode: [bpm0, { type: 'Directional', beat: 4, lane: 6.5, direction: 'Right', width }] as never,
+        chartCode: [
+          bpm0,
+          { type: 'Directional', beat: 4, lane: 3, direction: 'Right', width },
+          {
+            type: 'Slide',
+            connections: [
+              { beat: 5, lane: 1 },
+              { beat: 5.5, lane: -0.5, hidden: true },
+              { beat: 6, lane: 2.35, hidden: true },
+              { beat: 6.5, lane: 6.5, hidden: true },
+              { beat: 7, lane: 4 },
+            ],
+          },
+        ] as never,
       }));
       expect(precheck.chartIssues, String(width)).toEqual([]);
     }
+  });
+
+  it('precheckPublish & publishChart：拦截非 hidden 小数 lane 与任意 lane ∉ [-0.5, 6.5]（含 Slide 结点）', async () => {
+    const precheck = precheckPublish(makeInput({
+      chartCode: [
+        bpm0,
+        { type: 'Single', beat: 2, lane: 2.5 },
+        {
+          type: 'Slide',
+          connections: [
+            { beat: 4, lane: 1 },
+            { beat: 4.5, lane: -0.51, hidden: true },
+            { beat: 5, lane: 6.51, hidden: true },
+            { beat: 6, lane: 3 },
+          ],
+        },
+      ] as never,
+    }));
+    expect(precheck.chartIssues.map((i) => ({ noteIndex: i.noteIndex, connIndex: i.connIndex, field: i.field, beat: i.beat }))).toEqual([
+      { noteIndex: 1, connIndex: undefined, field: 'lane', beat: 2 },
+      { noteIndex: 2, connIndex: 1, field: 'lane', beat: 4.5 },
+      { noteIndex: 2, connIndex: 2, field: 'lane', beat: 5 },
+    ]);
+
+    const { outcome, requests } = await run({}, makeInput({
+      chartCode: [bpm0, { type: 'Single', beat: 2, lane: 2.5 }] as never,
+    }));
+    expect(outcome).toMatchObject({ ok: false, failure: 'chart-invalid', chartIssues: [expect.objectContaining({ noteIndex: 1, field: 'lane', beat: 2 })] });
+    expect(requests).toEqual([]);
   });
 
   it('publishChart：width 5 → chart-invalid 带明细，custom 渠道连音频都不传（零网络）', async () => {

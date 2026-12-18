@@ -66,7 +66,7 @@
   display: none;
 }
 
-:root[data-ws-playing="true"] .bsc__pop {
+.bsc__pop[data-no-enter-anim="true"] {
   animation: none;
 }
 

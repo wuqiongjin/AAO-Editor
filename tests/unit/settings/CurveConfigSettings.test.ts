@@ -34,6 +34,7 @@ describe('issue 114 · 曲线配置持久化到 settings.curve', () => {
       templateScale: 1,
       templateDensity: 1,
       templateBaseline: 0,
+      templateEnvelope: 'flat',
       templateCategory: 'all',
       lastTemplateId: 's-curve',
     });
@@ -95,6 +96,7 @@ describe('issue 114 · 曲线配置持久化到 settings.curve', () => {
       templateScale: 2.35,
       templateDensity: 3.5,
       templateBaseline: 0,
+      templateEnvelope: 'flat',
       templateCategory: 'all',
       // 242 之前落盘的设置只有 templateId：上次模板按生效模板迁移，别退回 S 形
       lastTemplateId: 'wave',
@@ -179,6 +181,7 @@ describe('issue 114 · 曲线配置持久化到 settings.curve', () => {
         templateScale: 0.5,
         templateDensity: 2,
         templateBaseline: 100,
+        templateEnvelope: 'fade-out',
         templateCategory: 'smooth',
         lastTemplateId: 'arc',
       },
@@ -194,7 +197,7 @@ describe('issue 114 · 曲线配置持久化到 settings.curve', () => {
       precision: 16,
       templateId: 'pulse',
       templateExtras: {
-        pulse: { pulsePos: 999, rogue: 'x' },
+        pulse: { pulsePos: 999, envelope: 'arch', rogue: 'x' },
         step: { stepStyle: 'sharp' },
         arc: { bogus: 1 },
         ghost: { foo: 'bar' },

@@ -24,6 +24,7 @@ const chartInfoDialog = readStripped('src/project/ui/ChartInfoDialog.tsx');
 const difficultyLevelField = readStripped('src/project/ui/DifficultyLevelField.tsx');
 const difficultyLevelFieldCss = readStripped('src/project/ui/DifficultyLevelField.css');
 const codeModal = readStripped('src/chart/components/code-editor/ChartCodeEditorModal.tsx');
+const codeMirrorBox = readStripped('src/chart/components/code-editor/CodeMirrorBox.tsx');
 const codeModalCss = readStripped('src/chart/components/code-editor/ChartCodeEditorModal.css');
 const toast = readStripped('src/ui/Toast.tsx');
 const patternImportDialogCss = readStripped('src/pages/workspace/PatternImportDialog.css');
@@ -56,6 +57,7 @@ const DIALOG_SOURCES: [string, string][] = [
   ['project/ui/DifficultyLevelField.tsx', difficultyLevelField],
   ['project/ui/DifficultyLevelField.css', difficultyLevelFieldCss],
   ['chart/.../ChartCodeEditorModal.tsx', codeModal],
+  ['chart/.../CodeMirrorBox.tsx', codeMirrorBox],
   ['chart/.../ChartCodeEditorModal.css', codeModalCss],
   ['pages/workspace/PatternImportDialog.css', patternImportDialogCss],
 ];
@@ -85,11 +87,13 @@ describe('issue 16 · 弹窗样式一律走 token', () => {
     expect(uiCss).toMatch(/\.action-btn--danger-solid\s*\{[^}]*var\(--danger-btn\)/);
   });
 
-  it('弹窗有入场动效，且给 reduce-motion 与工作台播放态留了退路', () => {
+  it('弹窗有入场动效，且给 reduce-motion 与工作台播放态入口锁存留了退路', () => {
     expect(uiCss).toMatch(/animation:\s*dialog-in/);
     expect(uiCss).toMatch(/animation:\s*dialog-scrim-in/);
     expect(uiCss).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
-    expect(uiCss).toMatch(/\[data-ws-playing="true"\]\s+\.dialog,\s*:root\[data-ws-playing="true"\]\s+\.dialog__scrim\s*\{[^}]*animation:\s*none/);
+    expect(uiCss).toMatch(/\.dialog__scrim\[data-no-enter-anim="true"\],\s*\.dialog__scrim\[data-no-enter-anim="true"\]\s+\.dialog\s*\{[^}]*animation:\s*none/);
+    expect(uiCss).not.toMatch(/\[data-ws-playing="true"\]\s+\.dialog/);
+    expect(shell).toContain('useSuppressEnterAnimOnPlay');
   });
 
   it('头尾色带（--bg-inset）被面板圆角裁掉：壳必须 overflow: hidden', () => {

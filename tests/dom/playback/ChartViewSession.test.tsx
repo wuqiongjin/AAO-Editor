@@ -231,4 +231,182 @@ describe('architecture-refactor 09 · 谱面视口会话（DOM 不变量行为�
     });
     expect(setScrollY).toHaveBeenLastCalledWith(expect.any(Number), 'scrollbar');
   });
+
+  it('issue 301 #2 · 播放中缩放改变 virtualHeight 时按播放时钟原子同步 scrollTop，绝不回跳到起播旧位置', async () => {
+    let nowSec = 0;
+    const engine = {
+      isPlaying: false,
+      play: vi.fn(async () => {
+        engine.isPlaying = true;
+      }),
+      pause: vi.fn(() => {
+        engine.isPlaying = false;
+      }),
+      seek: vi.fn((s: number) => { nowSec = s; }),
+      tick: vi.fn(),
+      getSeconds: vi.fn(() => nowSec),
+    } as unknown as AudioEngine;
+
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      const { box, host, layout } = mount(30, engine);
+      const content = host.querySelector('.virtual-content') as HTMLElement;
+      Object.defineProperty(host, 'scrollHeight', {
+        configurable: true,
+        get: () => parseFloat(content.style.height) || SCROLL_HEIGHT,
+      });
+
+      // 首次落地置底（t = 0s）
+      const startScrollY = box.session!.scrollModel.maxCanvasScrollY();
+      act(() => { box.session!.onCanvasScrollChange(startScrollY, 1000); });
+      expect(layout.readScrollTop()).toBe(900);
+
+      // 开始播放并推进到中段 t = 15s（恰好 50%）
+      await act(async () => {
+        box.session!.togglePlay();
+        await Promise.resolve();
+      });
+      nowSec = 15;
+      layout.writeScrollTop(450);
+
+      // 模拟播放中缩放导致 virtualHeight 从 1000 变为 1600（即便上报了旧 startScrollY 也不得拽回底部）
+      act(() => {
+        box.session!.onCanvasScrollChange(startScrollY, 1600);
+      });
+      const newMaxScroll = 1600 - CLIENT_HEIGHT; // 1500
+      const expectedMid = box.session!.scrollModel.scrollTargetForSeconds(15, newMaxScroll).scrollTop;
+      expect(layout.readScrollTop()).toBeCloseTo(expectedMid, 4);
+      expect(layout.readScrollTop()).toBeCloseTo(750, 4);
+      expect(layout.readScrollTop()).not.toBeCloseTo(newMaxScroll, 1);
+
+      act(() => { box.session!.stopPlayback(); });
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('issue 301 #1 · 播放中 onScrollbarScroll 零布局读取早退，且非 Ctrl 冒泡滚轮被拦截、Ctrl 滚轮放行', async () => {
+    const engine = {
+      isPlaying: false,
+      play: vi.fn(async () => { engine.isPlaying = true; }),
+      pause: vi.fn(() => { engine.isPlaying = false; }),
+      seek: vi.fn(),
+      tick: vi.fn(),
+      getSeconds: vi.fn(() => 5),
+    } as unknown as AudioEngine;
+
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      const { box, setScrollY, onSecondsChange, host } = mount(30, engine);
+      act(() => { box.session!.onCanvasScrollChange(300, SCROLL_HEIGHT); });
+      await act(async () => {
+        box.session!.togglePlay();
+        await Promise.resolve();
+      });
+
+      const scrollHeightSpy = vi.fn(() => SCROLL_HEIGHT);
+      const clientHeightSpy = vi.fn(() => CLIENT_HEIGHT);
+      Object.defineProperty(host, 'scrollHeight', { configurable: true, get: scrollHeightSpy });
+      Object.defineProperty(host, 'clientHeight', { configurable: true, get: clientHeightSpy });
+      setScrollY.mockClear();
+      onSecondsChange.mockClear();
+
+      // 播放中收到 scroll 事件：直接早退，不读 scrollHeight / clientHeight，不触发 seek
+      act(() => { fireEvent.scroll(host); });
+      expect(scrollHeightSpy).not.toHaveBeenCalled();
+      expect(clientHeightSpy).not.toHaveBeenCalled();
+      expect(setScrollY).not.toHaveBeenCalled();
+      expect(onSecondsChange).not.toHaveBeenCalled();
+
+      // 播放中普通非 Ctrl 滚轮冒泡到滚动宿主 → 被 preventDefault 拦截
+      const plainWheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+      host.dispatchEvent(plainWheel);
+      expect(plainWheel.defaultPrevented).toBe(true);
+
+      // 播放中 Ctrl+滚轮 → 放行供缩放处理，不被宿主吞掉
+      const ctrlWheel = new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true });
+      host.dispatchEvent(ctrlWheel);
+      expect(ctrlWheel.defaultPrevented).toBe(false);
+
+      act(() => { box.session!.stopPlayback(); });
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('issue 301 S3 · 暂停态按住右侧滚动条槽不松手同时开播：临时折叠 .virtual-content 2 帧解除合成器捕获并在恢复后对齐播放位置', async () => {
+    const engine = {
+      isPlaying: false,
+      play: vi.fn(async () => { engine.isPlaying = true; }),
+      pause: vi.fn(() => { engine.isPlaying = false; }),
+      seek: vi.fn(),
+      tick: vi.fn(),
+      getSeconds: vi.fn(() => 15),
+    } as unknown as AudioEngine;
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      const { box, host, layout } = mount(30, engine);
+      const content = host.querySelector('.virtual-content') as HTMLElement;
+      Object.defineProperty(host, 'clientWidth', { configurable: true, get: () => 500 });
+      Object.defineProperty(host, 'offsetWidth', { configurable: true, get: () => 510 });
+      vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({
+        left: 0, top: 0, right: 510, bottom: 100, width: 510, height: 100, x: 0, y: 0, toJSON: () => {},
+      });
+      act(() => { box.session!.onCanvasScrollChange(300, SCROLL_HEIGHT); });
+
+      // 1) 在右侧 10px 滚动条槽内按下（clientX = 505 >= 500）且不松手，立即开播
+      act(() => {
+        fireEvent.mouseDown(host, { clientX: 505, clientY: 50 });
+      });
+      rafQueue.length = 0;
+      await act(async () => {
+        box.session!.togglePlay();
+        await Promise.resolve();
+      });
+
+      // 立即折叠 .virtual-content 并保留 scrollbar-gutter: stable
+      expect(content.style.display).toBe('none');
+      expect(host.style.scrollbarGutter).toBe('stable');
+
+      // 2×rAF 后恢复 .virtual-content，并按当前播放秒（15s / 30s = 50%）同步 scrollTop
+      act(() => {
+        const pending1 = rafQueue.splice(0);
+        pending1.forEach((cb) => cb(16));
+      });
+      expect(content.style.display).toBe('none');
+      act(() => {
+        const pending2 = rafQueue.splice(0);
+        pending2.forEach((cb) => cb(32));
+      });
+      expect(content.style.display).toBe('');
+      expect(host.style.scrollbarGutter).toBe('');
+      expect(layout.readScrollTop()).toBeCloseTo(450, 4);
+
+      act(() => { box.session!.stopPlayback(); });
+
+      // 2) 非滚动条区域按下（画布内 clientX = 200 < 500）开播：不得折叠 .virtual-content
+      act(() => {
+        fireEvent.mouseDown(host, { clientX: 200, clientY: 50 });
+      });
+      await act(async () => {
+        box.session!.togglePlay();
+        await Promise.resolve();
+      });
+      expect(content.style.display).toBe('');
+      act(() => { box.session!.stopPlayback(); });
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
 });

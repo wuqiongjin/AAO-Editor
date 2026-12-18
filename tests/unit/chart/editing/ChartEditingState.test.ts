@@ -5,7 +5,7 @@
 // 「EditingProvider 的改 notes 入口只经本模块」这条接线由 tests/static/ChartCodeFidelityWiring.test.ts 看守。
 import { describe, it, expect } from 'vitest';
 import {
-  createChartEditingState, commitNotes, undoNotes, redoNotes,
+  createChartEditingState, commitNotes, replaceTopNotes, undoNotes, redoNotes,
   applyChartCode, resetChartEditingState, type ChartEditingState,
 } from '@/src/chart/editing/ChartEditingState';
 import {
@@ -87,6 +87,27 @@ describe('05 · 保真 = 编辑态的一个字段（与 notes 同一次写）', 
     expect(commitNotes(fresh, BPM0)).toBe(fresh);
     expect(undoNotes(fresh)).toBe(fresh);
     expect(redoNotes(fresh)).toBe(fresh);
+  });
+
+  it('replaceTopNotes（issue 294）：原子替换栈顶快照，栈深不变、同步作废 pristine，index=0 时退化压栈', () => {
+    const alt: ChartNote[] = [...BPM0, { beat: 2, lane: 4, type: 'Single' }];
+    const step1 = commitNotes(appliedState(), WITH_SINGLE);
+    expect(step1.history.stack).toHaveLength(2);
+    expect(step1.history.index).toBe(1);
+
+    const replaced = replaceTopNotes(step1, alt);
+    expect(replaced.history.stack).toHaveLength(2);
+    expect(replaced.history.index).toBe(1);
+    expect(currentHistory(replaced.history)).toEqual(alt);
+    expect(replaced.fidelity.pristine).toBe(false);
+    // 撤销一次直接回到 BPM0
+    expect(currentHistory(undoNotes(replaced).history)).toEqual(BPM0);
+
+    // index === 0 时安全退化为压栈，同时作废 pristine
+    const fromRoot = replaceTopNotes(appliedState(), WITH_SINGLE);
+    expect(fromRoot.history.stack).toHaveLength(2);
+    expect(fromRoot.history.index).toBe(1);
+    expect(fromRoot.fidelity.pristine).toBe(false);
   });
 
   it('切工程 / 切谱面 → 从记录恢复 (text, pristine)；记录没有保真即未保真', () => {

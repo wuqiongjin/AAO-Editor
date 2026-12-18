@@ -25,7 +25,7 @@ function commitPenStroke(
 import { clickOps, boxSelectOps } from '@/src/chart/editing/ToolActionMatrix';
 import {
   DEFAULT_CURVE_CONFIG, DEFAULT_LAST_TEMPLATE_ID, TEMPLATE_CATEGORY_FILTERS,
-  curveChainClickOps, execCurveOps, normalizeCurveConfig, placeSpanWithCombination,
+  curveBoxGhostNotes, curveChainClickOps, execCurveOps, normalizeCurveConfig, placeSpanWithCombination,
   resolveLastTemplateId, spanParamFromCurveConfig, type CurveConfig, type CurveDraft,
 } from '@/src/chart/editing/CurveTool';
 import { effectiveSpanParams, countVisibleNodes, regenerateSpan } from '@/src/chart/editing/SpanCurve';
@@ -613,6 +613,44 @@ describe('issue 09 S4 · 曲线工具 × 模板（templateId 优先）', () => {
       templateId: 'zigzag',
       templateExtras: { zigzag: { baseline: 0 }, 'chain-alt': { baseline: 100 } },
     })).toMatchObject({ templateBaseline: 100 });
+  });
+
+  it('issue 293 · templateEnvelope 跨模板共享、非法回落 flat、默认不写 SpanParam、剔除 extras 脏 envelope', () => {
+    expect(DEFAULT_CURVE_CONFIG.templateEnvelope).toBe('flat');
+    expect(normalizeCurveConfig({}).templateEnvelope).toBe('flat');
+    for (const env of ['flat', 'fade-out', 'fade-in'] as const) {
+      expect(normalizeCurveConfig({ templateEnvelope: env }).templateEnvelope).toBe(env);
+    }
+    expect(normalizeCurveConfig({ templateEnvelope: 'arch' }).templateEnvelope).toBe('flat');
+    expect(normalizeCurveConfig({ templateEnvelope: 'exponential' }).templateEnvelope).toBe('flat');
+    expect(normalizeCurveConfig({ templateEnvelope: 123 }).templateEnvelope).toBe('flat');
+
+    // templateExtras 里的脏 envelope 键被剔除
+    expect(normalizeCurveConfig({
+      templateId: 'zigzag',
+      templateExtras: { zigzag: { envelope: 'fade-out', waveShape: 'smooth' } },
+    }).templateExtras).toEqual({ zigzag: { waveShape: 'smooth' } });
+
+    // 默认 'flat' 不写入 SpanTemplateParam.extra
+    expect(spanParamFromCurveConfig({
+      family: 'sine', type: 'in', precision: 16, templateId: 'zigzag', templateEnvelope: 'flat',
+    })).toEqual({ kind: 'template', templateId: 'zigzag', precision: 16 });
+
+    // 非默认包络仅写入 5 款支持包络的模板；切模板仍保留配置值但对不支持模板不写入 extra
+    for (const templateId of ['zigzag', 'gluten-saw', 'chain-square', 'chain-bead', 'chain-alt']) {
+      expect(spanParamFromCurveConfig({
+        family: 'sine', type: 'in', precision: 16, templateId, templateEnvelope: 'fade-out',
+      }), templateId).toEqual({
+        kind: 'template', templateId, precision: 16, extra: { envelope: 'fade-out' },
+      });
+    }
+    for (const templateId of ['pulse', 'gluten-comb', 'damped', 'gluten-spindle', 'step', 'arc']) {
+      expect(spanParamFromCurveConfig({
+        family: 'sine', type: 'in', precision: 16, templateId, templateEnvelope: 'fade-out',
+      }), templateId).toEqual({
+        kind: 'template', templateId, precision: 16,
+      });
+    }
   });
 });
 

@@ -13,7 +13,7 @@
 // 依赖方向：playback → chart（布局 / 几何）与 playback 自身；**不 import pages / app、不读 Context**，
 // 输入全部来自消费方。工作台页与将来的预览页（chart-preview 依赖规则：preview 不得 import pages/）
 // consume 同一 interface —— 本票要消的就是「预览只能复制一份装配」的泄漏。
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject, UIEvent } from 'react';
 import type { ChartNote } from '../chart/types';
 import type { ChartGeometry, SurfaceSize } from '../chart/geometry/ChartGeometry';
@@ -26,6 +26,10 @@ import type { PlaybackScrollModel, ReAnchorTarget } from './PlaybackScrollModel'
 import {
   isProgrammaticScrollEcho, registerScrollEcho, useScrollModel, type ProgrammaticScrollEcho,
 } from './useScrollModel';
+
+/** 票 301：叠加滚动条（macOS / Windows「自动隐藏滚动条」）量不到槽宽时的兜底宽度（px）。
+ *  同时用于播放期右缘透明挡板宽度与「按下的是滚动条槽」命中判定，避免两处各写一个 14。 */
+export const OVERLAY_SCROLLBAR_SLOT_WIDTH = 14;
 
 export interface UseChartViewSessionOptions {
   /** 滚动宿主（画布区的 `overflow: auto` 容器）ref：`.virtual-content` 与 scrollTop 的落点 */
@@ -53,6 +57,8 @@ export interface UseChartViewSessionOptions {
   /** 谱面长度变更写回（无音频手动调长，经消费方写自己的真相源） */
   onChartDurationChange?: (sec: number) => void;
   judgeLineOffsetRatio?: number;
+  /** 右侧预留宽度（CSS px，issue 299 工作台小地图；默认 0） */
+  rightReservedWidth?: number;
 }
 
 /** 会话的对外面：视口四件 + 两个 DOM 直连 handler，播放面沿用协调器的（不逐字重抄一份）。 */
@@ -82,6 +88,7 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
   const {
     containerRef, canvasRef, notes, chartDuration, verticalRatio, scale, engine,
     live, active, onSecondsChange, onPlayingChange, onChartDurationChange, judgeLineOffsetRatio,
+    rightReservedWidth = 0,
   } = opts;
 
   // === 流 1：渲染面测量（候选 2 拆出，issue 36 / 38 不变量保留） ===
@@ -93,7 +100,7 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
 
   // === 流 2：布局轴几何唯一生命周期（issue 134：画布 + 滚动模型 bind 同一引用） ===
   const { geometry, chartEndKey } = useChartSpace({
-    notes, ctxDuration: chartDuration, surface, verticalRatio,
+    notes, ctxDuration: chartDuration, surface, verticalRatio, rightReservedWidth,
   });
 
   // === 流 3：滚动模型（候选 1 拆出；候选 2 再做生命周期封装） ===
@@ -107,10 +114,15 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
   }, []);
 
   const [virtualHeight, setVirtualHeight] = useState(0);
+  const virtualHeightRef = useRef(0);
+  virtualHeightRef.current = virtualHeight;
   const surfaceRef = useRef(surface);
   surfaceRef.current = surface;
+  // 票 301：knownMaxScrollRef 仅在 .virtual-content 高度已提交到 DOM 的 useLayoutEffect 中刷新，
+  // 杜绝 render 期或子画布上报期提前写入新值导致播放 RAF 拿新 maxScroll 去写旧 scrollHeight 的 DOM
   const knownMaxScrollRef = useRef<number | null>(null);
-  knownMaxScrollRef.current = surface && virtualHeight > 0 ? Math.max(0, virtualHeight - surface.h) : null;
+  const isPlayingRef = useRef(false);
+  const lastSyncedScrollTopRef = useRef(0);
 
   // === 流 4：播放协调（RAF + togglePlay/seek/jumpToMarker） ===
   const playback = usePlaybackCoordinator({
@@ -124,20 +136,23 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
     setIsPlaying: onPlayingChange,
     onProgrammaticScroll,
     knownMaxScrollRef,
+    isPlayingRef,
+    lastSyncedScrollTopRef,
   });
 
   // === DOM 不变量：virtualHeight 写入 / 首次置底 / 比例位回写 / 按秒重锚 / 滚动条回声 ===
   // 画布 onScrollChange：写虚拟高度 + 喂滚动模型做锚点观察（SKIP 保护由模型内处理）
-  // lastCanvasScrollYRef：画布侧最新 scrollY，供 virtualHeight 落地后重写滚动条比例位（见下方 effect）
+  // lastCanvasScrollYRef：画布侧最新 scrollY，供 virtualHeight 落地后重写滚动条比例位（见下方 layout effect）
   const lastCanvasScrollYRef = useRef(0);
   // issue 166：「待归零到时间原点（首条 BPM）」标记（见 resetToStart）。
   const pendingResetToStartRef = useRef(false);
 
   const onCanvasScrollChange = useCallback((scrollY: number, height: number) => {
     lastCanvasScrollYRef.current = scrollY;
-    knownMaxScrollRef.current = surfaceRef.current && height > 0 ? Math.max(0, height - surfaceRef.current.h) : null;
     setVirtualHeight(height);
-    scrollModel.noteScrollObserved(scrollY);
+    if (!isPlayingRef.current) {
+      scrollModel.noteScrollObserved(scrollY);
+    }
   }, [scrollModel]);
 
   /**
@@ -149,6 +164,7 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
     const container = containerRef.current;
     if (!canvas || !container) return false;
     canvas.setScrollY(target.scrollY);
+    lastSyncedScrollTopRef.current = target.scrollTop;
     container.scrollTop = target.scrollTop;
     onProgrammaticScroll(target.scrollTop);
     return true;
@@ -182,17 +198,25 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
   }, []);
 
   // 设置虚拟内容高度 + 首次置底（初始滚动 = 时间原点/起点）
+  // 票 301：改为 useLayoutEffect，使 `.virtual-content` 高度变更与 `scrollTop` 比例回写在同一次 paint 前原子完成，
+  // 并同步刷新 knownMaxScrollRef；播放期以权威播放时钟 `engine.getSeconds()` 映射目标 scrollTop 并同步
+  // lastSyncedScrollTopRef，消除缩放/纵向比例变化时滚回起播旧位与 RAF 往返拉扯的上下跳动。
   const initialScrollDone = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scrollContainer = containerRef.current;
     if (!scrollContainer || virtualHeight <= 0) return;
     const contentElement = scrollContainer.querySelector('.virtual-content') as HTMLElement;
     if (!contentElement) return;
     contentElement.style.height = `${virtualHeight}px`;
+    const maxScroll = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+    knownMaxScrollRef.current = surfaceRef.current
+      ? Math.max(0, virtualHeight - surfaceRef.current.h)
+      : (maxScroll > 0 ? maxScroll : null);
     if (!initialScrollDone.current) {
       scrollContainer.scrollTop = scrollContainer.scrollHeight - scrollContainer.clientHeight;
       initialScrollDone.current = true;
       scrollModel.markInitialized();
+      lastSyncedScrollTopRef.current = scrollContainer.scrollTop;
       // issue 166 RC-2：置底写入**同样要登记回声**。此前只有比例回写分支登记，于是置底自己
       // 引发的 scroll 事件被当成手滚，用"旧几何下的底部"反算出一个非零秒（冷启动实测 1.498s，
       // 事件派发晚时可以反算出 90s），既写歪画布也写歪秒数、还把锚点从 0 推开。
@@ -202,16 +226,26 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
       // 不再对应同一谱面位置——若越界，浏览器会钳制 scrollTop 并触发 scroll 事件，把画布 scrollY
       // 拉回端点（"起始线/首拍 BPM 线缩放漂移后回弹"的次生通路）。这里在高度落地后按画布 scrollY
       // 重写滚动条比例位（与播放 RAF 同款 0.5px 守卫）；滚动条来源的滚动不经过此分支（高度不变）。
-      const maxScroll = scrollContainer.scrollHeight - scrollContainer.clientHeight;
-      const targetScrollTop = scrollModel.canvasScrollYToScrollTop(lastCanvasScrollYRef.current, maxScroll);
+      const targetScrollTop = isPlayingRef.current && engine
+        ? scrollModel.scrollTargetForSeconds(engine.getSeconds(), maxScroll).scrollTop
+        : scrollModel.canvasScrollYToScrollTop(lastCanvasScrollYRef.current, maxScroll);
       if (Math.abs(targetScrollTop - scrollContainer.scrollTop) > 0.5) {
         scrollContainer.scrollTop = targetScrollTop;
       }
+      lastSyncedScrollTopRef.current = targetScrollTop;
       // 无论是否实际写入都登记期望值：浏览器可能把写入值取整存储，回声事件据此识别并吞掉
       onProgrammaticScroll(targetScrollTop);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [virtualHeight]);
+
+  // surface.h 单独变化（极少数 virtualHeight 恰巧不变的情形）也保持 knownMaxScrollRef 同步
+  useLayoutEffect(() => {
+    const vh = virtualHeightRef.current;
+    if (surface && vh > 0) {
+      knownMaxScrollRef.current = Math.max(0, vh - surface.h);
+    }
+  }, [surface]);
 
   // issue 166：归零在**下一次提交**落地 —— 那时几何已是恢复后的新值（置位发生在恢复回调里，
   // 此刻写就会写进旧几何，这正是原 bug 里 `seek(0)` 被重锚冲掉的原因）。
@@ -257,34 +291,132 @@ export function useChartViewSession(opts: UseChartViewSessionOptions): ChartView
   // 使后续 300ms 内的滚轮惯性/平滑滚帧走 'wheel'，拖动滑块 100% 走 'scrollbar'（保留 issue 249 停稳门控）。
   const WHEEL_SCROLL_WINDOW_MS = 300;
   const lastWheelAtRef = useRef(0);
+  const scrollbarDraggingRef = useRef(false);
+  // 票 301：滚动条槽几何只在渲染面变化时量一次；指针按下热路径（放音符/框选）只读 ref，零强制回流。
+  const scrollbarSlotRef = useRef<{ right: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!surface) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    // 未完成布局（隐藏 / 测试环境 rect 全 0）不缓存，按下时再按需补量一次
+    if (rect.right <= 0) return;
+    scrollbarSlotRef.current = {
+      right: rect.right,
+      width: Math.max(0, el.offsetWidth - el.clientWidth),
+    };
+  }, [containerRef, surface]);
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const onWheelCapture = (ev: WheelEvent) => {
       if (!ev.ctrlKey) lastWheelAtRef.current = performance.now();
     };
-    const clearWheelWindow = () => {
+    const onDownCapture = (ev: MouseEvent | PointerEvent) => {
       lastWheelAtRef.current = 0;
+      let slot = scrollbarSlotRef.current;
+      if (!slot) {
+        const rect = el.getBoundingClientRect();
+        if (rect.right <= 0) {
+          scrollbarDraggingRef.current = false;
+          return;
+        }
+        slot = scrollbarSlotRef.current = {
+          right: rect.right,
+          width: Math.max(0, el.offsetWidth - el.clientWidth),
+        };
+      }
+      // 经典滚动条槽宽 > 0，命中右缘那一条；叠加滚动条量不到槽宽，按兜底宽度命中右缘。
+      const slotWidth = slot.width > 0 ? slot.width : OVERLAY_SCROLLBAR_SLOT_WIDTH;
+      scrollbarDraggingRef.current = ev.clientX >= slot.right - slotWidth;
+    };
+    const clearScrollbarDrag = () => {
+      scrollbarDraggingRef.current = false;
     };
     el.addEventListener('wheel', onWheelCapture, { passive: true, capture: true });
-    el.addEventListener('pointerdown', clearWheelWindow, { passive: true, capture: true });
-    el.addEventListener('mousedown', clearWheelWindow, { passive: true, capture: true });
+    el.addEventListener('pointerdown', onDownCapture, { passive: true, capture: true });
+    el.addEventListener('mousedown', onDownCapture, { passive: true, capture: true });
+    window.addEventListener('pointerup', clearScrollbarDrag, { passive: true, capture: true });
+    window.addEventListener('mouseup', clearScrollbarDrag, { passive: true, capture: true });
+    // 票 301：拖滚动条时指针被系统取消（拖出窗口 / OS 手势）也要清掉按下态，避免下次开播误折叠一帧
+    window.addEventListener('pointercancel', clearScrollbarDrag, { passive: true, capture: true });
+    window.addEventListener('blur', clearScrollbarDrag);
     return () => {
       el.removeEventListener('wheel', onWheelCapture, { capture: true });
-      el.removeEventListener('pointerdown', clearWheelWindow, { capture: true });
-      el.removeEventListener('mousedown', clearWheelWindow, { capture: true });
+      el.removeEventListener('pointerdown', onDownCapture, { capture: true });
+      el.removeEventListener('mousedown', onDownCapture, { capture: true });
+      window.removeEventListener('pointerup', clearScrollbarDrag, { capture: true });
+      window.removeEventListener('mouseup', clearScrollbarDrag, { capture: true });
+      window.removeEventListener('pointercancel', clearScrollbarDrag, { capture: true });
+      window.removeEventListener('blur', clearScrollbarDrag);
     };
   }, [containerRef]);
 
-  // 滚动条 onScroll：唯一滚动来源；播放中锁定避免双向反馈自锁（ADR-0004 §1 修订）
+  // 票 301：播放期非 Ctrl 普通滚轮冒泡拦截（覆盖起点旗帜 / BPM 输入框等非 <canvas> 子元素）；
+  // 只在播放期挂载，非播放态不引入额外非被动监听。已由胶囊（issue 246）preventDefault 的内部滚动不受影响。
+  useEffect(() => {
+    if (!playback.isPlaying) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheelBubble = (ev: WheelEvent) => {
+      if (!ev.ctrlKey && !ev.defaultPrevented) ev.preventDefault();
+    };
+    el.addEventListener('wheel', onWheelBubble, { passive: false });
+    return () => el.removeEventListener('wheel', onWheelBubble);
+  }, [playback.isPlaying, containerRef]);
+
+  // 票 301（S3）：暂停态按住右侧原生滚动条不松手同时按空格开播时，Chromium 合成器滚动条控制器
+  // 已建立指针捕获，单靠兄弟挡板无法打断本次已起手的拖动。临时折叠 `.virtual-content` 1 个合成提交
+  // （2×rAF，配合 scrollbar-gutter: stable 保持 clientWidth 恒定零 ResizeObserver 触发）彻底销毁
+  // 合成器捕获；恢复后立即按权威时钟同步 scrollTop，松手前继续拖动也不再闪烁与掉帧。
+  useLayoutEffect(() => {
+    if (!playback.isPlaying || !scrollbarDraggingRef.current) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const contentEl = el.querySelector('.virtual-content') as HTMLElement | null;
+    if (!contentEl) return;
+
+    scrollbarDraggingRef.current = false;
+    const prevGutter = el.style.scrollbarGutter;
+    const prevDisplay = contentEl.style.display;
+    el.style.scrollbarGutter = 'stable';
+    contentEl.style.display = 'none';
+
+    let raf1 = 0;
+    let raf2 = 0;
+    let restored = false;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      contentEl.style.display = prevDisplay;
+      el.style.scrollbarGutter = prevGutter;
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (maxScroll > 0 && engine) {
+        const targetTop = scrollModel.scrollTargetForSeconds(engine.getSeconds(), maxScroll).scrollTop;
+        lastSyncedScrollTopRef.current = targetTop;
+        el.scrollTop = targetTop;
+        onProgrammaticScroll(targetTop);
+      }
+    };
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(restore);
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      restore();
+    };
+  }, [playback.isPlaying, containerRef, engine, scrollModel, onProgrammaticScroll]);
+
+  // 滚动条 onScroll：唯一滚动来源；播放中首行即早退（零 DOM 布局读取，避免 30Hz 强制回流 + 双向反馈自锁，ADR-0004 §1 / 票 301）
   const onScrollbarScroll = (e: UIEvent<HTMLDivElement>) => {
+    if (isPlayingRef.current || playback.isPlaying) return;
     const target = e.target as HTMLDivElement;
     const scrollTop = target.scrollTop;
     // issue 98：程序化 scrollTop 回声（±1px）在 TTL 内吞掉；过期后同一位置当手滚。
     if (isProgrammaticScrollEcho(scrollTop, programmaticScrollTopRef.current)) return;
     const maxScroll = target.scrollHeight - target.clientHeight;
     if (maxScroll <= 0 || !canvasRef.current) return;
-    if (playback.isPlaying) return;
     const canvasScrollY = scrollModel.scrollTopToCanvasScrollY(scrollTop, maxScroll);
     const isWheel = lastWheelAtRef.current > 0 && (performance.now() - lastWheelAtRef.current) <= WHEEL_SCROLL_WINDOW_MS;
     canvasRef.current.setScrollY(canvasScrollY, isWheel ? 'wheel' : 'scrollbar');

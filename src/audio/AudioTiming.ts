@@ -30,7 +30,7 @@ export function getBpmEvents(notes: readonly ChartNote[]): BpmEvent[] {
 }
 
 /** 以"秒/拍"为单位的 BPM 时间线（每拍 60/bpm 秒） */
-function secondsTimeline(events: BpmEvent[]): BpmTimeline {
+export function secondsTimeline(events: BpmEvent[]): BpmTimeline {
   return new BpmTimeline(events, (bpm) => 60 / bpm);
 }
 

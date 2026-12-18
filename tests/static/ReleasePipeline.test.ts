@@ -257,18 +257,37 @@ describe('release-pipeline 07 · 发布链路静态锁（ADR-0022）', () => {
   });
 });
 
-// issue 257：门禁挂在现有 macOS 打包 job 上（不给每次 PR 加 Mac），冒烟验进程与电源锁。
-describe('issue 257 · macOS 打包 job 冒烟接线静态锁', () => {
+// issue 257 & macOS 冒烟开关化：打包与各 macOS 测试均挂在 build-macos，通过默认关闭的开关按需启用。
+describe('issue 257 & macOS 冒烟开关 · build-artifacts 静态锁', () => {
   const macJob = buildArtifacts.slice(
     buildArtifacts.indexOf('build-macos:'),
     buildArtifacts.indexOf('build-windows:'),
   );
+  const dispatchInputs = buildArtifacts.match(/^on:([\s\S]*?)^permissions:/m)?.[1] ?? '';
 
-  it('build-macos 顺带跑现有单测，构建后跑冒烟，冒烟在上传 artifact 之前', () => {
+  it('build-macos 保留单测与电源锁/⌘Q冒烟接线，且冒烟在构建后、上传 artifact 之前', () => {
     expect(macJob).toContain('run: npm test');
     expect(macJob).toContain('bash scripts/ci/macos-smoke.sh');
+    expect(macJob).toContain('bash scripts/ci/macos-preview-perf-smoke.sh');
+    expect(macJob).toContain('bash scripts/ci/macos-update-smoke.sh');
     expect(macJob.indexOf('npm run electron:dist')).toBeLessThan(macJob.indexOf('scripts/ci/macos-smoke.sh'));
-    expect(macJob.indexOf('scripts/ci/macos-smoke.sh')).toBeLessThan(macJob.indexOf('upload-artifact'));
+    expect(macJob.indexOf('scripts/ci/macos-smoke.sh')).toBeLessThan(macJob.indexOf('aao-editor-macos\n'));
+  });
+
+  it('macOS 构建、上传、单测与全部冒烟开关均默认关闭，且用严格 == true 判定', () => {
+    const macFlags = [
+      'macos_build_dmg',
+      'macos_upload_dmg',
+      'macos_unit_tests',
+      'macos_power_quit_smoke',
+      'macos_preview_perf_smoke',
+      'macos_update_smoke',
+    ];
+    for (const flag of macFlags) {
+      expect(dispatchInputs).toMatch(new RegExp(`${flag}:[\\s\\S]*?type:\\s*boolean[\\s\\S]*?default:\\s*false`));
+      expect(macJob).toContain(`inputs.${flag} == true`);
+    }
+    expect(buildArtifacts).not.toContain('!= false');
   });
   // 冒烟脚本内部的电源锁 / ⌘Q 契约由真机首跑验，不在这里断言源码文本（tests/README.md §各类型的取舍）
 });

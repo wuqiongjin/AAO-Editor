@@ -605,12 +605,9 @@ describe('issue 94 · 弹窗接线断言（初值/校验/应用三处都走裸�
         expect(modalSrc).not.toContain('chartCodeToJSON(currentViewCode())');
     });
 
-    test('校验与应用走 coerceNoteViewCode（裸对象可应用；完整视图回写用校验那一次的解析结果）', () => {
-        expect(modalSrc).toContain('coerceNoteViewCode');
-        expect(modalSrc).toContain('validateNoteViewCodeText');
-        expect(modalSrc).toContain('applyNoteCode(notes, target, coerced.code)');
-        expect(modalSrc).not.toContain('applyNoteCode(notes, target, parsedCode)');
-        // 「同一份文本只解析一次」的接线事实由 tests/static/ChartCodeParseOnce.test.ts 统一锁，此处不重复
+    test('校验与应用统一经诊断入口（裸对象可应用；复用该次解析结果不二次 parse）', () => {
+        expect(modalSrc).toContain('diagnoseChartCodeText');
+        expect(modalSrc).toContain('applyNoteCode(notes, target, parsedCode)');
     });
 });
 

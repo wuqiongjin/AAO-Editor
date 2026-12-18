@@ -14,7 +14,7 @@ import type {
 } from '../types';
 import { trueBeat } from './ChartEndBounds';
 import { countVisibleNodes, effectiveSpanParams } from './SpanCurve';
-import { slideSpans, spanConnIndices } from './SlideSegments';
+import { isSlideLike, slideSpans, spanConnIndices } from './SlideSegments';
 import { isCanvasHiddenConn } from './NoteEditing';
 import { timeReverseEasingType } from './Easing';
 import { timeReverseTemplateParam } from './ShapeTemplates';
@@ -76,9 +76,6 @@ const cleanBeat = (v: number): number => {
 };
 
 const reflectBeat = (beat: number, axisSum: number): number => cleanBeat(axisSum - beat);
-
-const isSlideNote = (n: ChartNote | undefined): n is SlideNote | LongNote =>
-  n !== undefined && (n.type === 'Slide' || n.type === 'Long');
 
 type PointNote = SingleNote | LDirectionalNote | RDirectionalNote;
 
@@ -220,7 +217,7 @@ function foldSlideItems(
   items: readonly SelectionItem[],
   actionable: readonly number[],
 ): SelectionItem[] {
-  const slides = new Set(actionable.filter((ni) => isSlideNote(notes[ni])));
+  const slides = new Set(actionable.filter((ni) => isSlideLike(notes[ni])));
   if (slides.size === 0) return [...items];
   const out: SelectionItem[] = [];
   const emitted = new Set<number>();
@@ -268,7 +265,7 @@ function computeTimeMirror(
   for (const [ni, group] of groups) {
     const n = notes[ni]!;
     if (n.type === 'BPM' || n.type === 'System' || n.type === 'Opaque') continue;
-    if (isSlideNote(n)) {
+    if (isSlideLike(n)) {
       const visible: number[] = [];
       n.connections.forEach((c, ci) => {
         if (!isCanvasHiddenConn(c)) visible.push(ci);
@@ -290,7 +287,7 @@ function computeTimeMirror(
   // 轴就是它自己，不反射（否则会暗改首尾悬空 hidden 的相对位置）；在多音符组内随组正常反射。
   if (actionable.length === 1) {
     const only = notes[actionable[0]!]!;
-    if (isSlideNote(only) && countVisibleNodes(only.connections) === 1) {
+    if (isSlideLike(only) && countVisibleNodes(only.connections) === 1) {
       return { actionable, transformed: new Map(), selection: foldSlideItems(notes, items, actionable) };
     }
   }
@@ -300,7 +297,7 @@ function computeTimeMirror(
   let max = -Infinity;
   for (const ni of actionable) {
     const n = notes[ni]!;
-    if (isSlideNote(n)) {
+    if (isSlideLike(n)) {
       for (const c of n.connections) {
         if (isCanvasHiddenConn(c)) continue;
         const b = connBeat(c, bd);
@@ -318,7 +315,7 @@ function computeTimeMirror(
   // 时间 < 0 红线：反射结果使任何参与的点音符 / 滑条可见结点落入深倒流负秒区 → 整次静默拒绝
   for (const ni of actionable) {
     const n = notes[ni]!;
-    if (isSlideNote(n)) {
+    if (isSlideLike(n)) {
       for (const c of n.connections) {
         if (isCanvasHiddenConn(c)) continue;
         if (before(reflectBeat(connBeat(c, bd), axisSum))) return unchanged();
@@ -332,7 +329,7 @@ function computeTimeMirror(
   for (const ni of actionable) {
     const n = notes[ni]!;
     // actionable 已滤掉 BPM/System/Opaque，非滑条只能是点音符
-    const next = isSlideNote(n)
+    const next = isSlideLike(n)
       ? timeReverseSlide(n, axisSum, bd)
       : timeReversePoint(n as PointNote, axisSum, bd);
     if (next !== n) transformed.set(ni, next);

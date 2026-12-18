@@ -3,21 +3,22 @@
 // 单击选区内走曲线框选行（组合 / 子段精确应用）；框选与执行键有选区同 `curveBoxOps`（issue 279）。
 import type { ChartNote, ConnectionNote, SelectionItem, SlideNote, LongNote, SpanParam, TemplateExtraValue } from '../types';
 import { removeOverlappedNotes } from './NoteReplacementRules';
-import { noteEqual } from './NotesEqual';
+import { connEqual, noteEqual } from './NotesEqual';
 import {
   carriedSpanParams, combineSelectionGhost, combineSelectionIntoSlide, compareAbsorbable,
-  mergeChainWithSources, resolveIntactSpans, type NodeSource, type SpanOrigin,
+  mergeChainWithSources, packSlideSpanParams, resolveIntactSpans, type NodeSource, type SpanOrigin,
 } from './SlideCombination';
-import { slideSpans, regionIdentity } from './SlideSegments';
+import type { CurveApplyTarget } from './CurveApplySession';
+import { isSlideLike, slideSpans, regionIdentity } from './SlideSegments';
 import {
-  applyParamToSelectedSpans, bakeSpanPoints, connTrueBeat,
-  countVisibleNodes, regenerateSpan,
+  applyParamToSelectedSpans, applyTemplateToSpan, bakeSpanPoints, connTrueBeat,
 } from './SpanCurve';
 import { CURVE_PRECISIONS, EASING_FAMILIES, EASING_TYPES, type CurvePrecision, type EasingFamily, type EasingType } from './Easing';
 import {
-  TEMPLATE_BASELINE_RANGE, TEMPLATE_CATEGORIES, TEMPLATE_DENSITY_RANGE, TEMPLATE_SCALE_RANGE, clampTemplateNumber,
-  shapeTemplateById, snapTemplateRangeValue, stripDefaultTemplateExtra, templateSupportsAmplitude,
-  templateSupportsBaseline, templateSupportsMirror, type ShapeTemplate,
+  TEMPLATE_BASELINE_RANGE, TEMPLATE_CATEGORIES, TEMPLATE_DENSITY_RANGE, TEMPLATE_ENVELOPES, TEMPLATE_SCALE_RANGE,
+  clampTemplateNumber, shapeTemplateById, snapTemplateRangeValue, stripDefaultTemplateExtra,
+  templateSupportsAmplitude, templateSupportsBaseline, templateSupportsEnvelope, templateSupportsMirror,
+  type ShapeTemplate, type TemplateEnvelope,
 } from './ShapeTemplates';
 import {
   clickOps,
@@ -56,6 +57,9 @@ export interface CurveConfig {
   /** 振荡基线百分比（-200…200，步长 5）：与偏向/幅度/段密同层的**跨模板通用单值**，
    *  切模板不归零；仅声明了 `baseline` 的模板生效。 */
   templateBaseline?: number;
+  /** 通用包络（`flat` / `fade-out` / `fade-in`）：与偏向/幅度/段密/基线同层的**跨模板通用单值**，
+   *  切模板不归零；仅无内置固定包络的周期/面筋/锁链模板生效。 */
+  templateEnvelope?: TemplateEnvelope;
   templateExtras?: Record<string, Record<string, TemplateExtraValue>>;
   /** 模板页的分类筛选（issue 242）：只影响浏览，不改生效模板；跨会话忠实恢复上次点击的分类 */
   templateCategory?: TemplateCategoryFilter;
@@ -78,6 +82,7 @@ export const DEFAULT_CURVE_CONFIG: CurveConfig = {
   templateScale: 1,
   templateDensity: 1,
   templateBaseline: 0,
+  templateEnvelope: 'flat',
   templateCategory: 'all',
   lastTemplateId: DEFAULT_LAST_TEMPLATE_ID,
 };
@@ -118,9 +123,10 @@ function normalizeTemplateExtras(
     const tp = shapeTemplateById(tplId);
     const ownRaw = asRecord(tplRaw);
     if (!tp || !tp.extraParams?.length || !ownRaw) continue;
-    // extras 只承载模板自有语义：基线的旧键在此剔除（迁移见 resolveTemplateBaseline）
+    // extras 只承载模板自有语义：基线与包络的旧/脏键在此剔除（迁移/单值见 resolveTemplateBaseline & templateEnvelope）
     const own = { ...ownRaw };
     delete own.baseline;
+    delete own.envelope;
     const cleaned = stripDefaultTemplateExtra(tp, own);
     if (cleaned) out[tplId] = cleaned;
   }
@@ -178,6 +184,7 @@ export function normalizeCurveConfig(raw: unknown): CurveConfig {
     templateScale: clampTemplateNumber(o.templateScale, TEMPLATE_SCALE_RANGE, 1),
     templateDensity: clampTemplateNumber(o.templateDensity, TEMPLATE_DENSITY_RANGE, 1),
     templateBaseline: resolveTemplateBaseline(o.templateBaseline, o.templateExtras, templateId),
+    templateEnvelope: pickEnum(TEMPLATE_ENVELOPES, o.templateEnvelope, 'flat'),
     templateCategory: pickEnum(TEMPLATE_CATEGORY_FILTERS, o.templateCategory, 'all'),
     lastTemplateId: resolveLastTemplateId({ lastTemplateId: o.lastTemplateId, templateId }),
     ...(templateExtras ? { templateExtras } : {}),
@@ -186,16 +193,23 @@ export function normalizeCurveConfig(raw: unknown): CurveConfig {
 
 /**
  * 配置 → 模板额外参数视图：面板 / 摘要 / SVG 预览与段参数共用同一份取值口径。
- * 振荡基线是跨模板通用单值，在此投影成 `extra.baseline`；模板自有项（如 `pulsePos`）原样透传。
- * 未声明基线能力的模板不注入该键。
+ * 振荡基线与通用包络是跨模板通用单值，在此投影成 `extra.baseline` / `extra.envelope`；
+ * 模板自有项（如 `pulsePos`、`pulseWidth`、`waveShape`）原样透传。
+ * 未声明对应能力的模板不注入对应键。
  */
 export function curveConfigExtraView(
   template: ShapeTemplate,
   config: CurveConfig,
 ): Record<string, TemplateExtraValue> | undefined {
   const own = config.templateExtras?.[template.id];
-  if (!templateSupportsBaseline(template)) return own;
-  return { ...own, baseline: config.templateBaseline ?? TEMPLATE_BASELINE_RANGE.defaultValue };
+  const needsBaseline = templateSupportsBaseline(template);
+  const needsEnvelope = templateSupportsEnvelope(template);
+  if (!needsBaseline && !needsEnvelope) return own;
+  return {
+    ...own,
+    ...(needsBaseline ? { baseline: config.templateBaseline ?? TEMPLATE_BASELINE_RANGE.defaultValue } : {}),
+    ...(needsEnvelope ? { envelope: config.templateEnvelope ?? 'flat' } : {}),
+  };
 }
 
 /** 配置 → 段参数（模板优先；S4 起放置/重应用/预览三路共用，保证"所见即所得"） */
@@ -219,7 +233,7 @@ export const spanParamFromCurveConfig = (config: CurveConfig): SpanParam => {
     if (config.templateDensity && config.templateDensity !== 1) param.densityScale = config.templateDensity;
   }
   if (tp) {
-    // 段上仍写 `extra.baseline`：烘焙与旧谱读取只认段参数，配置层单值在此投影
+    // 段上仍写 `extra.baseline` / `extra.envelope`：烘焙与旧谱读取只认段参数，配置层单值在此投影
     const extra = stripDefaultTemplateExtra(tp, curveConfigExtraView(tp, config));
     if (extra) param.extra = extra;
   }
@@ -236,9 +250,6 @@ export interface CurveDraft {
 
 const samePos = (a: SlidePoint, b: SlidePoint) =>
   a.beat === b.beat && (a.subBeat || 0) === (b.subBeat || 0);
-
-const isSlideLike = (n: ChartNote | undefined): n is SlideNote | LongNote =>
-  !!n && (n.type === 'Slide' || n.type === 'Long');
 
 /**
  * **带组合的滑条落子**（issue 09 三/四轮，两击直放与画笔落子共用）：复用普通滑条的
@@ -293,11 +304,11 @@ export function placeSpanWithCombination(
     });
   }
   const consumedSet = new Set(merged.consumed);
-  const hasParams = Object.keys(bySpan).length > 0;
+  const spanParams = packSlideSpanParams(finalConns, bySpan);
   const slide: SlideNote = {
     type: merged.type,
     connections: finalConns,
-    ...(hasParams ? { spanParams: { visibleCount: countVisibleNodes(finalConns), bySpan } } : {}),
+    ...(spanParams ? { spanParams } : {}),
   } as SlideNote;
   const result: ChartNote[] = [];
   work.forEach((n, i) => {
@@ -417,6 +428,84 @@ function combinedApplyOrdinals(
   return ordinals;
 }
 
+/** 组合侧已解析结果（执行侧来自 `combineSelectionIntoSlide`、幽灵侧来自 `combineSelectionGhost`，核心同源） */
+interface CurveBoxCombined {
+  slide: SlideNote | LongNote;
+  consumed: ReadonlySet<number>;
+  intactSpans: ReadonlyMap<number, SpanOrigin> | undefined;
+}
+
+interface CurveBoxPlan {
+  /** 触发组合时的产物：原样 `source` 与按配置刷后的 `applied`（配置缺省 = null → 原样） */
+  combined: { source: SlideNote | LongNote; applied: (SlideNote | LongNote) | null } | null;
+  /** 选区覆盖逻辑段的应用结果（`noteEqual` 过滤无实际变更；key = notes 原对象引用；被组合吸收的旧滑条跳过） */
+  replacements: Map<ChartNote, SlideNote | LongNote>;
+  /** 实际发生重烘焙变更的目标滑条与段序数（仅未触发组合时透出给曲线作用浮标） */
+  appliedTargets: CurveApplyTarget[];
+}
+
+function spanConnectionsEqual(
+  a: SlideNote | LongNote,
+  b: SlideNote | LongNote,
+  ordinal: number,
+): boolean {
+  const sa = slideSpans(a.connections)[ordinal];
+  const sb = slideSpans(b.connections)[ordinal];
+  if (!sa || !sb) return sa === sb;
+  const lenA = sa.end - sa.start + 1;
+  const lenB = sb.end - sb.start + 1;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) {
+    if (!connEqual(a.connections[sa.start + i]!, b.connections[sb.start + i]!)) return false;
+  }
+  return true;
+}
+
+/**
+ * `curveBoxOps` 与 `curveBoxGhostNotes` 的共享核心：选区 → 组合 + 按逻辑段精确应用当前配置。
+ * 组合产物与被组合吸收的旧滑条互斥（幽灵侧跳过 `consumed`，避免同一目标既画旧形态又画新形态）；
+ * 执行侧的整谱 `setNotes` 拼装与幽灵侧 `config === null` 纯组合档由各自包装处理。
+ */
+function computeCurveBox(
+  notes: readonly ChartNote[],
+  items: readonly SelectionItem[],
+  param: SpanParam | null,
+  beatDisplay: number,
+  combined: CurveBoxCombined | null,
+): CurveBoxPlan {
+  const selected = selectedSpanOrdinals(notes, items);
+  const consumed = combined?.consumed;
+  let combinedPlan: CurveBoxPlan['combined'] = null;
+  if (combined) {
+    let applied: (SlideNote | LongNote) | null = null;
+    if (param) {
+      const applyOrdinals = combinedApplyOrdinals(combined.slide, combined.intactSpans, selected);
+      applied = applyParamToSelectedSpans(combined.slide, applyOrdinals, param, beatDisplay);
+    }
+    combinedPlan = { source: combined.slide, applied };
+  }
+  const replacements = new Map<ChartNote, SlideNote | LongNote>();
+  const appliedTargets: CurveApplyTarget[] = [];
+  if (param) {
+    for (const [idx, ordinals] of selected) {
+      if (consumed?.has(idx)) continue;
+      const n = notes[idx];
+      if (!isSlideLike(n)) continue;
+      const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
+      // 语义比对而非引用比对：等价重应用 = 无实际变更，不写快照（issue 275 同口径）
+      if (!noteEqual(n, applied)) {
+        replacements.set(n, applied);
+        const changedOrdinals = new Set<number>();
+        for (const ord of ordinals) {
+          if (!spanConnectionsEqual(n, applied, ord)) changedOrdinals.add(ord);
+        }
+        if (changedOrdinals.size > 0) appliedTargets.push({ noteIndex: idx, ordinals: changedOrdinals });
+      }
+    }
+  }
+  return { combined: combinedPlan, replacements, appliedTargets };
+}
+
 /**
  * §4 曲线工具框选/执行键选区档（issue 09 验收反馈 #7；issue 279 起**按选区精确粒度**）：
  * 先走滑条组合（`combineSelectionIntoSlide`，与滑条工具框选同源），再应用当前曲线配置：
@@ -438,36 +527,30 @@ export function curveBoxOps(
   const param = spanParamFromCurveConfig(config);
   const comb = combineSelectionIntoSlide(notes, items);
   const newNotes = comb.shouldCombine ? comb.newNotes : notes;
-  let changed = comb.shouldCombine;
-  const selected = selectedSpanOrdinals(notes, items);
+  const made = comb.shouldCombine && comb.slideIndex !== undefined ? newNotes[comb.slideIndex] : undefined;
+  const plan = computeCurveBox(
+    notes, items, param, beatDisplay,
+    isSlideLike(made) ? { slide: made, consumed: comb.consumed, intactSpans: comb.intactSpans } : null,
+  );
   const replacements = new Map<ChartNote, ChartNote>();
-  if (comb.shouldCombine && comb.slideIndex !== undefined) {
-    const made = newNotes[comb.slideIndex];
-    if (isSlideLike(made)) {
-      const applyOrdinals = combinedApplyOrdinals(made, comb.intactSpans, selected);
-      const applied = applyParamToSelectedSpans(made, applyOrdinals, param, beatDisplay);
-      if (!noteEqual(made, applied)) {
-        replacements.set(made, applied);
-        changed = true;
-      }
+  let changed = comb.shouldCombine;
+  if (plan.combined) {
+    // 组合成立：产物按对象引用替换（等价重应用不替换，保留组合原样对象）
+    if (plan.combined.applied && !noteEqual(plan.combined.source, plan.combined.applied)) {
+      replacements.set(plan.combined.source, plan.combined.applied);
     }
   } else {
-    for (const [idx, ordinals] of selected) {
-      const n = notes[idx];
-      if (!isSlideLike(n)) continue;
-      const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
-      // 语义比对而非引用比对：等价重应用 = 无实际变更，不写快照（issue 275 同口径）
-      if (!noteEqual(n, applied)) {
-        replacements.set(n, applied);
-        changed = true;
-      }
-    }
+    for (const [source, applied] of plan.replacements) replacements.set(source, applied);
+    changed = changed || replacements.size > 0;
   }
   if (!changed) return [];
   // 目标滑条按**对象引用**定位（issue 276 自检 3）：组合会摘除被消耗音符，newNotes 下标整体前移，
   // 沿用旧下标会指到别的音符 → 打偏或漏刷（框选天然含结点不触发，手工点选 slideRegion 加选可触发）。
   const next = newNotes.map((n) => replacements.get(n) ?? n);
-  return [{ t: 'setNotes', notes: next }, clearSel];
+  const setNotesOp: MatrixOp = !comb.shouldCombine && plan.appliedTargets.length > 0
+    ? { t: 'setNotes', notes: next, curveApplyTargets: plan.appliedTargets }
+    : { t: 'setNotes', notes: next };
+  return [setNotesOp, clearSel];
 }
 
 /**
@@ -485,26 +568,14 @@ export function curveBoxGhostNotes(
   if (items.length === 0) return [];
   const combined = combineSelectionGhost(notes, items);
   const param = config ? spanParamFromCurveConfig(config) : null;
-  const consumed = combined?.consumed;
-  const selected = selectedSpanOrdinals(notes, items);
+  const plan = computeCurveBox(notes, items, param, beatDisplay, combined);
   const out: (SlideNote | LongNote)[] = [];
-  if (combined) {
-    if (!param) {
-      // 缺少配置 = `combineOps` 档（纯组合）；被组合吸收的既有滑条不再单独预览
-      out.push(combined.slide);
-    } else {
-      const applyOrdinals = combinedApplyOrdinals(combined.slide, combined.intactSpans, selected);
-      out.push(applyParamToSelectedSpans(combined.slide, applyOrdinals, param, beatDisplay) as SlideNote);
-    }
+  if (plan.combined) {
+    // 缺少配置 = `combineOps` 档（纯组合，原样输出）；有配置则输出刷后的结果
+    out.push(plan.combined.applied ?? plan.combined.source);
   }
   if (!param) return out;
-  for (const [idx, ordinals] of selected) {
-    if (consumed?.has(idx)) continue;
-    const n = notes[idx];
-    if (!isSlideLike(n)) continue;
-    const applied = applyParamToSelectedSpans(n, ordinals, param, beatDisplay);
-    if (!noteEqual(n, applied)) out.push(applied);
-  }
+  for (const applied of plan.replacements.values()) out.push(applied);
   return out;
 }
 
@@ -545,9 +616,16 @@ export function curveToolClickOps(
       const id = regionIdentity((target as SlideNote | LongNote).connections, hit.connIndex);
       if (id) {
         const param = spanParamFromCurveConfig(input.curveConfig);
-        const next = regenerateSpan(target as SlideNote | LongNote, id.ordinal, param, beatDisplay);
+        const next = applyTemplateToSpan(target as SlideNote | LongNote, id.ordinal, param, 'replace', beatDisplay);
         if (noteEqual(next, target)) return [clearSel];
-        return [{ t: 'setNotes', notes: notes.map((n, i) => (i === hit.noteIndex ? next : n)) }, clearSel];
+        return [
+          {
+            t: 'setNotes',
+            notes: notes.map((n, i) => (i === hit.noteIndex ? next : n)),
+            curveApplyTargets: [{ noteIndex: hit.noteIndex, ordinals: new Set([id.ordinal]) }],
+          },
+          clearSel,
+        ];
       }
     }
   }

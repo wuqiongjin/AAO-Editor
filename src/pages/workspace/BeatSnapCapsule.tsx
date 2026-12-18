@@ -6,6 +6,7 @@ import { useUI } from '../../app/ProviderTree';
 import { BEAT_SNAP_PRESETS, BEAT_SNAP_RANGE, parseCustomBeatSnap, stepBeatSnap } from '../../chart/editing/BeatSnap';
 import { t } from '../../i18n';
 import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
+import { useSuppressEnterAnimOnPlay } from '../../ui/useSuppressEnterAnimOnPlay';
 import './BeatSnapCapsule.css';
 
 export default function BeatSnapCapsule() {
@@ -18,6 +19,7 @@ export default function BeatSnapCapsule() {
   const popRef = useRef<HTMLDivElement>(null);
   const { shouldMount, prewarmMounted } = useWorkspacePrewarmMount(open);
   useOncePrewarmLayout(prewarmMounted, popRef, open);
+  useSuppressEnterAnimOnPlay(popRef, open);
 
   const close = () => {
     setOpen(false);

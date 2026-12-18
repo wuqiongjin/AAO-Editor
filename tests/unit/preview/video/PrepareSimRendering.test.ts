@@ -74,3 +74,49 @@ it('票 88 · 窗口小尺寸首进预热时，仍额外覆盖 >=1920 物理像�
   // 既有窗口尺寸 1410x793 要走完，且即使初始 showGameUi=false 也在物理宽 >= 1920 的缓冲上完成 scoreFill 跨档预热
   expect(calls.some((c) => Math.round(c.sx * frame.metrics.w) >= 1920 && c.score >= 600_000 && c.score < 700_000)).toBe(true);
 });
+
+it('票 103 · Retina 2× 宽屏（如 MacBook Pro 16" 1728×2=3456）预热覆盖至真实全屏宽且上限封顶 3840px', async () => {
+  const widths: number[] = [];
+  const origCreate = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+    const el = origCreate(tag);
+    if (tag === 'canvas') {
+      const drawing = {
+        _lastSx: 0,
+        setTransform: (a: number) => { drawing._lastSx = a; },
+        drawImage: () => undefined,
+        getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      };
+      vi.spyOn(el as HTMLCanvasElement, 'getContext').mockReturnValue(drawing as unknown as CanvasRenderingContext2D);
+    }
+    return el;
+  }) as typeof document.createElement);
+  vi.mocked(drawSimFrameAt).mockImplementation((_ctx, f) => {
+    widths.push(Math.round(((_ctx as unknown as { _lastSx?: number })._lastSx ?? 0) * f.metrics.w));
+  });
+
+  const screenDesc = Object.getOwnPropertyDescriptor(window, 'screen');
+  const setScreenWidth = (w: number) => {
+    Object.defineProperty(window, 'screen', { configurable: true, value: { width: w, height: 1117 } });
+  };
+  const hits = Array.from({ length: 100 }, (_, i) => i + 1);
+  const frame = {
+    metrics: { w: 1304, h: 733 },
+    assets: { hud: { scoreFill: {} } },
+    scene: {},
+    chart: { elements: [], bands: [], hitTimes: hits },
+  } as unknown as SimFrameInput;
+
+  try {
+    setScreenWidth(1728);
+    await prepareSimRendering(frame, 2, { yieldNow: async () => {} });
+    expect(Math.max(...widths)).toBe(3456);
+
+    widths.length = 0;
+    setScreenWidth(2560); // 5K 屏 2560×2=5120 应封顶至 3840，避免预热峰值显存过大
+    await prepareSimRendering(frame, 2, { yieldNow: async () => {} });
+    expect(Math.max(...widths)).toBe(3840);
+  } finally {
+    if (screenDesc) Object.defineProperty(window, 'screen', screenDesc);
+  }
+});

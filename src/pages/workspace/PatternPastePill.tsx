@@ -15,6 +15,7 @@ import { useCanvasCapsule } from './useCanvasCapsule';
 import { useCapsuleMaxHeight } from './useCapsuleMaxHeight';
 import { useCapsuleWheelContainment } from './useCapsuleWheelContainment';
 import { useOncePrewarmLayout, useWorkspacePrewarmMount } from './WorkspacePrewarmContext';
+import { useSuppressEnterAnimOnPlay } from '../../ui/useSuppressEnterAnimOnPlay';
 import './CanvasCapsule.css';
 import './PatternPastePill.css';
 
@@ -27,6 +28,7 @@ export default memo(function PatternPastePill() {
   const { shouldMount, prewarmMounted } = useWorkspacePrewarmMount(visible);
   useCapsuleMaxHeight(rootRef, visible);
   useCapsuleWheelContainment(rootRef, visible);
+  useSuppressEnterAnimOnPlay(rootRef, visible);
   useOncePrewarmLayout(prewarmMounted, rootRef, { visible, bodyOpen: open });
 
   if (!shouldMount) return null;

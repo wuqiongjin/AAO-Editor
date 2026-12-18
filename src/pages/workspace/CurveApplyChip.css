@@ -1,0 +1,151 @@
+/* 曲线作用浮标（Curve apply chip，issue 294）：同行轨外轻量改口浮标，自适应字号与双语文案 */
+
+.cac {
+  position: absolute;
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 30px;
+  padding: 3px;
+  border-radius: var(--radius-full);
+  /* 真半透明玻璃：画布可挂任意背景，靠强模糊把背景揉成均匀色场（消除图案对文字的干扰）；
+     底色用主题 surface 的 82–88% 混合，透出质感的同时即使背后全黑/全白也压得住文字对比。 */
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 88%, transparent),
+    color-mix(in srgb, var(--bg-elevated) 82%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+  /* 外圈暗描把浮层从亮/花背景里抠出来；inset 用 --text 做主题自适应内衬
+     （浅色主题暗边 / 深色主题亮边）+ 内顶高光，给一点玻璃厚度 */
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--canvas-bg) 30%, transparent),
+    var(--shadow-lg),
+    inset 0 0 0 1px color-mix(in srgb, var(--text) 5%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--text) 9%, transparent);
+  backdrop-filter: blur(20px) saturate(150%);
+  font-size: var(--text-xs, 12px);
+  white-space: nowrap;
+  pointer-events: auto;
+  animation: cac-pop 140ms var(--ease);
+}
+
+@keyframes cac-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.cac.is-engaged {
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--border));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--canvas-bg) 30%, transparent),
+    var(--shadow-lg),
+    inset 0 0 0 1px color-mix(in srgb, var(--text) 5%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+/* 模式切换的滑动滑块：位置/宽度由 React 实测活动按钮写入，CSS 只负责过渡 */
+.cac__thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  z-index: 0;
+  border-radius: var(--radius-full);
+  background: var(--accent-btn);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--accent-btn-text) 18%, transparent),
+    var(--shadow-sm);
+  transition: transform 200ms var(--ease), width 200ms var(--ease);
+  pointer-events: none;
+}
+
+.cac .cac__seg,
+.cac .cac__done {
+  position: relative;
+  z-index: 1;
+}
+
+.cac .cac__seg {
+  min-height: 22px;
+  padding: 1px 9px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-xs, 12px);
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.cac .cac__seg:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-text);
+}
+
+/* 滑块未实测就位前（如首次弹出时 anchor 晚一帧到）由按钮自带底色兜底，
+   杜绝白色 active 文字失去底色变成"纯白一块"；就位后背景转交滑块承载切换动效 */
+.cac .cac__seg.is-active {
+  background: var(--accent-btn);
+  color: var(--accent-btn-text);
+  font-weight: 600;
+}
+
+.cac.has-thumb .cac__seg.is-active,
+.cac.has-thumb .cac__seg.is-active:hover {
+  background: transparent;
+}
+
+.cac .cac__done {
+  width: 22px;
+  height: 22px;
+  margin-left: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-full);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.cac .cac__done:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+.cac .cac__seg:focus-visible,
+.cac .cac__done:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+/* 同行轨外：从目标段边缘指向浮标的细引线 */
+.cac__leader {
+  position: absolute;
+  z-index: 23;
+  height: 0;
+  border-top: 1px dashed color-mix(in srgb, var(--accent) 70%, transparent);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cac {
+    animation: none;
+  }
+  .cac__thumb {
+    transition: none;
+  }
+}

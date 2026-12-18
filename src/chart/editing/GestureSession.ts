@@ -210,6 +210,47 @@ type DragMoveCacheEntry = {
   result: DragMoveResult;
 };
 
+type PointerPos = { x: number; y: number };
+
+/**
+ * 进行中手势的互斥阶段（判别联合）：任一时刻只可能处于其中一种，
+ * 各阶段自带自己的 anchor / moved / cache / pen / curveClick 数据，
+ * 取代原先散落且需在 6 处手工平铺清零的可空字段。
+ */
+type GesturePhase =
+  | { kind: 'idle' }
+  /** 左键已按下、尚未越过阈值，且未进入拖拽/画笔/曲线第二击 */
+  | { kind: 'pressed'; start: GestureStartAnchor }
+  /** 右键按住（过 8px 起框，否则松手点删） */
+  | { kind: 'right'; start: GestureStartAnchor; moved: boolean }
+  /** 左键越过 8px 阈值后的框选阶段（不可起框的工具也算已越过阈值、无选框） */
+  | { kind: 'marquee'; start: GestureStartAnchor }
+  /** 拖拽候选/拖拽中（过 4px 阈值后 moved = true） */
+  | { kind: 'drag'; start: GestureStartAnchor; anchor: DragAnchor; moved: boolean; cache: DragMoveCacheEntry | null; altHeld: boolean }
+  /** 曲线画笔按下但尚未起笔（200ms 时长门控 / arm 后 8px） */
+  | { kind: 'penPending'; start: GestureStartAnchor; pen: PenState }
+  /** 曲线画笔已起笔（实时采样） */
+  | { kind: 'penActive'; start: GestureStartAnchor; pen: PenState }
+  /** 曲线草稿第二击按住（只等松手放终点） */
+  | { kind: 'curveClick'; start: GestureStartAnchor; pos: { lane: number; preciseBeat: number } | null };
+
+const IDLE_PHASE: GesturePhase = { kind: 'idle' };
+type RightPhase = Extract<GesturePhase, { kind: 'right' }>;
+type DragPhase = Extract<GesturePhase, { kind: 'drag' }>;
+
+const isPhaseMoved = (phase: GesturePhase): boolean => {
+  switch (phase.kind) {
+    case 'marquee':
+    case 'penActive':
+      return true;
+    case 'drag':
+    case 'right':
+      return phase.moved;
+    default:
+      return false;
+  }
+};
+
 const CLEARED_CURVE_HOLD = {
   lockedCurvePos: null,
   curveClickHeld: false,
@@ -249,24 +290,12 @@ export class GestureSession {
   private listeners = new Set<GestureSessionListener>();
   private snap: GestureSnapshot = emptySnapshot();
 
-  private start: GestureStartAnchor | null = null;
-  private moved = false;
+  private phase: GesturePhase = IDLE_PHASE;
   private cancelled = false;
   /** issue 197（方案 1，用户拍板）：按下期间若触发视口缩放/滚动，抬手作废本次单击（abort click） */
   private viewportChangedDuringPress = false;
   /** 手势进行中最后一次输入的画布坐标（拖拽/框选/画笔共用这一份） */
-  private pointerPx: { x: number; y: number } | null = null;
-
-  private drag: DragAnchor | null = null;
-  private dragMoveCache: DragMoveCacheEntry | null = null;
-  private pen: PenState | null = null;
-  /**
-   * issue 282：`curveDraft` 已挂锚点时的第二击按下。持有期间 `move()` 直接短路——
-   * 不起画笔、不起框、`moved` 保持 false（松手自然归 click），`pos` = 按下点锁定落点（可 null）。
-   */
-  private curveClick: { pos: { lane: number; preciseBeat: number } | null } | null = null;
-  /** issue 203：拖拽期间是否按住 Alt（用于圆滑捏形 ↔ 三角捏形实时切换） */
-  private altHeld = false;
+  private pointerPx: PointerPos | null = null;
 
   constructor(host: GestureSessionHost) {
     this.host = host;
@@ -287,36 +316,42 @@ export class GestureSession {
 
   /** Esc 快照的手势四旗（②档）；③–⑤ 由 Editor 另填，本会话不伪造。 */
   escapeGestureFlags(): { pen: boolean; drag: boolean; box: boolean; rightHeld: boolean } {
+    const phase = this.phase;
     return {
-      pen: this.pen !== null,
-      drag: this.drag !== null,
-      box: this.start !== null,
-      rightHeld: this.snap.rightButtonHeld,
+      pen: phase.kind === 'penPending' || phase.kind === 'penActive',
+      drag: phase.kind === 'drag',
+      box: phase.kind !== 'idle',
+      rightHeld: phase.kind === 'right',
     };
   }
 
   /** 左键已按下、window 正在接管手势 */
   isPressed(): boolean {
-    return this.start !== null;
+    return this.phase.kind !== 'idle';
   }
 
   /** 正在拖拽音符/段 */
   isDragging(): boolean {
-    return this.drag !== null;
+    return this.phase.kind === 'drag';
   }
 
   /** issue 203：是否正在对滑条段进行捏形拖拽 */
   isPinchDragging(): boolean {
-    return this.drag !== null && this.drag.items.length === 1 && this.drag.items[0]!.kind === 'slideRegion';
+    const phase = this.phase;
+    return phase.kind === 'drag'
+      && phase.anchor.items.length === 1
+      && phase.anchor.items[0]!.kind === 'slideRegion';
   }
 
   /**
    * issue 203：拖拽中按下或松开 Alt（Q6 实时切换，仅对 slideRegion 捏形生效）
    */
   onAltChange(altKey: boolean): GestureResult {
-    this.altHeld = altKey;
+    const phase = this.phase;
+    if (phase.kind !== 'drag') return this.result();
+    phase.altHeld = altKey;
     if (!this.isPinchDragging() || !this.pointerPx) return this.result();
-    this.updateDragState(this.pointerPx.x, this.pointerPx.y, altKey);
+    this.updateDragState(phase, this.pointerPx.x, this.pointerPx.y, altKey);
     return this.result();
   }
 
@@ -338,10 +373,9 @@ export class GestureSession {
     };
   }
 
-  private updateDragState(cx: number, cy: number, altKey = this.altHeld): void {
-    if (!this.drag) return;
+  private updateDragState(phase: DragPhase, cx: number, cy: number, altKey: boolean): void {
     const w = this.requireWorld();
-    const d = this.dragDelta(cx, cy, this.drag, altKey);
+    const d = this.dragDelta(cx, cy, phase.anchor, altKey);
     if (!d || !hasDragMovement(d)) {
       // issue 277 Q1/Q3：光标回到原位（或捏形回到零净变形）→ 立即清幽灵，
       // 露出底下静止原音符作为明确的「已归位」反馈（松手零副作用）。
@@ -349,7 +383,7 @@ export class GestureSession {
       this.setDragCursor('grabbing');
       return;
     }
-    const r = this.evalDragMove(w, this.drag, d);
+    const r = this.evalDragMove(w, phase, d);
     // 所见即所得：有幽灵 = 松手必落幽灵位；碰撞 / 放不进合法区 → 隐藏幽灵预告回弹
     this.patchSnap({ dragGhost: r.ok && r.ghost && r.ghost.length > 0 ? r.ghost : null });
     // 不可放置（碰撞 / 跨度放不进）时用 not-allowed 讲清"为什么松手无事发生"
@@ -367,47 +401,45 @@ export class GestureSession {
     this.host.detachWindow();
   }
 
+  /**
+   * 单一全量重置入口：清 phase / 取消与视口作废标志 / 指针缓存 / 光标 / 快照并释放 window 监听。
+   * 平铺重置收口到此（begin 左右键、end、cancel、commitRightUp；onToolChange 的半重置走 phase 降级）。
+   */
+  private resetToIdle(): void {
+    this.phase = IDLE_PHASE;
+    this.cancelled = false;
+    this.viewportChangedDuringPress = false;
+    this.pointerPx = null;
+    this.host.setCursor('');
+    this.patchSnap(emptySnapshot());
+    this.host.detachWindow();
+  }
+
   begin(input: GestureBeginInput): GestureResult {
     this.cancelled = false;
-    this.altHeld = false;
     this.viewportChangedDuringPress = false;
     const w = this.requireWorld();
     const pos = w.geometry.posOfVirtualY(input.vy, w.viewport.scale);
     if (input.button === 2) {
       // issue 158：右键也记按下点 + 接管 window，才能过 8px 起框；不启拖拽。
-      this.start = { x: input.x, y: input.y, vx: input.vx, vy: input.vy, pos };
-      this.moved = false;
+      this.resetToIdle();
+      const start: GestureStartAnchor = { x: input.x, y: input.y, vx: input.vx, vy: input.vy, pos };
+      this.phase = { kind: 'right', start, moved: false };
       this.pointerPx = { x: input.x, y: input.y };
-      this.drag = null;
-      this.dragMoveCache = null;
-      this.pen = null;
-      this.curveClick = null;
-      this.patchSnap({
-        rightButtonHeld: true,
-        selectionBox: null,
-        dragGhost: null,
-        dragging: false,
-        penPreview: null,
-        penActive: false,
-        ...CLEARED_CURVE_HOLD,
-      });
+      this.patchSnap({ rightButtonHeld: true });
       this.host.attachWindow();
       return this.result();
     }
     if (input.button !== 0) {
+      // 其它按键（中键等）：不改既有手势，只清本次按下相关的瞬态
+      if (this.phase.kind === 'drag') this.phase.altHeld = false;
       return this.result();
     }
-    this.patchSnap({
-      dragGhost: null, dragging: false, penPreview: null, penActive: false, selectionBox: null,
-      ...CLEARED_CURVE_HOLD,
-    });
-    this.start = { x: input.x, y: input.y, vx: input.vx, vy: input.vy, pos };
-    this.moved = false;
+    this.resetToIdle();
+    const start: GestureStartAnchor = { x: input.x, y: input.y, vx: input.vx, vy: input.vy, pos };
+    this.phase = { kind: 'pressed', start };
     this.pointerPx = { x: input.x, y: input.y };
-    this.drag = null;
-    this.dragMoveCache = null;
-    this.curveClick = null;
-    const ops = this.beginDragCandidate(input.x, input.y, input.shiftKey);
+    const ops = this.beginDragCandidate(start.x, start.y, input.shiftKey, start);
     this.host.attachWindow();
     return this.result(ops);
   }
@@ -417,53 +449,60 @@ export class GestureSession {
     const prevPx = this.pointerPx;
     this.pointerPx = { x: input.x, y: input.y };
     if (this.cancelled) return this.result();
-    if (this.snap.rightButtonHeld) return this.moveRightMarquee(input);
-    if (!this.start) return this.result();
+    const phase = this.phase;
+    if (phase.kind === 'idle') return this.result();
+    if (phase.kind === 'right') return this.moveRightMarquee(phase, input);
     // issue 282：草稿态第二击按住 = 只等松手放终点——移动再远也不起画笔、不起框、不清草稿。
-    // `moved` 保持 false，故 resolveReleaseIntent 天然归 'click'，issue 197 的视口变化作废也复用。
-    if (this.curveClick) return this.result();
+    // 未越阈值（moved 恒 false），故 resolveReleaseIntent 天然归 'click'，issue 197 的视口变化作废也复用。
+    if (phase.kind === 'curveClick') return this.result();
     // issue 282 v3：画笔候选 = 时长门控 + 距离确认。
     // - pending（未起笔）：每次 move 都**静默采样**（按当时视口转 chart 坐标），不发布预览；
     // - 按住满 200ms 惰性 arm（以本次 move 前最近一次指针位置为基准）；
-    // - arm 后单轴 8px、或按下点欧氏 24px 才真正起笔；未起笔松手保持 moved=false → 单击。
-    if (this.pen && !this.moved) {
-      this.recordPendingPen(input.x, input.y);
-      if (!this.pen.armed && this.penElapsed() >= PEN_ARM_MS) {
-        this.pen.armed = true;
-        this.pen.armPx = prevPx ?? { x: input.x, y: input.y };
+    // - arm 后单轴 8px、或按下点欧氏 24px 才真正起笔；未起笔松手保持单击。
+    if (phase.kind === 'penPending') {
+      const pen = phase.pen;
+      this.recordPendingPen(pen, input.x, input.y);
+      if (!pen.armed && this.penElapsed(pen) >= PEN_ARM_MS) {
+        pen.armed = true;
+        pen.armPx = prevPx ?? { x: input.x, y: input.y };
       }
-      if (!this.penCanStart(input.x, input.y)) return this.result();
-      this.moved = true;
-      this.replayPendingPen();
+      if (!this.penCanStart(pen, input.x, input.y)) return this.result();
+      this.phase = { kind: 'penActive', start: phase.start, pen };
+      this.replayPendingPen(pen);
       this.activatePenVisual();
       this.patchSnap({ penPending: false, penPendingPos: null, penPendingRegion: null });
       // issue 282 Q6：选区在**真正起笔**这一帧才清（按下/arm 均不提前清，单击结果不变）。
       const ops: GestureOp[] = w.selectedItems.length > 0 ? [{ t: 'setSelection', items: [] }] : [];
-      this.refreshPenPreview();
+      this.refreshPenPreview(pen);
       return this.result(ops);
     }
-    // issue 141：阈值按**按下意图**分档 —— 拖拽 4px（要跟手），框选 8px（防手抖）。
-    // 画笔不走这里（v3 由上方 pending 分支按 200ms + 距离判定）。
-    // issue 277：阈值只是**起手**闸门——越过一次之后光标再回到按下点附近仍要持续更新手势
-    // （否则拖回原位时幽灵会冻结在最后经过的邻格，见 Q1/Q3）。
-    const threshold = this.drag ? DRAG_THRESHOLD_PX : MARQUEE_THRESHOLD_PX;
-    if (!this.moved && !hasMovedBeyondThreshold(this.start, { x: input.x, y: input.y }, threshold)) {
-      return this.result();
-    }
-    this.moved = true;
-    if (this.drag) {
-      this.patchSnap({ dragging: true, cursorStyle: 'grabbing' });
-      this.host.setCursor('grabbing');
-      if (input.altKey !== undefined) this.altHeld = input.altKey;
-      this.updateDragState(input.x, input.y, this.altHeld);
-      return this.result();
-    }
-    if (this.pen) {
+    if (phase.kind === 'penActive') {
       // 已起笔：持续采样并刷新轨迹预览
       this.activatePenVisual();
-      this.samplePen(input.x, input.y);
+      this.samplePen(phase.pen, input.x, input.y);
       return this.result();
     }
+    if (phase.kind === 'drag') {
+      // issue 141：阈值按**按下意图**分档 —— 拖拽 4px（要跟手），框选 8px（防手抖）。
+      // issue 277：阈值只是**起手**闸门——越过一次之后光标再回到按下点附近仍要持续更新手势
+      // （否则拖回原位时幽灵会冻结在最后经过的邻格，见 Q1/Q3）。
+      if (!phase.moved && !hasMovedBeyondThreshold(phase.start, { x: input.x, y: input.y }, DRAG_THRESHOLD_PX)) {
+        return this.result();
+      }
+      phase.moved = true;
+      this.patchSnap({ dragging: true, cursorStyle: 'grabbing' });
+      this.host.setCursor('grabbing');
+      if (input.altKey !== undefined) phase.altHeld = input.altKey;
+      this.updateDragState(phase, input.x, input.y, phase.altHeld);
+      return this.result();
+    }
+    // pressed / marquee：8px 阈值后进入框选（不可起框的工具也记 moved，只是不产出矩形）
+    const start = phase.start;
+    if (phase.kind === 'pressed'
+      && !hasMovedBeyondThreshold(start, { x: input.x, y: input.y }, MARQUEE_THRESHOLD_PX)) {
+      return this.result();
+    }
+    if (phase.kind === 'pressed') this.phase = { kind: 'marquee', start };
     const ops: GestureOp[] = [];
     if (w.slideBuffer !== null) ops.push({ t: 'setSlideBuffer', point: null });
     // issue 278：起框与 slideBuffer 同款清理 curveDraft，避免残留锚点连线。
@@ -471,7 +510,7 @@ export class GestureSession {
     if (!canStartMarquee(w.armedTool)) return this.result(ops);
     this.patchSnap({
       selectionBox: marqueeRect({
-        start: this.start,
+        start,
         curCanvas: { x: input.x, y: input.y },
         deps: { geometry: w.geometry, viewport: w.viewport },
         surface: w.surface,
@@ -485,88 +524,50 @@ export class GestureSession {
       this.cancelled = false;
       return this.result();
     }
-    if (this.snap.rightButtonHeld) {
-      if (!e || e.button === 2) return this.commitRightUp(e);
+    const phase = this.phase;
+    if (phase.kind === 'right') {
+      if (!e || e.button === 2) return this.commitRightUp(phase, e);
       return this.result();
     }
-    const start = this.start;
-    const moved = this.moved;
+    const start = phase.kind === 'idle' ? null : phase.start;
+    const moved = isPhaseMoved(phase);
     const box = this.snap.selectionBox;
-    const drag = this.drag;
-    const pen = this.pen;
+    const dragPhase = phase.kind === 'drag' ? phase : null;
+    const pen = phase.kind === 'penPending' || phase.kind === 'penActive' ? phase.pen : null;
     const viewportChanged = this.viewportChangedDuringPress;
     const intent = resolveReleaseIntent({
-      e, start, moved, drag, box, pen: pen !== null,
+      e, start, moved, drag: dragPhase?.anchor ?? null, box, pen: pen !== null,
     });
     if (intent === 'continue') return this.result();
 
-    this.start = null;
-    this.drag = null;
-    this.pen = null;
-    this.curveClick = null;
-    this.pointerPx = null;
-    this.moved = false;
-    this.viewportChangedDuringPress = false;
-    this.host.setCursor('');
-    this.patchSnap({
-      dragGhost: null,
-      dragging: false,
-      penPreview: null,
-      penActive: false,
-      selectionBox: null,
-      cursorStyle: '',
-      ...CLEARED_CURVE_HOLD,
-    });
-    this.host.detachWindow();
+    this.resetToIdle();
 
     if (intent === 'abort' || !start || !e) return this.result();
 
     let ops: GestureOp[] = [];
     if (intent === 'commitPen' && pen) {
       ops = this.commitPen(pen, e);
-    } else if (intent === 'commitDrag' && drag) {
-      ops = this.commitDrag(drag, e);
+    } else if (intent === 'commitDrag' && dragPhase) {
+      ops = this.commitDrag(dragPhase, e);
     } else if (intent === 'commitBox' && box) {
       ops = this.commitBox(box);
     } else if (intent === 'click') {
       // issue 197（方案 1，用户拍板）：按下期间若发生视口变化且未移动（未产生拖拽/选框），
       // 抬手安全作废本次单击（abort click），防止用户缩放视口后误触放置/删除/选区。
-      if (viewportChanged) {
-        this.dragMoveCache = null;
-        return this.result();
-      }
+      if (viewportChanged) return this.result();
       const w = this.requireWorld();
       const p = anchorToCanvas(start, { geometry: w.geometry, viewport: w.viewport });
       ops = this.clickAt(p.x, p.y, e);
     }
-    this.dragMoveCache = null;
     return this.result(ops);
   }
 
   cancel(): GestureResult {
     const g = this.escapeGestureFlags();
     if (!g.pen && !g.drag && !g.box && !g.rightHeld) return { ...this.result(), consumed: false };
+    this.resetToIdle();
+    // 作废到下一次 end/begin：期间 move 全部短路（issue「取消后 move 不再推进幽灵」）
     this.cancelled = true;
-    this.pen = null;
-    this.drag = null;
-    this.dragMoveCache = null;
-    this.curveClick = null;
-    this.start = null;
-    this.moved = false;
-    this.viewportChangedDuringPress = false;
-    this.pointerPx = null;
-    this.host.setCursor('');
-    this.patchSnap({
-      dragGhost: null,
-      dragging: false,
-      penPreview: null,
-      penActive: false,
-      selectionBox: null,
-      rightButtonHeld: false,
-      cursorStyle: '',
-      ...CLEARED_CURVE_HOLD,
-    });
-    this.host.detachWindow();
     return { ...this.result(), consumed: true };
   }
 
@@ -580,7 +581,8 @@ export class GestureSession {
       this.world = { ...this.world, viewport, geometry, surface };
     }
     const w = this.world;
-    if (!w || !this.start) return this.result();
+    const phase = this.phase;
+    if (!w || phase.kind === 'idle') return this.result();
     const abortClick = options?.abortClick !== false;
     if (abortClick) {
       this.viewportChangedDuringPress = true;
@@ -590,27 +592,28 @@ export class GestureSession {
     // issue 197：若尚未越过阈值（原地按住未移动），缩放不产生选框；
     // 仅在 abortClick === true（缩放/手动滚动）时重锚起点并解除曲线锁定预览；
     // issue 286 #6：播放自动滚动（abortClick === false）保留按下点虚拟锚点与锁定态，不作废单击。
-    if (!this.moved) {
+    if (!isPhaseMoved(phase)) {
       if (abortClick) {
         if (cursor) {
           const v = geometry.canvasToVirtual(cursor.x, cursor.y, viewport);
           const pos = geometry.posOfVirtualY(v.y, viewport.scale);
-          this.start = { x: cursor.x, y: cursor.y, vx: v.x, vy: v.y, pos };
+          phase.start = { x: cursor.x, y: cursor.y, vx: v.x, vy: v.y, pos };
         }
         // issue 284 #5（方案 A）：视口变化已使未起笔的本次单击作废，解除按下点视觉锁定
-        // 恢复跟随实时光标（不断流、不闪回）；保留 this.curveClick / this.pen 占位拦截框选或允许起笔。
-        if (this.curveClick) this.curveClick.pos = null;
+        // 恢复跟随实时光标（不断流、不闪回）；保留 curveClick / pen 阶段占位拦截框选或允许起笔。
+        if (phase.kind === 'curveClick') phase.pos = null;
         this.patchSnap(CLEARED_CURVE_HOLD);
       }
       return this.result();
     }
 
-    if (cursor && !this.drag) {
-      const isMarquee = this.snap.rightButtonHeld || (!this.pen && canStartMarquee(w.armedTool));
+    if (cursor && phase.kind !== 'drag') {
+      const isMarquee = phase.kind === 'right'
+        || (phase.kind !== 'penActive' && canStartMarquee(w.armedTool));
       if (isMarquee) {
         this.patchSnap({
           selectionBox: marqueeRect({
-            start: this.start,
+            start: phase.start,
             curCanvas: cursor,
             deps: { geometry, viewport },
             surface,
@@ -619,16 +622,19 @@ export class GestureSession {
       }
       return this.result();
     }
-    const drag = this.drag;
-    if (!drag || !cursor) return this.result();
-    this.updateDragState(cursor.x, cursor.y, this.altHeld);
+    if (phase.kind !== 'drag' || !cursor) return this.result();
+    this.updateDragState(phase, cursor.x, cursor.y, phase.altHeld);
     return this.result();
   }
 
   onToolChange(armedTool: MatrixTool | null): GestureResult {
     if (armedTool !== 'curve') {
-      this.pen = null;
-      this.curveClick = null;
+      // 半重置（issue 282）：只清画笔/曲线第二击子态，保留按下锚点与已越阈值的阶段；
+      // 表达为 phase 降级，不走 resetToIdle。
+      const phase = this.phase;
+      if (phase.kind === 'penPending') this.phase = { kind: 'pressed', start: phase.start };
+      else if (phase.kind === 'penActive') this.phase = { kind: 'marquee', start: phase.start };
+      else if (phase.kind === 'curveClick') this.phase = { kind: 'pressed', start: phase.start };
       const dropPenCursor = this.snap.cursorStyle === PEN_CURSOR;
       if (this.snap.penPreview || this.snap.penActive || dropPenCursor || this.snap.curveClickHeld
         || this.snap.penPending) {
@@ -644,21 +650,11 @@ export class GestureSession {
     return this.result();
   }
 
-  private commitRightUp(e: GestureEndInput | null): GestureResult {
+  private commitRightUp(phase: RightPhase, e: GestureEndInput | null): GestureResult {
     const box = this.snap.selectionBox;
-    const start = this.start;
+    const start = phase.start;
     const viewportChanged = this.viewportChangedDuringPress;
-    this.start = null;
-    this.moved = false;
-    this.pointerPx = null;
-    this.viewportChangedDuringPress = false;
-    this.host.setCursor('');
-    this.patchSnap({
-      rightButtonHeld: false,
-      selectionBox: null,
-      cursorStyle: '',
-    });
-    this.host.detachWindow();
+    this.resetToIdle();
     if (!e) return this.result();
     const w = this.requireWorld();
     // issue 286 B2（修订 issue 158）：右键已起框后移出画布边界松手，同样按边缘钳制框执行删除
@@ -688,16 +684,15 @@ export class GestureSession {
   }
 
   /** 右键框选：过 8px 起框；不走 canStartMarquee（粘贴/音符代码左键例外不套右键）。 */
-  private moveRightMarquee(input: GestureMoveInput): GestureResult {
-    if (!this.start) return this.result();
-    if (!hasMovedBeyondThreshold(this.start, { x: input.x, y: input.y }, MARQUEE_THRESHOLD_PX)) {
+  private moveRightMarquee(phase: RightPhase, input: GestureMoveInput): GestureResult {
+    if (!hasMovedBeyondThreshold(phase.start, { x: input.x, y: input.y }, MARQUEE_THRESHOLD_PX)) {
       return this.result();
     }
-    this.moved = true;
+    phase.moved = true;
     const w = this.requireWorld();
     this.patchSnap({
       selectionBox: marqueeRect({
-        start: this.start,
+        start: phase.start,
         curCanvas: { x: input.x, y: input.y },
         deps: { geometry: w.geometry, viewport: w.viewport },
         surface: w.surface,
@@ -706,7 +701,9 @@ export class GestureSession {
     return this.result();
   }
 
-  private beginDragCandidate(cx: number, cy: number, shiftKey: boolean): GestureOp[] {
+  private beginDragCandidate(
+    cx: number, cy: number, shiftKey: boolean, start: GestureStartAnchor,
+  ): GestureOp[] {
     const w = this.requireWorld();
     const intent = resolvePressIntent({
       cx, cy, armedTool: w.armedTool, shiftKey,
@@ -718,15 +715,13 @@ export class GestureSession {
     });
     const ops: GestureOp[] = [];
     if (intent.kind === 'drag') {
-      this.drag = intent.anchor;
-      this.dragMoveCache = null;
+      this.phase = { kind: 'drag', start, anchor: intent.anchor, moved: false, cache: null, altHeld: false };
     }
     if (intent.kind === 'curveClick') {
       // issue 282：第二击只等松手——锁住按下点给渲染层画终点幽灵，按住期间不起任何手势。
-      this.curveClick = {
-        pos: intent.pos ? { lane: intent.pos.lane, preciseBeat: intent.pos.beat } : null,
-      };
-      this.patchSnap({ lockedCurvePos: this.curveClick.pos, curveClickHeld: true });
+      const pos = intent.pos ? { lane: intent.pos.lane, preciseBeat: intent.pos.beat } : null;
+      this.phase = { kind: 'curveClick', start, pos };
+      this.patchSnap({ lockedCurvePos: pos, curveClickHeld: true });
     }
     if (intent.kind === 'pen') {
       // issue 282 Q6 / v3：选区不再在按下瞬间清空；按下只进入候选（pending），
@@ -735,7 +730,7 @@ export class GestureSession {
       // pending 期间不画端点幽灵，避免把整段重烘焙的单击画成挂锚点（所见即所得）。
       const pressHit = intent.hit;
       const pendingRegion = pressHit?.kind === 'slideRegion' ? pressHit : null;
-      this.pen = {
+      const pen: PenState = {
         start: { beat: intent.start.beat, lane: intent.start.lane, subBeat: 0 },
         samples: [],
         last: { beat: intent.start.beat, lane: intent.start.lane },
@@ -748,6 +743,7 @@ export class GestureSession {
         armPx: null,
         pendingTrail: [],
       };
+      this.phase = { kind: 'penPending', start, pen };
       this.patchSnap({
         penPreview: null,
         penPending: true,
@@ -764,8 +760,8 @@ export class GestureSession {
     return this.host.now ? this.host.now() : performance.now();
   }
 
-  private penElapsed(): number {
-    return this.pen ? this.nowMs() - this.pen.pressAt : 0;
+  private penElapsed(pen: PenState): number {
+    return this.nowMs() - pen.pressAt;
   }
 
   /**
@@ -773,9 +769,7 @@ export class GestureSession {
    * - 大位移旁路：按下点起**欧氏**距离 ≥ 24px（快速甩笔，不等 200ms）；
    * - 时长确认：arm 后相对 arm 时刻位置**单轴**移动 ≥ 8px。
    */
-  private penCanStart(cx: number, cy: number): boolean {
-    const pen = this.pen;
-    if (!pen) return false;
+  private penCanStart(pen: PenState, cx: number, cy: number): boolean {
     const dx = cx - pen.pressPx.x;
     const dy = cy - pen.pressPx.y;
     if (dx * dx + dy * dy >= PEN_LARGE_MOVE_PX * PEN_LARGE_MOVE_PX) return true;
@@ -784,10 +778,10 @@ export class GestureSession {
   }
 
   /** 按当时视口把光标换算为画笔采样点与跨层 Δy 上限（pending 记录与实时采样共用）。 */
-  private resolvePenStep(mouseX: number, mouseY: number): { target: PenPoint; maxBeats: number } | null {
+  private resolvePenStep(
+    pen: PenState, mouseX: number, mouseY: number,
+  ): { target: PenPoint; maxBeats: number } | null {
     const w = this.requireWorld();
-    const pen = this.pen;
-    if (!pen) return null;
     const oracle = (cx: number, cy: number) =>
       penCursorAt({ geometry: w.geometry, viewport: w.viewport, beatDisplay: w.beatDisplay }, w.chartEndBeat, cx, cy);
     const prevCanvasY = pen.lastValid.y;
@@ -820,18 +814,15 @@ export class GestureSession {
   }
 
   /** issue 284 #1：pending 阶段只按当时视口记录原始轨迹点，不提前写 pen.dir。 */
-  private recordPendingPen(mouseX: number, mouseY: number): void {
-    const pen = this.pen;
-    if (!pen) return;
-    const step = this.resolvePenStep(mouseX, mouseY);
+  private recordPendingPen(pen: PenState, mouseX: number, mouseY: number): void {
+    const step = this.resolvePenStep(pen, mouseX, mouseY);
     if (step) pen.pendingTrail.push(step);
   }
 
   /** issue 284 #1：真正起笔帧以净拍差定方向并回放 pendingTrail（净拍差不足 1 步则清掉亚步长抖动）。 */
-  private replayPendingPen(): void {
+  private replayPendingPen(pen: PenState): void {
     const w = this.requireWorld();
-    const pen = this.pen;
-    if (!pen || pen.pendingTrail.length === 0) return;
+    if (pen.pendingTrail.length === 0) return;
     const stepBeat = 1 / w.curveConfig.precision;
     const endPt = pen.pendingTrail[pen.pendingTrail.length - 1]!.target;
     const netBeat = endPt.beat - pen.start.beat;
@@ -847,20 +838,16 @@ export class GestureSession {
   }
 
   /** 已起笔：实时采样并刷新画笔轨迹预览。 */
-  private samplePen(mouseX: number, mouseY: number): void {
+  private samplePen(pen: PenState, mouseX: number, mouseY: number): void {
     const w = this.requireWorld();
-    const pen = this.pen;
-    if (!pen) return;
-    const entry = this.resolvePenStep(mouseX, mouseY);
+    const entry = this.resolvePenStep(pen, mouseX, mouseY);
     if (!entry) return;
     this.appendPenStep(pen, 1 / w.curveConfig.precision, entry);
-    this.refreshPenPreview();
+    this.refreshPenPreview(pen);
   }
 
   /** issue 282 v3：按当前采样序列刷新画笔轨迹预览（起笔帧回溯 pending 采样后复用）。 */
-  private refreshPenPreview(): void {
-    const pen = this.pen;
-    if (!pen) return;
+  private refreshPenPreview(pen: PenState): void {
     const far = pen.samples.at(-1);
     const stroke = far
       ? resolvePenStroke(pen.start, pen.samples, pen.dir, { beat: far.beat, lane: far.lane })
@@ -886,15 +873,15 @@ export class GestureSession {
     return ops;
   }
 
-  private commitDrag(drag: DragAnchor, e: GestureEndInput): GestureOp[] {
+  private commitDrag(phase: DragPhase, e: GestureEndInput): GestureOp[] {
     const w = this.requireWorld();
-    const altKey = e.altKey ?? this.altHeld;
-    const d = this.dragDelta(e.x, e.y, drag, altKey);
+    const altKey = e.altKey ?? phase.altHeld;
+    const d = this.dragDelta(e.x, e.y, phase.anchor, altKey);
     if (!d || !hasDragMovement(d)) {
       // issue 277 Q1/Q3：拖回原位 / 零净变形 = 与 Esc 取消同效（不提交、不改选区、不压栈）
       return [];
     }
-    const r = this.evalDragMove(w, drag, d);
+    const r = this.evalDragMove(w, phase, d);
     // 碰撞 / 放不进合法区 → 回弹；`notes` 引用全等 = 无净改动 → 不发空 setNotes
     // （保护 ChartEditingState 的 fidelity.pristine，issue 277 Q4/Q5）
     if (!r.ok || r.notes === w.notes) return [];
@@ -909,17 +896,18 @@ export class GestureSession {
    * 非捏形（离散网格移动）在单次拖拽会话内缓存最近一次产物，同格高频 mousemove 与
    * 紧随其后的 mouseup 直接 O(1) 复用；捏形每帧都要按光标重算，不进缓存。
    */
-  private evalDragMove(w: GestureWorld, drag: DragAnchor, d: DragDelta): DragMoveResult {
+  private evalDragMove(w: GestureWorld, phase: DragPhase, d: DragDelta): DragMoveResult {
+    const drag = phase.anchor;
     const isPinch = drag.items.length === 1 && drag.items[0]!.kind === 'slideRegion';
     if (isPinch) return planDragMove(w.notes, drag.items, d, this.dragMoveBounds(w));
-    const c = this.dragMoveCache;
+    const c = phase.cache;
     if (c && c.notes === w.notes && c.dBeat === d.dBeat && c.dLane === d.dLane
       && c.chartEndBeat === w.chartEndBeat && c.beatDisplay === w.beatDisplay
       && c.geometry === w.geometry && c.stretchCurveOnNodeDrag === w.stretchCurveOnNodeDrag) {
       return c.result;
     }
     const result = planDragMove(w.notes, drag.items, d, this.dragMoveBounds(w));
-    this.dragMoveCache = {
+    phase.cache = {
       notes: w.notes,
       dBeat: d.dBeat,
       dLane: d.dLane,
@@ -1005,6 +993,7 @@ export class GestureSession {
         clipboard: w.clipboard,
         pastePattern: w.pastePattern,
         chartEndBeat: w.chartEndBeat,
+        chartLengthSeconds: w.chartEndBeat === w.geometry.chartEndBeat ? w.geometry.chartLengthSeconds : undefined,
         beatDisplay: w.beatDisplay,
         selectedItems: w.selectedItems,
         curveDraft: w.curveDraft,
@@ -1015,7 +1004,7 @@ export class GestureSession {
     ];
   }
 
-  private dragDelta(mx: number, my: number, drag: DragAnchor | null, altKey = this.altHeld): DragDelta | null {
+  private dragDelta(mx: number, my: number, drag: DragAnchor | null, altKey: boolean): DragDelta | null {
     if (!drag) return null;
     const w = this.requireWorld();
     // issue 277：只取层内连续拍位 + 离散轨号（三者对任意画布坐标连续有定义），

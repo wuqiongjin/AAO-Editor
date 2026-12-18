@@ -167,18 +167,48 @@ describe('buildActiveNoteIcons（扁平化 + 墨迹组合，2026-08-24 视觉修
     expect(icons.dirFor('L', 0).x).toBe(dirPack.dirL[3]!.x);
   });
 
-  it('slideEndpointFor 全轨扁平（票 77：按住端帽不随插值轨位换图）', () => {
+  it('slideEndpointFor 保持扁平（编辑器口径），*LaneFor 全部逐轨取图（票 104：仿真场对标游戏实机）', () => {
     const flat = skin00.long[FLAT_LANE]!;
-    // 含小数 / 越界轨位：一律恒回中间轨那张（编辑器端点同口径）
+    // 编辑器扁平口径不变：含小数 / 越界轨位一律恒回中间轨
     for (const lane of [0, 2, 3, 6, -1, 2.6, 9]) {
       const cfg = icons.slideEndpointFor(lane);
       expect(cfg.src).toBe(skin00.atlas);
       expect(cfg.x).toBe(flat.x);
       expect(cfg.y).toBe(flat.y);
     }
-    // 逐轨七张确实各自带不同轨位的舞台透视倾角 ⇒ 这正是不能按轨取图的理由
-    const rects = [0, 1, 2, 3, 4, 5, 6].map((l) => `${skin00.long[l]!.x},${skin00.long[l]!.y}`);
-    expect(new Set(rects).size).toBe(7);
+
+    // 仿真场逐轨口径：tap / tapVirtual / flick / skill / slideEndpoint 各自 0..6 七张互异 + 小数/越界钳位
+    const cases = [
+      ['tapLaneFor', (l: number) => icons.tapLaneFor(l), skin00.tap],
+      ['tapVirtualLaneFor', (l: number) => icons.tapVirtualLaneFor(l), skin00.tapVirtual],
+      ['flickLaneFor', (l: number) => icons.flickLaneFor(l), skin00.flick],
+      ['skillLaneFor', (l: number) => icons.skillLaneFor(l), skin00.skill],
+      ['slideEndpointLaneFor', (l: number) => icons.slideEndpointLaneFor(l), skin00.long],
+    ] as const;
+    for (const [, getter, arr] of cases) {
+      for (const lane of [0, 2, 3, 6]) {
+        const cfg = getter(lane);
+        expect(cfg.src).toBe(skin00.atlas);
+        expect(cfg.x).toBe(arr[lane]!.x);
+        expect(cfg.y).toBe(arr[lane]!.y);
+      }
+      const rects = [0, 1, 2, 3, 4, 5, 6].map((l) => `${getter(l).x},${getter(l).y}`);
+      expect(new Set(rects).size).toBe(7);
+      // 小数就近取整 + 越界钳位 + 非有限值安全回落 FLAT_LANE
+      expect(getter(2.4).x).toBe(arr[2]!.x);
+      expect(getter(2.6).x).toBe(arr[3]!.x);
+      expect(getter(-2).x).toBe(arr[0]!.x);
+      expect(getter(9).x).toBe(arr[6]!.x);
+      expect(getter(Number.NaN).x).toBe(arr[FLAT_LANE]!.x);
+      expect(getter(Number.POSITIVE_INFINITY).x).toBe(arr[FLAT_LANE]!.x);
+      expect(getter(Number.NEGATIVE_INFINITY).x).toBe(arr[FLAT_LANE]!.x);
+    }
+    expect(icons.dirLaneFor('L', Number.NaN).x).toBe(dirPacks.find((p) => p.id === 'directionalflickskin00')!.dirL[FLAT_LANE]!.x);
+    // 编辑器普通扁平方法不受影响
+    expect(icons.tapFor(0).x).toBe(skin00.tap[FLAT_LANE]!.x);
+    expect(icons.tapVirtualFor(0).x).toBe(skin00.tapVirtual[FLAT_LANE]!.x);
+    expect(icons.flickFor(0).x).toBe(skin00.flick[FLAT_LANE]!.x);
+    expect(icons.skillFor(0).x).toBe(skin00.skill[FLAT_LANE]!.x);
   });
 
   // 钉的是构建期对真实图集实测的墨迹值（note_flick_l_3 left 42 / right 56），

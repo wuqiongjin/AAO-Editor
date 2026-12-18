@@ -94,9 +94,8 @@ function fakeTile(bytes: number) {
 
 describe('issue 195 · 瓦片预算规划', () => {
   it('240% 下单块 ≈29.1MiB，64MiB 预算只能容 2 块；视口块判定不含 padding', () => {
-    // issue 212：Retina 2.0x 下瓦片按 2.0x 光栅化（原 1.5x 封顶已上调）
-    // 1550·2 宽 (3100) × round(512·2.4·2.0) 高 (2458) × 4B = 30,479,200B
-    expect(tileBytesFor(SURFACE.w, ES, DPR)).toBe(30_479_200);
+    // issue 212 / issue 295：Retina 2.0x 下 1550·2 宽 (3100) × (round(512·2.4·2.0) + 4 出血 = 2462) × 4B = 30,528,800B
+    expect(tileBytesFor(SURFACE.w, ES, DPR)).toBe(30_528_800);
     expect(maxTilesForBudget(SURFACE.w, ES, DPR)).toBe(2);
 
     const g = makeGeometry();

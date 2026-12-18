@@ -6,6 +6,7 @@ import {
   getEffectiveDpr,
   TILE_DPR_CAP,
   TILE_PX,
+  TILE_BLEED_DEV_PX,
   tileBytesFor,
   maxTilesForBudget,
   type NoteLayerCache,
@@ -91,8 +92,8 @@ describe('issue 212 · noteLayerCache DPR 与 Retina 2.0x 像素对齐', () => {
 
       // 宽 = surface.w * 2.0 = 1600
       expect(tileCanvas.width).toBe(SURFACE.w * 2.0);
-      // 高 = (TILE_PX * es) * 2.0 = 512 * 1 * 2 = 1024
-      expect(tileCanvas.height).toBe(TILE_PX * ES * 2.0);
+      // 核心高 = (TILE_PX * es) * 2.0 = 1024，含 issue 295 上下各 2px 设备像素出血
+      expect(tileCanvas.height).toBe(TILE_PX * ES * 2.0 + 2 * TILE_BLEED_DEV_PX);
 
       // 瓦片像素比 / 主画布 DPR 严格为 1.0（无 1.333x 放大插值）
       const tileDpr = tileCanvas.width / SURFACE.w;
@@ -102,9 +103,9 @@ describe('issue 212 · noteLayerCache DPR 与 Retina 2.0x 像素对齐', () => {
     });
 
     it('DPR=2.0 下显存预算与容量规划安全可控（64MiB 预算正常容纳）', () => {
-      // 800 宽 × (512·1.0) CSS × 2.0 DPR = 1600 × 1024 × 4B = 6,553,600 B (6.25 MiB)
+      // 800 宽 × (512·1.0·2.0 + 4 出血) = 1600 × 1028 × 4B = 6,579,200 B (~6.27 MiB)
       const bytes = tileBytesFor(SURFACE.w, ES, 2.0);
-      expect(bytes).toBe(1600 * 1024 * 4);
+      expect(bytes).toBe(1600 * (1024 + 2 * TILE_BLEED_DEV_PX) * 4);
       // 64 MiB 预算能容纳 10 块，远超视口所需的 2~4 块
       const maxTiles = maxTilesForBudget(SURFACE.w, ES, 2.0);
       expect(maxTiles).toBe(10);

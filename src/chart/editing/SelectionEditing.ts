@@ -1,6 +1,6 @@
 import type { ChartNote, SelectionItem, SlideNote } from '../types';
 import { connectionToNote } from './SlideCombination';
-import { spanConnIndices, regionIdentity } from './SlideSegments';
+import { isSlideLike, spanConnIndices, regionIdentity } from './SlideSegments';
 import { horizontalMirrorSelection } from './HorizontalMirror';
 import { DEFAULT_BPM } from '../../audio/AudioTiming';
 import { hasAnyBpmNote } from './ChartConverter';
@@ -11,8 +11,8 @@ import { hasAnyBpmNote } from './ChartConverter';
  * 也兼容整条音符（{kind:'note'}，含 Ctrl+左键选中的整条滑条）。
  */
 
-/** 滑条 / 长条同构判定（Slide 与 Long 结构完全等价，见 types.ts） */
-export const isSlide = (n: ChartNote): n is SlideNote => n.type === 'Slide' || n.type === 'Long';
+/** 滑条 / 长条同构判定（Slide 与 Long 结构完全等价，见 types.ts）；委托 `SlideSegments.isSlideLike` 单一实现，保留旧签名供既有调用方按 SlideNote 收窄 */
+export const isSlide = (n: ChartNote): n is SlideNote => isSlideLike(n);
 
 // 把 items 按 noteIndex 分组，返回 Map
 const groupByNote = (items: SelectionItem[]): Map<number, SelectionItem[]> => {

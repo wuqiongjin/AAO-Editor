@@ -87,4 +87,13 @@ describe('issue 80 · 实时预览性能护栏', () => {
     expect(simField).toMatch(/packComboSlicesIntoBitmap/);
     expect(simField).toMatch(/hudChromeUnder/);
   });
+
+  it('票 103：仅在 darwin 禁用 SkiaGraphite 消除 Dawn↔ANGLE 跨队列同步，win32 启动参数保持隔离', () => {
+    const main = readStripped('electron/main.cjs');
+    expect(main).toMatch(/process\.platform\s*===\s*'darwin'[\s\S]{0,200}appendSwitch\('disable-features',\s*'SkiaGraphite'\)/);
+    expect(main).toMatch(/process\.platform\s*===\s*'win32'[\s\S]{0,200}appendSwitch\('disable-direct-composition'\)/);
+    // 确保 win32 块里没有误加 SkiaGraphite
+    const winBlock = main.match(/if\s*\(process\.platform\s*===\s*'win32'[\s\S]*?\}/)?.[0] ?? '';
+    expect(winBlock).not.toContain('SkiaGraphite');
+  });
 });

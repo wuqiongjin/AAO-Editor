@@ -3,7 +3,7 @@
 //   问题 4：场地图 / 判定线拉满画布 ⇒ 素材自带的轨道标记与车道线跟音符错位（应"设计 px 1:1"）。
 //
 // 单测为什么够：出帧是纯函数（`drawSimFrameAt(ctx, frame, seconds)`）——把精灵换成记录替身，
-// 就能看清"这一秒画了哪些元素、画在哪个矩形"；**光栅观感**仍归 `scripts/sim-shot.mjs` 的位图人工核对。
+// 就能看清"这一秒画了哪些元素、画在哪个矩形"；**光栅观感**仍归 `scripts/verify/sim-shot.mjs` 的位图人工核对。
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hasAssetSnapshot } from '@/tests/support/assetSnapshot';
 import type { ChartNote, SingleNote, SlideNote } from '@/src/chart/types';
@@ -43,6 +43,7 @@ import {
   playLineRect,
   simDualLineThickness,
   simNoteRect,
+  visibleApproach,
 } from '@/src/preview/video/sim/simGeometry';
 import {
   SIM_BAND_RASTER_MATERIAL,
@@ -633,7 +634,52 @@ describe('drawSimFrameAt · 音符盒子 / 同时点击线 / 背景取景（票 
     expect(draws.slice(0, 3).filter((d) => d.sx === edge.x && d.sy === edge.y)).toHaveLength(3);
   });
 
-  it.skipIf(!hasAssetSnapshot)('按住期间接触点画**滑条端点**（票 25 #2 + 77：全轨统一扁平端帽）', () => {
+  it.skipIf(!hasAssetSnapshot)('下落音符全类**逐轨**取图（票 104：单键/虚拍/滑键/技能键/滑条端点对标游戏，含镜向）', () => {
+    const { spriteIcon, draws } = makeRecordingSprite();
+    const notes: ChartNote[] = [
+      { type: 'Single', beat: 2, lane: 0 },
+      { type: 'Single', beat: 2, subBeat: 1, lane: 1 }, // 色觉辅助虚拍（beatDisplay = 4）
+      { type: 'Single', beat: 2, lane: 5, flick: true },
+      { type: 'Single', beat: 2, lane: 6, skill: true },
+      slide([{ beat: 2, lane: 0 }, { beat: 4, lane: 6, flick: true }]),
+      slide([{ beat: 2, lane: 1, skill: true }, { beat: 4, lane: 5 }]),
+    ];
+    const base = frameOf(notes, spriteIcon);
+    const frame: SimFrameInput = {
+      ...base,
+      chart: buildSimChart({ ...base.scene, colorAssist: true }, icons),
+      scene: { ...base.scene, colorAssist: true },
+    };
+    drawSimFrameAt(recordingCtx().proxy, frame, 0.9);
+    const hitAt = (lane: number, sx: number, sy: number) =>
+      draws.some((d) => Math.abs(d.x - laneCenterX(frame.metrics, lane, visibleApproach(0.9, 1, frame.chart.approachS)!)) < 1e-3
+        && d.sx === sx && d.sy === sy);
+
+    expect(hitAt(0, icons.tapLaneFor(0).x, icons.tapLaneFor(0).y)).toBe(true);
+    expect(hitAt(0, icons.slideEndpointLaneFor(0).x, icons.slideEndpointLaneFor(0).y)).toBe(true);
+    expect(hitAt(1, icons.skillLaneFor(1).x, icons.skillLaneFor(1).y)).toBe(true);
+    expect(hitAt(5, icons.flickLaneFor(5).x, icons.flickLaneFor(5).y)).toBe(true);
+    expect(hitAt(6, icons.skillLaneFor(6).x, icons.skillLaneFor(6).y)).toBe(true);
+    // 虚拍（beat 2.25 = 1.125s）在 lane 1 取 tapVirtualLaneFor(1)
+    const v1 = icons.tapVirtualLaneFor(1);
+    expect(draws.some((d) => d.sx === v1.x && d.sy === v1.y)).toBe(true);
+
+    // 滑条尾端点带 flick（beat 4 = 2.0s, lane 6）：取 flickLaneFor(6)
+    draws.length = 0;
+    drawSimFrameAt(recordingCtx().proxy, frame, 1.5);
+    const tailFlick = icons.flickLaneFor(6);
+    expect(draws.some((d) => d.sx === tailFlick.x && d.sy === tailFlick.y)).toBe(true);
+
+    // 镜向模式：原 lane 0 翻到 lane 6，取 lane 6 的逐轨精灵而非 lane 0
+    const mRec = makeRecordingSprite();
+    const mBase = frameOf([{ type: 'Single', beat: 2, lane: 0 }], mRec.spriteIcon);
+    const mScene = { ...mBase.scene, mirror: true };
+    drawSimFrameAt(recordingCtx().proxy, { ...mBase, scene: mScene, chart: buildSimChart(mScene, icons) }, 0.9);
+    expect(mRec.draws).toHaveLength(1);
+    expect([mRec.draws[0]!.sx, mRec.draws[0]!.sy]).toEqual([icons.tapLaneFor(6).x, icons.tapLaneFor(6).y]);
+  });
+
+  it.skipIf(!hasAssetSnapshot)('按住期间接触点画**滑条端点**（票 25 #2 + 104：逐轨端帽随插值轨位换档）', () => {
     const { spriteIcon, draws } = makeRecordingSprite();
     const sprites = fakeSprites() as unknown as SimSprites;
     // lane 0 → 4：1s → 4s。取 2.5s ⇒ 按住位 = lane 2，且末结点（4s）还没进可见窗（T = 1.25s）
@@ -649,17 +695,17 @@ describe('drawSimFrameAt · 音符盒子 / 同时点击线 / 背景取景（票 
     const endpoint = draws[0]!;
     expect(endpoint.x).toBeCloseTo(laneCenterX(frame.metrics, 2, 1), 6); // 随插值轨位走
     expect(endpoint.y).toBeCloseTo(frame.metrics.laneHeight, 6); // 压在判定线上
-    // 票 77：任意轨位都取 FLAT_LANE 那张；逐轨 note_long_<lane> 自带舞台透视倾角（外轨歪）
-    const flat = icons.slideEndpointFor(3);
-    expect(endpoint.sx).toBe(flat.x);
-    expect(endpoint.sy).toBe(flat.y);
-    expect(endpoint.src).toBe(flat.src);
+    // 票 104：按插值轨位取逐轨 note_long_<round(lane)>（与下落音符同口径）
+    const wantLane2 = icons.slideEndpointLaneFor(2);
+    expect(endpoint.sx).toBe(wantLane2.x);
+    expect(endpoint.sy).toBe(wantLane2.y);
+    expect(endpoint.src).toBe(wantLane2.src);
     // 端点与单键同一个盒子（自然比，noteSize = 1）
     const box = simNoteRect(frame.metrics, 1, 1, 120 / 308);
     expect(endpoint.w).toBeCloseTo(box.w, 6);
     expect(endpoint.h).toBeCloseTo(box.h, 6);
 
-    // 三档轨位（含非整数插值会取到的偏轨）：同一张扁平图（不再随轨位换图），落点仍各自随轨位走
+    // 三档轨位：各自取对应轨位的逐轨端帽，落点随轨位走
     for (const lane of [0, 2, 6]) {
       const rec = makeRecordingSprite();
       const laneFrame: SimFrameInput = {
@@ -667,9 +713,10 @@ describe('drawSimFrameAt · 音符盒子 / 同时点击线 / 背景取景（票 
         assets: { ...emptySimAssets(), missing: false, sprites },
       };
       drawSimFrameAt(recordingCtx().proxy, laneFrame, 2.5);
+      const want = icons.slideEndpointLaneFor(lane);
       expect(rec.draws).toHaveLength(1);
-      expect(rec.draws[0]!.sx).toBe(flat.x);
-      expect(rec.draws[0]!.sy).toBe(flat.y);
+      expect(rec.draws[0]!.sx).toBe(want.x);
+      expect(rec.draws[0]!.sy).toBe(want.y);
       expect(rec.draws[0]!.x).toBeCloseTo(laneCenterX(laneFrame.metrics, lane, 1), 6);
     }
 
@@ -708,7 +755,6 @@ describe('drawSimFrameAt · 音符盒子 / 同时点击线 / 背景取景（票 
       ])], spriteIcon),
       assets: { ...emptySimAssets(), sprites },
     };
-    const endpoint = icons.slideEndpointFor(3);
     const among = icons.slideAmongFor(3);
     // 按住帽恒压判定线上（canvasY = laneHeight）；接近中的结点还在上方（fieldY = laneHeight × A）
     const capAt = (seconds: number) => {
@@ -717,8 +763,12 @@ describe('drawSimFrameAt · 音符盒子 / 同时点击线 / 背景取景（票 
       return draws.filter((d) => d.y === frame.metrics.laneHeight);
     };
 
+    // 1.25s 处插值轨位 = 0.5 → round = 1；1.75s 处插值轨位 = 1.5 → round = 2；2.25s/2.75s 经过中间结点后一律单图 among
     for (const [seconds, want] of [
-      [1.25, endpoint], [1.75, endpoint], [2.25, among], [2.75, among],
+      [1.25, icons.slideEndpointLaneFor(0.5)],
+      [1.75, icons.slideEndpointLaneFor(1.5)],
+      [2.25, among],
+      [2.75, among],
     ] as const) {
       const caps = capAt(seconds);
       expect(caps).toHaveLength(1);

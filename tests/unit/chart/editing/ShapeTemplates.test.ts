@@ -3,12 +3,14 @@ import {
   SHAPE_TEMPLATES,
   TEMPLATE_AMPLITUDE,
   TEMPLATE_CATEGORIES,
+  TEMPLATE_ENVELOPES,
   TEMPLATE_SEGMENTED_MAX_POINTS,
   shapeTemplateById,
   bakeTemplatePoints,
   bakeTemplateParam,
   templateMappingMode,
   templateMinPoints,
+  templateSupportsEnvelope,
   adaptiveTemplatePoints,
   heartShapeOffset,
   softElasticOffset,
@@ -485,17 +487,18 @@ describe('issue 243 · 振荡基线偏移', () => {
     expect(missing.map((p) => p.lane)).toEqual(centered.map((p) => p.lane));
   });
 
-  it('余震尾部 hidden 靠近偏移基线而非弦；偏向只翻齿序不翻贴右方向', () => {
+  it('余震尾部 hidden 随包络贴弦收口不悬空；偏向只翻齿序不翻贴右方向', () => {
     const damped = shapeTemplateById('damped')!;
-    const half = OSCILLATION_HALVES.damped;
     const stick = bakeTemplatePoints(
       { lane: 3 }, { lane: 3 }, 0, 2, damped, 16, false, 1, 1, { baseline: 100 },
     );
+    // 底边全程贴弦（lane >= 3），尾端自然收口贴近弦 lane=3（根除旧悬空漂离）
+    for (const p of stick) {
+      expect(p.lane).toBeGreaterThanOrEqual(3 - 1e-9);
+    }
     const tail = stick.slice(-4);
-    const baselineLane = 3 + TEMPLATE_AMPLITUDE * half;
     for (const p of tail) {
-      expect(Math.abs(p.lane - baselineLane)).toBeLessThan(0.35);
-      expect(Math.abs(p.lane - 3)).toBeGreaterThan(0.8);
+      expect(Math.abs(p.lane - 3)).toBeLessThan(0.35);
     }
 
     const zigzag = shapeTemplateById('zigzag')!;
@@ -512,8 +515,8 @@ describe('issue 243 · 振荡基线偏移', () => {
   });
 });
 
-describe('issue 244 · 基线跨模板共享（烘焙结果与 243 逐点一致）', () => {
-  it('同一 templateBaseline = 100 在六款上等价于 extra.baseline = 100：单侧不越弦、整串平移、峰峰值不变', () => {
+describe('issue 244 · 基线跨模板共享（等幅/内置包络贴弦对齐）', () => {
+  it('同一 templateBaseline = 100 在六款上等价于 extra.baseline = 100：单侧贴弦、等幅整串平移、内置包络贴弦收口', () => {
     const p2p = (pts: { lane: number }[]) =>
       Math.max(...pts.map((p) => p.lane)) - Math.min(...pts.map((p) => p.lane));
 
@@ -531,15 +534,12 @@ describe('issue 244 · 基线跨模板共享（烘焙结果与 243 逐点一致�
         { lane: 3 }, { lane: 3 }, 0, 1, template, 16, false, 1, 1, { baseline: 100 },
       );
 
-      // 244 不得改烘焙结果：单值路径与 243 的 extra 路径逐点相同
       expect(viaSingle.map((p) => p.lane), id).toEqual(viaExtra.map((p) => p.lane));
 
-      // 该侧贴弦：除包络衰减的余震条外，最低点正好回到弦上（余震条全程不低于弦）
+      // 底边全程贴弦（lane >= 3，且负峰/贴边点精确落回弦 lane = 3）
       const minLane = Math.min(...viaSingle.map((p) => p.lane));
-      if (id === 'damped') expect(minLane, id).toBeGreaterThan(3);
-      else expect(minLane, id).toBeCloseTo(3, 6);
+      expect(minLane, id).toBeCloseTo(3, 6);
 
-      // 半幅不会顶到 0/6 钳制位：整串平移 2 × half × ampScale，峰峰值与无基线一致
       const ampScale = 0.5;
       const shifted = bakeTemplateParam(
         { lane: 3 }, { lane: 3 }, 0, 1,
@@ -548,10 +548,197 @@ describe('issue 244 · 基线跨模板共享（烘焙结果与 243 逐点一致�
       const centered = bakeTemplatePoints(
         { lane: 3 }, { lane: 3 }, 0, 1, template, 16, false, ampScale, 1,
       );
-      expect(p2p(shifted), id).toBeCloseTo(p2p(centered), 6);
-      shifted.forEach((p, i) => {
-        expect(p.lane - centered[i]!.lane, `${id}#${i}`).toBeCloseTo(2 * half * ampScale, 6);
+      if (id === 'damped' || id === 'gluten-spindle') {
+        // 内置包络模板：偏移 = E(t) * 2 * half * ampScale，起止向弦收敛
+        for (const p of shifted) expect(p.lane, id).toBeGreaterThanOrEqual(3 - 1e-9);
+        expect(Math.min(...shifted.map((p) => p.lane)), id).toBeCloseTo(3, 6);
+      } else {
+        // 等幅模板（E(t) ≡ 1）：100% 保持整串平移 2 * half * ampScale，峰峰值不变
+        expect(p2p(shifted), id).toBeCloseTo(p2p(centered), 6);
+        shifted.forEach((p, i) => {
+          expect(p.lane - centered[i]!.lane, `${id}#${i}`).toBeCloseTo(2 * half * ampScale, 6);
+        });
+      }
+    }
+  });
+});
+
+const ENVELOPE_IDS = [
+  'zigzag', 'gluten-saw', 'chain-square', 'chain-bead', 'chain-alt',
+] as const;
+
+const CONTINUOUS_ENVELOPE_IDS = ['zigzag', 'gluten-saw'] as const;
+const CHAIN_ENVELOPE_IDS = ['chain-square', 'chain-bead', 'chain-alt'] as const;
+
+describe('issue 293 · 通用包络、基线贴弦与模板专属扩展', () => {
+  it('5 款无内置包络的周期/面筋/锁链模板支持 3 档 envelope，其余 13 款（含 pulse/gluten-comb/damped/gluten-spindle/step/smooth）不支持', () => {
+    expect(TEMPLATE_ENVELOPES).toEqual(['fade-out', 'flat', 'fade-in']);
+    const supported = SHAPE_TEMPLATES.filter((tp) => templateSupportsEnvelope(tp)).map((tp) => tp.id);
+    expect(new Set(supported)).toEqual(new Set(ENVELOPE_IDS));
+    for (const id of ['pulse', 'gluten-comb', 'damped', 'gluten-spindle', 'step', 'arc', 's-curve', 'wave', 'heart']) {
+      expect(templateSupportsEnvelope(shapeTemplateById(id)!), id).toBe(false);
+    }
+  });
+
+  it('3 档包络在 5 款支持模板上的边界、衰减/增强单调性与等幅零改变', () => {
+    const maxDev = (pts: { beat: number; lane: number }[], lo: number, hi: number) =>
+      Math.max(...pts.filter((p) => p.beat >= lo && p.beat <= hi).map((p) => Math.abs(p.lane - 3)));
+
+    for (const id of ENVELOPE_IDS) {
+      const tp = shapeTemplateById(id)!;
+      const flat = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 4, tp, 16, false, 1, 1, { envelope: 'flat' });
+      const base = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 4, tp, 16, false, 1, 1);
+      expect(flat, `${id} flat === default`).toEqual(base);
+
+      const fadeOut = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 4, tp, 16, false, 1, 1, { envelope: 'fade-out' });
+      const fadeIn = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 4, tp, 16, false, 1, 1, { envelope: 'fade-in' });
+
+      expect(maxDev(fadeOut, 0.05, 1), `${id} fade-out`).toBeGreaterThan(maxDev(fadeOut, 3, 3.95));
+      expect(maxDev(fadeIn, 3, 3.95), `${id} fade-in`).toBeGreaterThan(maxDev(fadeIn, 0.05, 1));
+    }
+
+    // 连续高频模板（zigzag / gluten-saw）：各点偏移按二次包络 (1-t)² / t² 缩放
+    for (const id of CONTINUOUS_ENVELOPE_IDS) {
+      const tp = shapeTemplateById(id)!;
+      const flat = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 4, tp, 16, false, 1, 1, { envelope: 'flat' });
+      const fadeOut = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 4, tp, 16, false, 1, 1, { envelope: 'fade-out' });
+      const fadeIn = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 4, tp, 16, false, 1, 1, { envelope: 'fade-in' });
+
+      fadeOut.forEach((p, i) => {
+        const t = p.beat / 4;
+        const expected = 3 + (flat[i]!.lane - 3) * Math.pow(1 - t, 2);
+        expect(p.lane, `${id} fade-out #${i}`).toBeCloseTo(expected, 6);
       });
+      fadeIn.forEach((p, i) => {
+        const t = p.beat / 4;
+        const expected = 3 + (flat[i]!.lane - 3) * (t * t);
+        expect(p.lane, `${id} fade-in #${i}`).toBeCloseTo(expected, 6);
+      });
+    }
+
+    // 锁链三款：按每节/每珠中点取恒定线性包络，保证方波/拉链竖壁平直、竹节每珠对称
+    for (const id of ['chain-square', 'chain-alt'] as const) {
+      const tp = shapeTemplateById(id)!;
+      const fadeOut = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 1, tp, 16, false, 1, 1, { envelope: 'fade-out' });
+      expect(fadeOut.length % 2).toBe(0);
+      const linkAmps: number[] = [];
+      for (let i = 0; i < fadeOut.length; i += 2) {
+        // 每节起止两顶点严格同轨（竖壁平直不斜歪）
+        expect(fadeOut[i]!.lane, `${id} link#${i / 2} vertical`).toBeCloseTo(fadeOut[i + 1]!.lane, 6);
+        linkAmps.push(Math.abs(fadeOut[i]!.lane - 3));
+      }
+      for (let k = 1; k < linkAmps.length; k++) {
+        expect(linkAmps[k]!, `${id} link#${k} monotone`).toBeLessThan(linkAmps[k - 1]!);
+      }
+    }
+
+    const bead = shapeTemplateById('chain-bead')!;
+    const beadOut = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 1, bead, 16, false, 1, 1, { envelope: 'fade-out' });
+    const lobePeaks = [0, 1, 2, 3].map((k) => {
+      const inLobe = beadOut.filter((p) => p.beat > k / 4 + 1e-6 && p.beat < (k + 1) / 4 - 1e-6);
+      // 单颗珠子左右镜像对称（首尾采样点高度相等）
+      expect(inLobe[0]!.lane, `bead lobe#${k} symmetric`).toBeCloseTo(inLobe.at(-1)!.lane, 6);
+      return Math.max(...inLobe.map((p) => p.lane - 3));
+    });
+    for (let k = 1; k < lobePeaks.length; k++) {
+      expect(lobePeaks[k]!).toBeLessThan(lobePeaks[k - 1]!);
+    }
+    expect(CHAIN_ENVELOPE_IDS).toHaveLength(3);
+  });
+
+  it('基线贴弦回归：damped / gluten-spindle 及带渐弱/渐强的 zigzag / gluten-saw / chain-square 在 baseline=±100% 时全程贴弦且收口', () => {
+    const cases: { id: string; extra: Record<string, string | number>; checkEnd: 'tail' | 'head' }[] = [
+      { id: 'damped', extra: { baseline: 100 }, checkEnd: 'tail' },
+      { id: 'damped', extra: { baseline: -100 }, checkEnd: 'tail' },
+      { id: 'gluten-spindle', extra: { baseline: 100 }, checkEnd: 'tail' },
+      { id: 'gluten-spindle', extra: { baseline: -100 }, checkEnd: 'tail' },
+      { id: 'zigzag', extra: { baseline: 100, envelope: 'fade-out' }, checkEnd: 'tail' },
+      { id: 'zigzag', extra: { baseline: -100, envelope: 'fade-in' }, checkEnd: 'head' },
+      { id: 'gluten-saw', extra: { baseline: 100, envelope: 'fade-out' }, checkEnd: 'tail' },
+      { id: 'gluten-saw', extra: { baseline: -100, envelope: 'fade-in' }, checkEnd: 'head' },
+      { id: 'chain-square', extra: { baseline: 100, envelope: 'fade-out' }, checkEnd: 'tail' },
+    ];
+    for (const { id, extra, checkEnd } of cases) {
+      const tp = shapeTemplateById(id)!;
+      const pts = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 4, tp, 16, false, 1, 1, extra);
+      const isRight = extra.baseline === 100;
+      for (const p of pts) {
+        if (isRight) expect(p.lane, `${id} +100%`).toBeGreaterThanOrEqual(3 - 1e-9);
+        else expect(p.lane, `${id} -100%`).toBeLessThanOrEqual(3 + 1e-9);
+      }
+      // 贴弦一侧有精确落回弦（lane === 3）的点，且衰减端向弦收口（不悬空）
+      if (isRight) expect(Math.min(...pts.map((p) => p.lane)), id).toBeCloseTo(3, 6);
+      else expect(Math.max(...pts.map((p) => p.lane)), id).toBeCloseTo(3, 6);
+      const edgePt = checkEnd === 'tail' ? pts.at(-1)! : pts[0]!;
+      expect(Math.abs(edgePt.lane - 3), `${id} ${checkEnd}`).toBeLessThan(0.25);
+    }
+  });
+
+  it('zigzag 圆滑波形：1 拍 4 周期高细分（95 个 hidden 点、每周期 24 段）、零同拍跳、极高密度/长跨度总点数 ≤ 256', () => {
+    const zigzag = shapeTemplateById('zigzag')!;
+    const smooth1 = bakeTemplatePoints(
+      { lane: 3 }, { lane: 3 }, 0, 1, zigzag, 16, false, 1, 1, { waveShape: 'smooth' },
+    );
+    expect(smooth1).toHaveLength(95);
+    for (let i = 1; i < smooth1.length; i++) {
+      expect(smooth1[i]!.beat).toBeGreaterThan(smooth1[i - 1]!.beat);
+    }
+    // 4 周期正弦峰值在 0.45 * 2 = ±0.9 轨
+    expect(Math.max(...smooth1.map((p) => p.lane))).toBeCloseTo(3.9, 6);
+    expect(Math.min(...smooth1.map((p) => p.lane))).toBeCloseTo(2.1, 6);
+
+    const stress = bakeTemplatePoints(
+      { lane: 3 }, { lane: 3 }, 0, 32, zigzag, 64, false, 1, 4, { waveShape: 'smooth' },
+    );
+    expect(stress.length).toBeLessThanOrEqual(TEMPLATE_SEGMENTED_MAX_POINTS);
+    expect(stress[0]!.beat).toBeGreaterThan(0);
+    expect(stress.at(-1)!.beat).toBeLessThan(32);
+    for (let i = 1; i < stress.length; i++) {
+      expect(stress[i]!.beat).toBeGreaterThan(stress[i - 1]!.beat);
+    }
+  });
+
+  it('pulse 刺宽：40% 与旧 hw=0.2 逐点一致，12% 精确收窄且周期数不变，70%/100% 合法单调', () => {
+    const pulse = shapeTemplateById('pulse')!;
+    const def = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 1, pulse, 16, false, 1, 1);
+    const w40 = bakeTemplatePoints(
+      { lane: 3 }, { lane: 3 }, 0, 1, pulse, 16, false, 1, 1, { pulseWidth: 40 },
+    );
+    expect(w40).toEqual(def);
+
+    const w12 = bakeTemplatePoints(
+      { lane: 3 }, { lane: 3 }, 0, 1, pulse, 16, false, 1, 1, { pulseWidth: 12 },
+    );
+    // 1 拍 2 周期（每周期 w=0.5，hw=0.06）：首周期 [0.22, 0.25, 0.28]，次周期 [0.72, 0.75, 0.78]
+    expect(w12.filter((p) => Math.abs(p.lane - 5) < 1e-6)).toHaveLength(2);
+    expect(w12.map((p) => Number(p.beat.toFixed(6)))).toEqual([0.22, 0.25, 0.28, 0.72, 0.75, 0.78]);
+
+    for (const width of [5, 70, 100]) {
+      const pts = bakeTemplatePoints(
+        { lane: 3 }, { lane: 3 }, 0, 2, pulse, 16, false, 1, 1, { pulseWidth: width },
+      );
+      expect(pts.length).toBeGreaterThan(0);
+      for (let i = 1; i < pts.length; i++) {
+        expect(pts[i]!.beat).toBeGreaterThanOrEqual(pts[i - 1]!.beat - 1e-12);
+      }
+    }
+  });
+
+  it('gluten-comb 保持既有双边直轨 + 拱背几何（无 extraParams，每拍 4 循环，守住 256 上限）', () => {
+    const comb = shapeTemplateById('gluten-comb')!;
+    expect(comb.extraParams).toBeUndefined();
+    const pts = bakeTemplatePoints({ lane: 3 }, { lane: 3 }, 0, 1, comb, 16, false, 1, 1);
+    // 1 拍 4 循环：在 0.25 / 0.5 / 0.75 拍处同拍跳
+    const jumps = pts.filter((pt, idx) => idx > 0 && Math.abs(pt.beat - pts[idx - 1]!.beat) < 1e-9);
+    expect(jumps.map((p) => p.beat)).toEqual([0.25, 0.5, 0.75]);
+    // 右侧固定直轨 railOff = +0.72 → 3 + 1.44 = 4.44；左侧拱脊 spineOff = -0.32 * sin(πt) < 0 → lane < 3
+    expect(Math.max(...pts.map((p) => p.lane))).toBeCloseTo(4.44, 6);
+    expect(Math.min(...pts.map((p) => p.lane))).toBeLessThan(2.5);
+
+    const stress = bakeTemplatePoints({ lane: 1 }, { lane: 5 }, 0, 32, comb, 64, false, 1, 4);
+    expect(stress.length).toBeLessThanOrEqual(TEMPLATE_SEGMENTED_MAX_POINTS);
+    for (let i = 1; i < stress.length; i++) {
+      expect(stress[i]!.beat).toBeGreaterThanOrEqual(stress[i - 1]!.beat - 1e-12);
     }
   });
 });

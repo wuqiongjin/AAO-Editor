@@ -12,7 +12,12 @@ import { seedZhSettings } from '@/tests/support/storage';
 
 function ArmMirror() {
   const { setArmedTool } = useUI();
-  return <button type="button" onClick={() => setArmedTool('mirror')}>arm-mirror</button>;
+  return (
+    <>
+      <button type="button" onClick={() => setArmedTool('mirror')}>arm-mirror</button>
+      <button type="button" onClick={() => setArmedTool('single')}>arm-single</button>
+    </>
+  );
 }
 
 function ModeProbe() {
@@ -84,5 +89,34 @@ describe('issue 270 · 镜像模式胶囊', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     window.removeEventListener('keydown', onOuterKeyDown);
     expect(outerEsc).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue 303：播放态切入镜像胶囊锁存 data-no-enter-anim，暂停时不撤销；非播放态切入不锁存', () => {
+    try {
+      seedZhSettings();
+      const { container } = render(
+        <ConfigProvider>
+          <UIProvider>
+            <ArmMirror />
+            <MirrorOptionsCapsule />
+          </UIProvider>
+        </ConfigProvider>,
+      );
+      const root = container.querySelector('.ccap.mirror-cap') as HTMLElement;
+
+      document.documentElement.dataset.wsPlaying = 'true';
+      fireEvent.click(screen.getByRole('button', { name: 'arm-mirror' }));
+      expect(root).toHaveAttribute('data-no-enter-anim', 'true');
+
+      delete document.documentElement.dataset.wsPlaying;
+      expect(root).toHaveAttribute('data-no-enter-anim', 'true');
+
+      fireEvent.click(screen.getByRole('button', { name: 'arm-single' }));
+      expect(root).not.toHaveAttribute('data-no-enter-anim');
+      fireEvent.click(screen.getByRole('button', { name: 'arm-mirror' }));
+      expect(root).not.toHaveAttribute('data-no-enter-anim');
+    } finally {
+      delete document.documentElement.dataset.wsPlaying;
+    }
   });
 });

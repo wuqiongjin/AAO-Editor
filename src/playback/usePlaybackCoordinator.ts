@@ -43,6 +43,10 @@ export interface UsePlaybackCoordinatorOptions {
   onProgrammaticScroll?: (top: number) => void;
   /** 会话已知滚动范围（virtualHeight - surface.h）：避免播放 rAF 开头读 scrollHeight/clientHeight 引发强制回流 */
   knownMaxScrollRef?: React.RefObject<number | null>;
+  /** 票 301：会话共享的播放态 ref（start/stop 同步写，供 onScrollbarScroll 等热路径零延迟早退） */
+  isPlayingRef?: React.MutableRefObject<boolean>;
+  /** 票 301：会话共享的最近同步 DOM scrollTop ref（虚拟高度原子落地时同步刷新，避免 RAF 读陈旧缓存） */
+  lastSyncedScrollTopRef?: React.MutableRefObject<number>;
 }
 
 export interface UsePlaybackCoordinatorReturn {
@@ -62,16 +66,19 @@ export function usePlaybackCoordinator(opts: UsePlaybackCoordinatorOptions): Use
   const {
     engine, scrollModel, scrollContainerRef, canvasRef,
     ctxDuration, setChartDuration, setCurrentSeconds, setIsPlaying, onProgrammaticScroll, knownMaxScrollRef,
+    isPlayingRef: externalIsPlayingRef, lastSyncedScrollTopRef: externalLastSyncedScrollTopRef,
   } = opts;
 
   const [isPlaying, setIsPlayingState] = useState(false);
   const playbackRafRef = useRef<number | undefined>(undefined);
-  const isPlayingRef = useRef(false);
+  const internalIsPlayingRef = useRef(false);
+  const isPlayingRef = externalIsPlayingRef ?? internalIsPlayingRef;
   const scrubbingRef = useRef(false);
   const lastHudAtRef = useRef(0);
   const lastScrollSyncAtRef = useRef(0);
   const fallbackMaxScrollRef = useRef(0);
-  const lastSyncedScrollTopRef = useRef(0);
+  const internalLastSyncedScrollTopRef = useRef(0);
+  const lastSyncedScrollTopRef = externalLastSyncedScrollTopRef ?? internalLastSyncedScrollTopRef;
   // ctxDuration 走 ref：RAF 循环不依赖 React state 重新创建
   const durationRef = useRef(ctxDuration);
   durationRef.current = ctxDuration;

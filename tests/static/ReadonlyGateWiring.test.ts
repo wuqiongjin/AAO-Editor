@@ -11,24 +11,45 @@ describe('chart-projects 06: 只读闸门与音频锁静态装配锁测', () => 
     expect(src).toMatch(/commitBpmEdit[\s\S]*?if \(readOnly\)[\s\S]*?onReadonlyReject\?.?\(\)/);
   });
 
-  it('FinalVirtualCanvas: 命令式执行键在只读时拦截', () => {
+  it('FinalVirtualCanvas: 命令式执行键在只读时拦截（含 issue 17 动作族写操作，只读复制除外）', () => {
     const src = readStripped('src/chart/components/canvas/FinalVirtualCanvas.tsx');
     expect(src).toMatch(/execBpm:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
     expect(src).toMatch(/execSlide:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
     expect(src).toMatch(/execCurve:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
     expect(src).toMatch(/execPlace:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
     expect(src).toMatch(/execPaste:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
+    expect(src).toMatch(/execMirrorVertical:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
+    expect(src).toMatch(/execMirror:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
+    expect(src).toMatch(/execDelete:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
+    expect(src).toMatch(/execCut:[\s\S]*?if \(readOnly\) \{ onReadonlyReject\?.?\(\); return; \}/);
+    expect(src).toMatch(/execCopy: \(\) => \{\s*applyOps\(execCopyOps\(/);
   });
 
-  it('EditingProvider: setReadonlyGate 拦截所有谱面变更操作', () => {
+  it('EditingProvider: setReadonlyGate 拦截所有谱面变更操作（issue 17 后剩余写入口）', () => {
     const src = readStripped('src/app/providers/EditingProvider.tsx');
-    expect(src).toMatch(/handleNotesChange[\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
-    expect(src).toMatch(/undo[\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
-    expect(src).toMatch(/redo[\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
-    expect(src).toMatch(/cut[\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
-    expect(src).toMatch(/deleteSelected[\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
-    expect(src).toMatch(/mirror[\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
+    expect(src).toMatch(/const applyChartCodeToCanvas = useCallback\([\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
+    expect(src).toMatch(/const handleNotesChange = useCallback\([\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
+    expect(src).toMatch(/const setNotes = useCallback\([\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
+    expect(src).toMatch(/const undo = useCallback\([\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
+    expect(src).toMatch(/const redo = useCallback\([\s\S]*?readonlyGateRef\.current\?\.isReadOnly\(\)/);
     expect(src).toMatch(/setReadonlyGate/);
+    // issue 17：copy / cut / deleteSelected / mirror 旧通道已删除（动作族统一经画布句柄 → ToolActionMatrix）
+    expect(src).not.toMatch(/\b(copy|cut|deleteSelected|mirror)\b/);
+  });
+
+  it('issue 17：动作族执行键（Ctrl+C / X / T / Q / K）只经画布句柄 → ToolActionMatrix', () => {
+    const page = readStripped('src/pages/workspace/WorkspacePage.tsx');
+    const canvas = readStripped('src/chart/components/canvas/FinalVirtualCanvas.tsx');
+    for (const [key, ops] of [
+      ['execCopy', 'execCopyOps'],
+      ['execCut', 'execCutOps'],
+      ['execDelete', 'execDeleteOps'],
+      ['execMirror', 'execMirrorOps'],
+      ['execMirrorVertical', 'execMirrorVerticalOps'],
+    ] as const) {
+      expect(page).toMatch(new RegExp(`case '${key}':\\s*virtualCanvasRef\\.current\\?\\.${key}\\?\\.\\(\\)`));
+      expect(canvas).toMatch(new RegExp(`${key}: \\(\\) => \\{[\\s\\S]*?${ops}\\(`));
+    }
   });
 
   it('ChartCodeEditorModal: handleApply 拦截只读谱面', () => {

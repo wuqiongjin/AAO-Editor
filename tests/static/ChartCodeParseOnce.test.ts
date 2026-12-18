@@ -9,6 +9,10 @@ import { readStripped } from '@/tests/support/source';
 
 const CATALOG = 'src/project/projectCatalog.ts';
 const MODAL = 'src/chart/components/code-editor/ChartCodeEditorModal.tsx';
+const CM_BOX = 'src/chart/components/code-editor/CodeMirrorBox.tsx';
+const DIAG_ENGINE = 'src/chart/diagnostics/engine.ts';
+const DIAG_SOURCE_MAP = 'src/chart/diagnostics/jsonSourceMap.ts';
+const DIAG_BESTDORI = 'src/chart/diagnostics/rulesets/bestdoriV2.ts';
 const CONVERTER = 'src/chart/editing/ChartConverter.ts';
 const NOTE_CODE_OPS = 'src/chart/editing/NoteCodeOps.ts';
 const ANALYZE_SCRIPT = 'scripts/analyze-stress-test-charts.ts';
@@ -39,21 +43,25 @@ describe('谱面代码 · 一个入口（ChartConverter.parseCodeText）', () =>
     expect(functionBody(src, 'function cloneJson')).toContain('JSON.parse(');
   });
 
-  it('弹窗：完整视图不再自己对文本 JSON.parse', () => {
-    const src = readStripped(MODAL);
-    expect(src.split('JSON.parse(')).toHaveLength(1);
-    // 校验与应用共用同一次解析结果：完整视图的文本解析只出现一处
-    expect(src.split('parseCodeText(')).toHaveLength(2);
+  it('弹窗与诊断底座不自己 JSON.parse：统一经 diagnoseChartCodeText → parseCodeRaw', () => {
+    for (const rel of [MODAL, CM_BOX, DIAG_ENGINE, DIAG_SOURCE_MAP, DIAG_BESTDORI]) {
+      expect(readStripped(rel).split('JSON.parse('), rel).toHaveLength(1);
+    }
+    const modalSrc = readStripped(MODAL);
+    expect(modalSrc.split('diagnoseChartCodeText(')).toHaveLength(2);
+    const engineSrc = readStripped(DIAG_ENGINE);
+    expect(engineSrc.split('parseCodeRaw(')).toHaveLength(2);
   });
 
-  it('弹窗校验函数把 code 交给调用方（"应用"不再二次解析）', () => {
-    const body = functionBody(readStripped(MODAL), 'const validateCode');
-    expect(body).toMatch(/parseCodeText\(/);
+  it('弹窗校验把 parsedCode 交给调用方（"应用"直接复用，不二次解析）', () => {
+    const body = functionBody(readStripped(MODAL), 'const runDiagnostics');
+    expect(body).toMatch(/diagnoseChartCodeText\(/);
     const apply = functionBody(readStripped(MODAL), 'const handleApply');
-    expect(apply).toMatch(/const \{ code: parsedCode, errors \} = validateCode\(chartCode\)/);
+    expect(apply).toMatch(/const settled = scheduler\.flushNow\(\(\) => runDiagnostics\(currentText\)\)/);
+    expect(apply).toMatch(/const parsedCode = settled\.parsedCode \?\? \[\]/);
     // issue 62（修正口径）：编辑器只保证至少一条 BPM —— 缺 BPM 时补默认 120@0（不再有阻断提示）
-    expect(apply).toMatch(/ensureChartCodeBpm\(parsedCode \?\? \[\]\)/);
-    expect(apply).toMatch(/commitApply\(ensured\.code, appliedText\)/);
+    expect(apply).toMatch(/ensureChartCodeBpm\(parsedCode\)/);
+    expect(apply).toMatch(/commitApply\(ensured\.code, appliedText/);
   });
 
   it('解析侧唯一真相源：ChartConverter 里 JSON.parse 只有一处（解析原语）', () => {

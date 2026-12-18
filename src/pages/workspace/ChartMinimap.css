@@ -1,0 +1,72 @@
+/* 谱面画布小地图（issue 299 / 306）：位于 .ws-chart-area 右侧最外 60px，贴紧原生滚动条左侧。
+   底色用半透明暗色叠层让画布背景图完整透出（issue 306）；不加 backdrop-filter，
+   避免播放期 60fps 在滚动画布上方每帧触发 GPU 模糊重合成。 */
+.ws-minimap {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 60px;
+  z-index: 15;
+  background: color-mix(in srgb, var(--canvas-bg, #0c0e11) 62%, transparent);
+  box-sizing: border-box;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+}
+
+/* 用伪元素绘制左分隔线，避免 border-left 挤窄画布 CSS 宽（保持 60px 遵守 ADR-0017 整数比） */
+.ws-minimap::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ws-minimap[data-hover="box"] {
+  cursor: grab;
+}
+
+.ws-minimap[data-dragging="true"] {
+  cursor: grabbing;
+}
+
+/* Q6 / Q17：播放中只读——默认光标、无悬停高亮反馈 */
+.ws-minimap[data-playing="true"] {
+  cursor: default;
+}
+
+.ws-minimap__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Q17：视口框——常驻、半透明浅色叠层、无描边；悬停加亮、拖动更亮；播放中不响应悬停 */
+.ws-minimap__viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  border: none;
+  pointer-events: none;
+  background: rgba(255, 255, 255, 0.20);
+  will-change: transform;
+  transition: background-color 100ms ease-out;
+}
+
+.ws-minimap[data-hover="box"]:not([data-playing="true"]) .ws-minimap__viewport {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.ws-minimap[data-dragging="true"]:not([data-playing="true"]) .ws-minimap__viewport {
+  background: rgba(255, 255, 255, 0.38);
+  transition: none;
+}

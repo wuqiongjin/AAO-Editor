@@ -109,6 +109,8 @@ export class ChartGeometry {
   readonly chartLengthSeconds: number;
   /** 纵向比例（issue 39 #5）：每小节纵向高度的标量，0.5..2.0；默认 1 */
   readonly verticalRatio: number;
+  /** 右侧预留宽度（CSS px，issue 299 工作台小地图预留；默认 0，不影响静态预览等共用方） */
+  readonly rightReservedWidth: number;
   /**
    * 布局坐标的像素密度（虚拟 px / 秒，issue 104 修法 1/5）：
    * `perBeat ÷ 每拍秒数 = BEAT_HEIGHT·verticalRatio·(120/bpm) ÷ (60/bpm) = 2·BEAT_HEIGHT·verticalRatio`
@@ -122,10 +124,12 @@ export class ChartGeometry {
     chartLength: ChartLengthSpec,
     surface: SurfaceSize,
     verticalRatio = 1,
+    rightReservedWidth = 0,
   ) {
     this.bpmEvents = bpmEvents;
     this.surface = surface;
     this.verticalRatio = verticalRatio;
+    this.rightReservedWidth = Number.isFinite(rightReservedWidth) && rightReservedWidth > 0 ? rightReservedWidth : 0;
     this.virtualPxPerSecond = 2 * BEAT_HEIGHT * verticalRatio;
     this.timeline = new BpmTimeline(bpmEvents, (bpm) => (BEAT_HEIGHT * verticalRatio * 120) / bpm);
     // issue 63：时间原点 = 首条 BPM（**timeline 首段**的 beatStart，`pos === 0` 就落在它上面）；
@@ -159,7 +163,10 @@ export class ChartGeometry {
  * 供调用方区分**两种钳制** —— 画布连 1× 都装不下（`fitWidth < 1`）与「画布装得下、只是请求值更高」。
  */
 fitScale(): number {
-  return this.surface.w / (LANES * LANE_WIDTH + 2 * TRACK_CHROME_TOTAL);
+  const usableW = this.rightReservedWidth > 0
+    ? Math.max(1, this.surface.w - this.rightReservedWidth)
+    : this.surface.w;
+  return usableW / (LANES * LANE_WIDTH + 2 * TRACK_CHROME_TOTAL);
 }
 
 effectiveScale(scale: number): number {
@@ -168,11 +175,16 @@ effectiveScale(scale: number): number {
 
 /** 轨道水平居中几何（唯一实现；trackBgX = 轨道内容左缘 = 虚拟X原点，见 issue 11）。
  *  外框 chrome 随缩放缩放（issue 51 修订）：预留（本函数）与 renderGrid 边条绘制（×es）一致，
- *  否则高倍下边条越过 trackStartX 侵入左沟槽、轨道整体偏心 (9es−9)/2 px。 */
+ *  否则高倍下边条越过 trackStartX 侵入左沟槽、轨道整体偏心 (9es−9)/2 px。
+ *  issue 299（Q7'）：当存在 rightReservedWidth（工作台小地图）时，轨道仍按整块画布居中；
+ *  仅当窗口窄到轨道右缘会压进右侧预留区时自然左移，不进入预留区。 */
 trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; trackBgX: number; trackBgWidth: number } {
   const es = this.effectiveScale(scale);
   const totalTrackWidth = (LANES * LANE_WIDTH + 2 * TRACK_CHROME_TOTAL) * es;
-  const trackStartX = (this.surface.w - totalTrackWidth) / 2;
+  const centeredStartX = (this.surface.w - totalTrackWidth) / 2;
+  const trackStartX = this.rightReservedWidth > 0
+    ? Math.min(centeredStartX, Math.max(0, this.surface.w - this.rightReservedWidth - totalTrackWidth))
+    : centeredStartX;
   const trackBgX = trackStartX + TRACK_CHROME_TOTAL * es;
   const trackBgWidth = LANES * LANE_WIDTH * es;
   return { totalTrackWidth, trackStartX, trackBgX, trackBgWidth };
@@ -246,13 +258,11 @@ trackGeometry(scale: number): { totalTrackWidth: number; trackStartX: number; tr
 
   /**
    * 该**精确拍位**是否越过谱面末端（END 线之上）。
-   * 常规谱面（`chartEndBeat >= startBeat`）与 `isPastChartEnd` 等价；
-   * P3 首条 BPM 为负且 `chartEndBeat < startBeat` 时，按布局坐标 `pos > chartEndVirtualY` 判。
+   * 直接按布局坐标 `pos > chartEndVirtualY` 判定（与 ADR-0005 秒域长度一致，单调谱面下
+   * 等价于 `beat > chartEndBeat`；倒流谱面下同时捕获中间折返峰值与末条负 BPM 倒退）。
    */
   isBeyondEnd(beat: number): boolean {
-    return this.chartEndBeat >= this.startBeat
-      ? beat > this.chartEndBeat + 1e-6
-      : this.timeline.positionOfBeat(beat) > this.chartEndVirtualY + 1e-3;
+    return this.timeline.positionOfBeat(beat) > this.chartEndVirtualY + 1e-3;
   }
 
   /** 秒 → 所在段的 BPM（判定线读数）；谱面没有 BPM 事件时回落 DEFAULT_BPM */

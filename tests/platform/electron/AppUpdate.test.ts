@@ -1,7 +1,25 @@
-import { describe, expect, it } from 'vitest';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAppUpdater, registerAppUpdateIpc, stripNotes } from '@/electron/update/appUpdate.cjs';
 import { APP_VERSION } from '@/src/app/appVersion';
 import { readSource, readSources, readStripped } from '@/tests/support/source';
+
+const tempDirs: string[] = [];
+
+function makeTempDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aao-app-update-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 function fakeIpcMain() {
   const handlers = new Map<string, () => unknown>();
@@ -56,6 +74,7 @@ function packagedUpdater(
   return createAppUpdater({
     isPackaged: () => true,
     getVersion: () => '0.1.0',
+    platform: 'win32',
     autoUpdater: updater,
     send: () => {},
     getUpdateSource: () => 'github',
@@ -87,12 +106,7 @@ describe('ADR-0021 · 主进程应用更新', () => {
 
   it('已打包：check 后 downloaded → ready；install 调 quitAndInstall', async () => {
     const updater = fakeAutoUpdater();
-    const api = createAppUpdater({
-      isPackaged: () => true,
-      getVersion: () => '0.1.0',
-      autoUpdater: updater,
-      send: () => {},
-    });
+    const api = packagedUpdater(updater);
     await api.check();
     expect(updater.checkCalls).toBe(1);
     updater.emit('update-available', { version: '0.2.0', releaseNotes: 'notes' });
@@ -306,5 +320,127 @@ describe('ADR-0021 · 主进程应用更新', () => {
     const updater = fakeAutoUpdater();
     const api = packagedUpdater(updater, { getReadyVersion: () => '0.1.0' });
     expect(api.getState().local).toBe('none');
+  });
+
+  it('macOS（darwin）：不调 Squirrel downloadUpdate/quitAndInstall，改下 DMG 并校验 sha512 后 openPath+退出', async () => {
+    const cacheDir = makeTempDir();
+    const oldDmg = path.join(cacheDir, 'AAO-Editor-0.0.9-arm64.dmg');
+    fs.writeFileSync(oldDmg, 'stale');
+    const dmgBytes = Buffer.from('real-mac-dmg-payload');
+    const sha512 = crypto.createHash('sha512').update(dmgBytes).digest('base64');
+
+    const updater = fakeAutoUpdater();
+    let persistedReady = '';
+    const openPath = vi.fn(async () => '');
+    const quitApp = vi.fn();
+
+    const api = packagedUpdater(updater, {
+      platform: 'darwin',
+      isArm64: true,
+      pendingUpdateDir: () => cacheDir,
+      openPath,
+      quitApp,
+      openQuitDelayMs: 0,
+      setReadyVersion: (v: string) => { persistedReady = v; },
+      fetchImpl: async (url: string) => {
+        expect(url).toBe('https://github.com/wuqiongjin/AAO-Editor/releases/latest/download/AAO-Editor-0.2.3-arm64.dmg');
+        return new Response(dmgBytes, {
+          status: 200,
+          headers: { 'content-length': String(dmgBytes.length) },
+        });
+      },
+    });
+
+    expect(fs.existsSync(oldDmg)).toBe(false);
+    expect(api.getState().installMode).toBe('dmg');
+
+    await api.check();
+    updater.emit('update-available', {
+      version: '0.2.3',
+      files: [
+        { url: 'AAO-Editor-0.2.3.dmg', sha512: 'x64-sha', size: 123 },
+        { url: 'AAO-Editor-0.2.3-arm64.dmg', sha512, size: dmgBytes.length },
+      ],
+    });
+    await api.download();
+
+    expect(updater.downloadCalls).toBe(0);
+    expect(api.getState().local).toBe('ready');
+    expect(api.getState().readyVersion).toBe('0.2.3');
+    expect(persistedReady).toBe('0.2.3');
+    const savedDmg = path.join(cacheDir, 'AAO-Editor-0.2.3-arm64.dmg');
+    expect(fs.existsSync(savedDmg)).toBe(true);
+
+    // 模拟重启恢复：只要缓存文件还在即恢复 ready；若文件被删则回退 none
+    const restored = packagedUpdater(fakeAutoUpdater(), {
+      platform: 'darwin',
+      pendingUpdateDir: () => cacheDir,
+      getReadyVersion: () => '0.2.3',
+    });
+    expect(restored.getState().local).toBe('ready');
+    expect(restored.getState().readyVersion).toBe('0.2.3');
+
+    await api.install();
+    expect(updater.installCalls).toBe(0);
+    expect(openPath).toHaveBeenCalledWith(savedDmg);
+    expect(quitApp).toHaveBeenCalledTimes(1);
+
+    fs.rmSync(savedDmg);
+    let clearedReady = '0.2.3';
+    const missingFile = packagedUpdater(fakeAutoUpdater(), {
+      platform: 'darwin',
+      pendingUpdateDir: () => cacheDir,
+      getReadyVersion: () => '0.2.3',
+      setReadyVersion: (v: string) => { clearedReady = v; },
+    });
+    expect(missingFile.getState().local).toBe('none');
+    expect(clearedReady).toBe('');
+
+    // 会话内已 ready 后若磁盘 DMG 被删，再点 install 应重置 ready 并报 openInstaller 错（不提重启）
+    const openOnMissing = vi.fn(async () => '');
+    const quitOnMissing = vi.fn();
+    let clearedInSession = '0.2.3';
+    const updaterForSession = fakeAutoUpdater();
+    const sessionMissingApi = packagedUpdater(updaterForSession, {
+      platform: 'darwin',
+      isArm64: true,
+      pendingUpdateDir: () => cacheDir,
+      openPath: openOnMissing,
+      quitApp: quitOnMissing,
+      setReadyVersion: (v: string) => { clearedInSession = v; },
+      fetchImpl: async () => new Response(dmgBytes, {
+        status: 200,
+        headers: { 'content-length': String(dmgBytes.length) },
+      }),
+    });
+    await sessionMissingApi.check();
+    updaterForSession.emit('update-available', {
+      version: '0.2.3',
+      files: [{ url: 'AAO-Editor-0.2.3-arm64.dmg', sha512, size: dmgBytes.length }],
+    });
+    await sessionMissingApi.download();
+    fs.rmSync(savedDmg);
+    await sessionMissingApi.install();
+    expect(openOnMissing).not.toHaveBeenCalled();
+    expect(quitOnMissing).not.toHaveBeenCalled();
+    expect(sessionMissingApi.getState().local).toBe('none');
+    expect(sessionMissingApi.getState().status).toBe('error');
+    expect(sessionMissingApi.getState().errorMessage).toMatch(/Cannot open DMG installer/i);
+    expect(clearedInSession).toBe('');
+  });
+
+  it('loopback smokeFeedUrl 允许覆盖 feed；非 loopback 地址被忽略', async () => {
+    const updater1 = fakeAutoUpdater();
+    const smokeApi = packagedUpdater(updater1, { smokeFeedUrl: 'http://127.0.0.1:45678' });
+    await smokeApi.check();
+    expect(updater1.feedCalls[0]).toEqual({ provider: 'generic', url: 'http://127.0.0.1:45678' });
+
+    const updater2 = fakeAutoUpdater();
+    const evilApi = packagedUpdater(updater2, { smokeFeedUrl: 'https://evil.example.com/feed' });
+    await evilApi.check();
+    expect(updater2.feedCalls[0]).toEqual({
+      provider: 'generic',
+      url: 'https://github.com/wuqiongjin/AAO-Editor/releases/latest/download',
+    });
   });
 });

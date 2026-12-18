@@ -1,6 +1,6 @@
 // ADR-0008 §4：Slide 框选组合（纯模块）。
 // 与两击直放并存：Slide 工具态框选（或"已有选区 + Ctrl+E"）把框内音符与滑条结点吸入成一条滑条。
-// 组合与 ADR-0001 §1.2 覆盖/替换规则无关——框内任何键型一律吸入；滑条按结点级吸入，宿主未覆盖段拆条保留（§4 三轮修订）。
+// 组合与 ADR-0001 §1.2 覆盖/替换规则无关——框内任何键型一律吸入；滑条触碰即整条入链、不再拆条（ADR-0008 §4 / issue 279）。
 // 排序 = beat+subBeat 升序、同拍按 lane 升序；同拍横向段在此路径合法（zigzag 样例即由此重现）。
 // 形态归一表（connectionFromAbsorbedNote）与排序规则由单测逐行锁表（tests/unit/chart/editing/SlideCombination.test.ts），
 // 未来变动走 ADR-0008 流程后改本表。
@@ -9,7 +9,7 @@ import type {
   SingleNote, LDirectionalNote, RDirectionalNote,
 } from '../types';
 import { countVisibleNodes, effectiveSpanParams } from './SpanCurve';
-import { slideSpans } from './SlideSegments';
+import { isSlideLike, slideSpans } from './SlideSegments';
 
 /** 可被吸入组合的音符（"键型"音符）：单键（含 flick/skill 标记）与方向键 */
 export type AbsorbableNote = SingleNote | LDirectionalNote | RDirectionalNote;
@@ -101,8 +101,6 @@ function connFromPoint(p: ChainPoint, role: NodeRole): ConnectionNote {
   // middle：统一化（剥所有标记）
   return conn;
 }
-
-const isSlideLike = (n: ChartNote | undefined) => !!n && (n.type === 'Slide' || n.type === 'Long');
 
 /** 结点退化为独立音符（ADR-0001 §1.2 拆条退化语义）：保 flick/skill，Long 残段同规则降为 Single */
 export function connectionToNote(conn: ConnectionNote): ChartNote {
@@ -375,6 +373,18 @@ export function carriedSpanParams(
 }
 
 /**
+ * 段参数表打包（`visibleCount` 失效护栏 + 空判定）：无任何段参数 → undefined（不写 `spanParams` 字段）。
+ * 供 `SlideCombination` 组合保参与 `CurveTool.placeSpanWithCombination` 共用，避免两处各拼一份护栏。
+ */
+export function packSlideSpanParams(
+  connections: ConnectionNote[],
+  bySpan: Record<number, SpanParam>,
+): SlideSpanParams | undefined {
+  if (Object.keys(bySpan).length === 0) return undefined;
+  return { visibleCount: countVisibleNodes(connections), bySpan };
+}
+
+/**
  * issue 279 / 285 #6 组合保参：按源段身份将未被打断的既有段原参数回收到组合产物上。
  */
 function carryIntactSpanParams(
@@ -383,9 +393,7 @@ function carryIntactSpanParams(
   intactSpans: ReadonlyMap<number, SpanOrigin>,
 ): SlideSpanParams | undefined {
   if (intactSpans.size === 0) return undefined;
-  const bySpan = carriedSpanParams(notes, intactSpans);
-  if (Object.keys(bySpan).length === 0) return undefined;
-  return { visibleCount: countVisibleNodes(connections), bySpan };
+  return packSlideSpanParams(connections, carriedSpanParams(notes, intactSpans));
 }
 
 /**

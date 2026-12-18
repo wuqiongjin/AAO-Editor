@@ -12,6 +12,7 @@ export type UpdateSource = 'github' | 'cnb';
 export interface AppUpdateState {
   packaged: boolean;
   currentVersion: string;
+  installMode?: 'native' | 'dmg';
   remote: AppUpdateRemote;
   local: AppUpdateLocal;
   status: AppUpdateStatus;

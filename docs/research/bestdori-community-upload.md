@@ -116,6 +116,21 @@ Bestdori 社区帖的 `tags` **不是**预置枚举、也不是纯字符串数�
 
 实现上传时必须做同样清洗，不要把官方 `/api/charts/{id}/{diff}.json` 原样塞进 `chart`。丢掉的 `System` 是站内 SFX/fever 指令，社区谱本来就不走这条。
 
+### 4.1 谱面数值与滑条边界的发帖实测（2026-12-11）
+
+在完成 `sanitizeAll` 的前提下，用户实测 `POST /api/post` 对音符数值与滑条结构的服务端校验边界如下：
+
+| 测试项 | 社区发布实测结果 | 备注 |
+| --- | --- | --- |
+| `Directional.width` 非整数、`< 1` 或 `> 3` | **全部拒绝** | 与 issue 49 实测一致；仅 `1 / 2 / 3` 整数通过 |
+| 非 `hidden` 音符/结点的 `lane` 为非整数 | **拒绝** | `hidden: true` 的曲线采样点允许小数 `lane` |
+| 任何音符/结点（含 `hidden`）的 `lane < -0.5` 或 `lane > 6.5` | **拒绝** | 闭区间 `[-0.5, 6.5]` 内的 `hidden` 点通过（与 794 语料中 143 张轨外谱范围完全一致） |
+| 滑条非单调点序（`connections` 拍序下降） | **正常发布** | 客户端/模拟器按实机口径排序投影 |
+| 滑条首/尾结点含 `hidden: true` | **正常发布** | 客户端/模拟器按实机口径掐除首尾 `hidden` |
+| 滑条可见结点 `< 2`（单点 / 零可见点） | **正常发布** | 客户端/模拟器按单键或无效果投影 |
+
+上述三条拒收规则与 [chart-compatibility-stress-test.md](./chart-compatibility-stress-test.md) 794 张真实谱面语料对照为 **0 误伤**，已作为 `ChartDomainRules` 发布预检与 `Bestdori v2` 诊断规则集的共同事实依据（见 `.scratch/basic-editor/issues/296-谱面代码诊断系统与校验UI改造.md`）。
+
 ## 5. 发后能改什么、不能改什么
 
 

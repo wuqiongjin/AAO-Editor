@@ -163,7 +163,12 @@ registerCommunitySessionIpc(ipcMain, { gateway: communityGateway, store: communi
 registerAppUpdateIpc(ipcMain, createAppUpdater({
     isPackaged: () => app.isPackaged,
     getVersion: () => app.getVersion(),
+    platform: process.platform,
     autoUpdater,
+    pendingUpdateDir: () => path.join(userDataDir(), 'pending-update'),
+    openPath: (targetPath) => shell.openPath(targetPath),
+    quitApp: () => app.quit(),
+    smokeFeedUrl: process.env.AAO_SMOKE_UPDATE_FEED,
     getUpdateSource: () => loadUpdateSourceSync(userDataDir()),
     setUpdateSource: (source) => patchAppStateSync(userDataDir(), { updateSource: source }),
     getReadyVersion: () => loadReadyVersionSync(userDataDir()),
@@ -190,6 +195,14 @@ if (process.platform === 'win32' && app && app.commandLine && typeof app.command
     app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
     app.commandLine.appendSwitch('disable-renderer-backgrounding');
     app.commandLine.appendSwitch('disable-background-timer-throttling');
+}
+
+// chart-preview 票 103：macOS Electron 38 默认启用 Skia Graphite（GraphiteDawnMetal），
+// 与 WebGL2 带体（ANGLE Metal）分属两套独立 Metal 命令队列；动态预览每帧 ctx.drawImage(webglCanvas)
+// 会触发 IOSurfaceImageBacking::WaitForCommandsToBeScheduled::Dawn 跨队列同步阻塞与冷管线尖峰。
+// 仅在 darwin 禁用 SkiaGraphite，回落到与 WebGL2 同源的 Ganesh（ANGLE Metal）后端；win32 路径零改动。
+if (process.platform === 'darwin' && app && app.commandLine && typeof app.commandLine.appendSwitch === 'function') {
+    app.commandLine.appendSwitch('disable-features', 'SkiaGraphite');
 }
 
 app.whenReady().then(() => {

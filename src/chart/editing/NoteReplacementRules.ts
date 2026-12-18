@@ -2,6 +2,7 @@ import type { ChartNote, ConnectionNote, SelectionItem, SlideNote, LDirectionalN
 import { connectionToNote, mergeChainWithSlides, compareAbsorbable } from './SlideCombination';
 import { isCanvasHiddenConn, shiftGroupToAnchor } from './NoteEditing';
 import { isPastChartEnd, groupMaxBeat } from './ChartEndBounds';
+import { isPastePastEnd } from './PasteEndBounds';
 
 /**
  * 音符覆盖替换规则工具类
@@ -690,16 +691,16 @@ export function pasteChartNotes(
     clipboard: ChartNote[],
     anchorBeat: number,
     anchorLane: number,
-    /** 谱面末端边界（issue 73）；不传 = 不校验（仅供纯逻辑单测） */
-    bounds?: { chartEndBeat: number; beatDisplay?: number }
+    /** 谱面末端边界（issue 73 / 305）；传 chartLengthSeconds 时按落子后秒域校验，否则回退拍域；不传 = 不校验 */
+    bounds?: { chartEndBeat: number; beatDisplay?: number; chartLengthSeconds?: number }
 ): { newNotes: ChartNote[]; newStartIndex: number; written: number[]; rejected?: 'past-end' } {
     // beatDisplay 必须传下去：带 subBeat 的结点要按**真实拍位**算组左上角，否则锚点被低估、
     // 内容溢出到光标之后 —— 幽灵预览走的是 `shiftGroupToAnchor(…, rc.beatDisplay)`，
     // 两处口径不一致就是"预览与落点对不上"（issue 186 顺带修）。
     const pasted = shiftGroupToAnchor(clipboard, anchorBeat, anchorLane, bounds?.beatDisplay).map(legalizePasteLanes);
-    // issue 73：**整组**越界即拒绝（此前只校验锚点，组尾可以越出 END）。
-    // 想放下请先延长谱面长度（调音频时长）—— 用户 2026-09-10 拍板。
-    if (bounds && pasted.length > 0
+    // issue 73：仅传旧拍域 bounds 时维持原有粘贴前拍位校验（纯单测兼容）；
+    // issue 305：传入 chartLengthSeconds 时延后到构造完候选谱面后再做落子后秒域与区间峰值校验。
+    if (bounds && bounds.chartLengthSeconds === undefined && pasted.length > 0
         && isPastChartEnd(groupMaxBeat(pasted, bounds.beatDisplay ?? 1), bounds.chartEndBeat)) {
         return { newNotes: notes, newStartIndex: notes.length, written: [], rejected: 'past-end' };
     }
@@ -828,6 +829,10 @@ export function pasteChartNotes(
     const original = new Set(notes);
     const written: number[] = [];
     newNotes.forEach((n, i) => { if (!original.has(n)) written.push(i); });
+    if (bounds?.chartLengthSeconds !== undefined && pasted.length > 0
+        && isPastePastEnd(notes, newNotes, written, bounds.chartLengthSeconds, bounds.beatDisplay ?? 1, original)) {
+        return { newNotes: notes, newStartIndex: notes.length, written: [], rejected: 'past-end' };
+    }
     return { newNotes, newStartIndex, written };
 }
 

@@ -2,6 +2,8 @@
  * 应用更新（ADR-0021）：远端（有没有新发行）和本地包（能不能装）分开记。
  * 检查只改远端；下载成功才改本地；稍后不改任何轴。
  * 发版原址仍是 GitHub；运行时按本机 updateSource setFeedURL（两边都 generic）。
+ * macOS（darwin）无商业签名，绕开 Squirrel.Mac，沿用 latest-mac.yml 下载 .dmg 并校验 sha512，
+ * 安装时通过 shell.openPath 挂载后再退出当前进程。
  */
 
 const { normalizeUpdateSource } = require('../storage/appState.cjs');
@@ -11,6 +13,14 @@ const {
     cnbReleasesListUrl,
     pickLatestCnbReleaseTag,
 } = require('./cnbFeed.cjs');
+const {
+    cleanupPendingUpdates,
+    downloadMacDmgUpdate,
+    findReadyDmg,
+    isArm64Machine,
+    openDmgAndQuit,
+    resolveReadyDmgPath,
+} = require('./macDmgUpdate.cjs');
 
 const EVENT = 'appUpdate:event';
 /** 运行时走 GitHub 的 generic 目录，避开 api.github.com（未认证 403 / 国内常失败）。打包 publish 仍是 github。 */
@@ -54,12 +64,19 @@ function deriveStatus(remote, local) {
     return 'idle';
 }
 
+function isLoopbackSmokeFeed(url) {
+    return typeof url === 'string' && /^http:\/\/127\.0\.0\.1:\d+/.test(url);
+}
+
 function createAppUpdater(deps) {
     const { isPackaged, getVersion, autoUpdater, send } = deps;
+    const platform = deps.platform || process.platform;
+    const isMacDmgMode = platform === 'darwin';
     const readSource = deps.getUpdateSource || (() => 'github');
     const persistSource = deps.setUpdateSource || (() => {});
     const readReadyVersion = deps.getReadyVersion || (() => '');
     const persistReadyVersion = deps.setReadyVersion || (() => {});
+    const getPendingUpdateDir = () => (typeof deps.pendingUpdateDir === 'function' ? deps.pendingUpdateDir() : deps.pendingUpdateDir || '');
     const fetchCnbReleases =
         deps.fetchCnbReleases ||
         (async () => {
@@ -75,7 +92,10 @@ function createAppUpdater(deps) {
     let local = 'none';
     let percent = 0;
     let availableVersion = '';
+    let availableFiles = [];
     let readyVersion = '';
+    let readyDmgPath = '';
+    let activeFeedUrl = GITHUB_GENERIC_FEED_URL;
     let releaseNotes = '';
     let errorMessage = '';
     let checking = false;
@@ -84,7 +104,21 @@ function createAppUpdater(deps) {
     let readyVersionBeforeDownload = '';
 
     const storedReady = typeof readReadyVersion === 'function' ? String(readReadyVersion() || '') : '';
-    if (storedReady && compareVersions(storedReady, getVersion()) > 0 && Boolean(autoUpdater.installerPath)) {
+    const storedReadyIsNewer = Boolean(storedReady && compareVersions(storedReady, getVersion()) > 0);
+    if (isMacDmgMode) {
+        const cacheDir = getPendingUpdateDir();
+        const keepVersion = storedReadyIsNewer ? storedReady : null;
+        cleanupPendingUpdates(cacheDir, keepVersion);
+        const existingDmg = keepVersion ? findReadyDmg(cacheDir, keepVersion) : null;
+        if (existingDmg) {
+            local = 'ready';
+            readyVersion = keepVersion;
+            readyDmgPath = existingDmg;
+            percent = 100;
+        } else if (storedReady) {
+            persistReadyVersion('');
+        }
+    } else if (storedReadyIsNewer && Boolean(autoUpdater.installerPath)) {
         local = 'ready';
         readyVersion = storedReady;
         percent = 100;
@@ -100,18 +134,25 @@ function createAppUpdater(deps) {
 
     async function applyFeed() {
         if (!isPackaged() || typeof autoUpdater.setFeedURL !== 'function') return;
+        if (isLoopbackSmokeFeed(deps.smokeFeedUrl)) {
+            activeFeedUrl = deps.smokeFeedUrl.replace(/\/+$/, '');
+            autoUpdater.setFeedURL({ provider: 'generic', url: activeFeedUrl });
+            return;
+        }
         const source = currentSource();
         if (source === 'cnb') {
             const tag = pickLatestCnbReleaseTag(await fetchCnbReleases());
             if (!tag) {
                 throw new Error('Cannot find channel "latest.yml" update info: CNB has no stable release');
             }
+            activeFeedUrl = cnbGenericFeedUrlForTag(CNB_SLUG, tag);
             autoUpdater.setFeedURL({
                 provider: 'generic',
-                url: cnbGenericFeedUrlForTag(CNB_SLUG, tag),
+                url: activeFeedUrl,
             });
             return;
         }
+        activeFeedUrl = GITHUB_GENERIC_FEED_URL;
         autoUpdater.setFeedURL({
             provider: 'generic',
             url: GITHUB_GENERIC_FEED_URL,
@@ -122,6 +163,7 @@ function createAppUpdater(deps) {
         return {
             packaged: isPackaged(),
             currentVersion: getVersion(),
+            installMode: isMacDmgMode ? 'dmg' : 'native',
             remote,
             local,
             status: deriveStatus(remote, local),
@@ -157,6 +199,7 @@ function createAppUpdater(deps) {
         checking = false;
         remote = 'available';
         availableVersion = info && typeof info.version === 'string' ? info.version : '';
+        availableFiles = info && Array.isArray(info.files) ? info.files : [];
         releaseNotes = stripNotes(info && info.releaseNotes);
         if (readyVersion && compareVersions(readyVersion, getVersion()) > 0) {
             local = 'ready';
@@ -169,10 +212,12 @@ function createAppUpdater(deps) {
         remote = 'current';
         percent = local === 'downloading' ? percent : local === 'ready' ? 100 : 0;
         availableVersion = '';
+        availableFiles = [];
         releaseNotes = '';
         if (local !== 'downloading' && !(readyVersion && compareVersions(readyVersion, getVersion()) > 0)) {
             local = 'none';
             readyVersion = '';
+            readyDmgPath = '';
         }
         emit();
     });
@@ -190,19 +235,23 @@ function createAppUpdater(deps) {
         rememberReady(version);
         emit();
     });
+    function restoreLocalAfterDownloadFailure() {
+        if (localBeforeDownload === 'ready' && compareVersions(readyVersionBeforeDownload, getVersion()) > 0) {
+            local = 'ready';
+            readyVersion = readyVersionBeforeDownload;
+            percent = 100;
+        } else {
+            local = 'none';
+            percent = 0;
+        }
+    }
+
     autoUpdater.on('error', (err) => {
         checking = false;
         remote = 'error';
         errorMessage = err && err.message ? String(err.message) : 'update failed';
         if (local === 'downloading') {
-            if (localBeforeDownload === 'ready' && compareVersions(readyVersionBeforeDownload, getVersion()) > 0) {
-                local = 'ready';
-                readyVersion = readyVersionBeforeDownload;
-                percent = 100;
-            } else {
-                local = 'none';
-                percent = 0;
-            }
+            restoreLocalAfterDownloadFailure();
         }
         emit();
     });
@@ -248,7 +297,7 @@ function createAppUpdater(deps) {
         },
         async download() {
             if (!isPackaged() || local === 'downloading') return snapshot();
-            if (typeof autoUpdater.downloadUpdate !== 'function') return snapshot();
+            if (!isMacDmgMode && typeof autoUpdater.downloadUpdate !== 'function') return snapshot();
             if (local === 'ready' && (!availableVersion || availableVersion === readyVersion)) {
                 return snapshot();
             }
@@ -260,23 +309,41 @@ function createAppUpdater(deps) {
             percent = 0;
             emit();
             try {
-                await autoUpdater.downloadUpdate();
-                if (local === 'downloading') {
+                if (isMacDmgMode) {
+                    const useArm64 = typeof deps.isArm64 === 'boolean' ? deps.isArm64 : isArm64Machine({ platform });
+                    const cacheDir = getPendingUpdateDir();
+                    const destPath = await downloadMacDmgUpdate({
+                        files: availableFiles,
+                        version: availableVersion,
+                        feedBaseUrl: activeFeedUrl,
+                        cacheDir,
+                        isArm64: useArm64,
+                        fetchImpl: deps.fetchImpl,
+                        onProgress: (p) => {
+                            if (local !== 'downloading') return;
+                            const nextPercent = p && typeof p.percent === 'number' ? p.percent : 0;
+                            percent = Math.max(0, Math.min(100, nextPercent));
+                            emit();
+                        },
+                    });
+                    checking = false;
+                    readyDmgPath = destPath;
                     rememberReady(availableVersion);
+                    cleanupPendingUpdates(cacheDir, readyVersion);
                     emit();
+                } else {
+                    await autoUpdater.downloadUpdate();
+                    if (local === 'downloading') {
+                        rememberReady(availableVersion);
+                        emit();
+                    }
                 }
             } catch (err) {
                 checking = false;
                 if (remote !== 'error') {
                     remote = 'error';
                     errorMessage = err && err.message ? String(err.message) : 'update failed';
-                    if (localBeforeDownload === 'ready' && compareVersions(readyVersionBeforeDownload, getVersion()) > 0) {
-                        local = 'ready';
-                        readyVersion = readyVersionBeforeDownload;
-                        percent = 100;
-                    } else {
-                        local = 'none';
-                    }
+                    restoreLocalAfterDownloadFailure();
                     emit();
                 }
             }
@@ -285,7 +352,26 @@ function createAppUpdater(deps) {
         async install() {
             if (!isPackaged() || local !== 'ready') return snapshot();
             try {
-                autoUpdater.quitAndInstall(false, true);
+                if (isMacDmgMode) {
+                    const cacheDir = getPendingUpdateDir();
+                    const dmgPath = resolveReadyDmgPath(readyDmgPath, cacheDir, readyVersion);
+                    if (!dmgPath) {
+                        local = 'none';
+                        readyVersion = '';
+                        readyDmgPath = '';
+                        percent = 0;
+                        persistReadyVersion('');
+                        throw new Error('Cannot open DMG installer: file missing');
+                    }
+                    await openDmgAndQuit({
+                        dmgPath,
+                        openPath: deps.openPath,
+                        quit: deps.quitApp,
+                        delayMs: deps.openQuitDelayMs,
+                    });
+                } else {
+                    autoUpdater.quitAndInstall(false, true);
+                }
             } catch (err) {
                 checking = false;
                 remote = 'error';
