@@ -5,7 +5,7 @@ import CanvasSpriteIcon, { type SpriteIconConfig } from '@/src/ui/CanvasSpriteIc
 import { buildActiveNoteIcons, DEFAULT_NOTE_SKIN_SELECTION } from '@/src/rendering/skin/noteSkin';
 import { prepareSimNoteSprites } from '@/src/preview/video/sim/prepareSimNoteSprites';
 
-it('chart-preview 68/77: 准备当前皮肤后，扁平按住端帽、逐轨方向键与挂件首次绘制及全部 mip 均复用缓存', async () => {
+it('chart-preview 68/104: 准备当前皮肤后，全类逐轨音符（含按住端帽与方向键）与挂件首次绘制及全部 mip 均复用缓存', async () => {
     const icons = buildActiveNoteIcons(DEFAULT_NOTE_SKIN_SELECTION);
     const loaded: HTMLImageElement[] = [];
     class FakeImage {
@@ -25,10 +25,15 @@ it('chart-preview 68/77: 准备当前皮肤后，扁平按住端帽、逐轨方�
         expect(createCanvas.mock.calls.length).toBeGreaterThan(0);
         createCanvas.mockClear();
         await prepareSimNoteSprites(icons);
-        const configs: SpriteIconConfig[] = [];
+        const configs: SpriteIconConfig[] = [icons.slideAmongFor(0)];
         for (let lane = 0; lane < 7; lane++) {
-            configs.push(icons.tapFor(lane), icons.tapVirtualFor(lane), icons.flickFor(lane), icons.skillFor(lane),
-                icons.slideAmongFor(lane), icons.slideEndpointFor(lane));
+            configs.push(
+                icons.tapLaneFor(lane),
+                icons.tapVirtualLaneFor(lane),
+                icons.flickLaneFor(lane),
+                icons.skillLaneFor(lane),
+                icons.slideEndpointLaneFor(lane),
+            );
             for (const side of ['L', 'R'] as const) {
                 configs.push(icons.dirLaneFor(side, lane));
                 const arrow = icons.dirGroup(side, 3).chevron;

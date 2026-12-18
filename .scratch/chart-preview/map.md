@@ -34,6 +34,8 @@
 
 ## Decisions so far
 
+- [2026-12-18 定案 · 票 104] **动态预览音符全面对标游戏逐轨透视，编辑器画布维持扁平**（推翻票 77“按住端帽扁平”定案；不加透视/扁平开关）：仿真场下落音符（`tap`/`tapVirtual`/`flick`/`skill`/`slideEndpoint`）与滑条按住端帽（端点段）均按 `clamp(Math.round(lane), 0, 6)` 逐轨取图，经过中间结点后仍取单图 `slideAmong`。→ [票 104](./issues/104-动态预览音符全面对齐游戏逐轨透视.md)
+
 - [2026-11-24 定案 · basic-editor 251] 动态预览进页摸播放条路程 → **键盘 seek**（出厂 ← / →，工作台一并接）；不做滚轮 / 不挪条。实现跟踪在 basic-editor（快捷键系统 + ADR-0002），本 effort 不另开票。tmp.diff 原编号 235，与 basic-editor 曲线模板 235 撞号后顺延为 251。2026-11-25 页面验收通过（basic-editor 锁测 + 手工清单）。→ [basic-editor/251](../basic-editor/issues/251-键盘seek前进后退.md)
 - [2026-11-23 落地 · 票 87] 播放中全屏先 CSS 拉伸旧底图再让出后烘新图，画布 / WebGL 只涨不缩；设置 / 切谱去掉全视口 scrim，工作台设置去掉 `backdrop-filter`；导出探测 idle 且不抬到 PreviewPage；失活页 `content-visibility: hidden`。→ [票 87](./issues/87-播放中全屏与浮层卡顿.md)
 - [2026-11-23 调研 · 票 87] 播放中全屏进出与设置 / 导出 / 切谱浮层卡顿是**两条链**：全屏 = `ResizeObserver` → 新 metrics → `setFrame` 同步烘场地底图 + combo 阴影 + 主画布 / WebGL 重置；浮层 = portal 全视口 scrim 合成（工作台设置另加 `backdrop-filter`，导出另加 WebCodecs probe）。票 85 已去掉加载遮罩与 `prepareSimRendering`，没有拿掉这条同步重建。→ [票 87](./issues/87-播放中全屏与浮层卡顿.md)
@@ -199,6 +201,7 @@
 - [101 浏览器导出改用 showSaveFilePicker 直写评估](./issues/101-浏览器导出改用showSaveFilePicker直写评估.md) — **open（grilling，2026-12-05 票 100 调查后开票，用户选择留后续）**：Chromium 桌面可在导出开始直接选目标文件流式写，绕开 OPFS 与下载时序；待拍板浏览器是否接受「开始前弹保存框」及 Firefox/Safari 回退口径。
 - [102 结算顶栏垂直字心对齐](./issues/102-结算顶栏垂直字心对齐.md) — **resolved（2026-12-05 用户原型定版）**：**改成什么** = 曲名 / Lv 从 `cy+1 / cy+2` 字身框偏移改为按墨迹心对到 `cy`，新增 `titleDY` 旋钮并定档 `0.04%H`（≈0.43px @1080p）；星徽 / 徽章框不动。局部覆盖票 52 JSON（新增键），票 92 覆盖仍有效。
 - [103 macOS 桌面版动态预览卡顿调查与治理](./issues/103-macOS桌面版动态预览卡顿调查与治理.md) — **claimed（2026-12-15 首轮修复已过 macOS CI 复测，待用户 M 系列真机 `.dmg` 复验）**：**改成什么** = 仅在 `darwin` 禁用 `SkiaGraphite` 回落 `GaneshGL`（消除 Dawn↔ANGLE 跨队列 `IOSurface` 同步，`WaitForCommandsToBeScheduled` 峰值 `12.06ms→0.90ms`，`150030` 首轮冷尖峰 `216.2ms→21.8ms`，`3256×1830` Retina 16" 全屏高潮段 `60.0 fps / >33ms=0`）+ `prepareSimRendering` 全屏预热上限 `2560→3840`；`win32` 零改动，全量 519 文件 / 6,362 用例全绿。
+- [104 动态预览音符全面对齐游戏逐轨透视](./issues/104-动态预览音符全面对齐游戏逐轨透视.md) — **resolved（2026-12-18 实现，待用户验收）**：**定了什么** = 推翻票 77 扁平定案，动态预览全部下落音符与滑条按住端帽（端点段）全面对标游戏实机逐轨透视，经过中间结点后仍取单图 `slideAmong`；编辑器画布与静态预览维持 `FLAT_LANE = 3`；不增设透视/扁平开关。
 
 ## Fog
 

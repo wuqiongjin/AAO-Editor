@@ -133,10 +133,18 @@ export interface ActiveNoteIcons {
   /** 当前（已归一化）选择，供预览/调试 */
   selection: NoteSkinSelection;
   tapFor(lane: number): SpriteIconConfig;
+  /** 单键的**逐轨**精灵（chart-preview 104，仿真场专用）：0..6 各自带舞台透视倾角，越界/小数就近取整钳位 */
+  tapLaneFor(lane: number): SpriteIconConfig;
   /** 虚拍款式（issue 39 #4 色觉辅助）：非半拍整数倍位置的普通 tap；包缺该精灵时回退普通款 */
   tapVirtualFor(lane: number): SpriteIconConfig;
+  /** 虚拍款式的**逐轨**精灵（chart-preview 104，仿真场专用）；包缺该精灵时回退同轨普通款 */
+  tapVirtualLaneFor(lane: number): SpriteIconConfig;
   flickFor(lane: number): SpriteIconConfig;
+  /** 滑键本体的**逐轨**精灵（chart-preview 104，仿真场专用） */
+  flickLaneFor(lane: number): SpriteIconConfig;
   skillFor(lane: number): SpriteIconConfig;
+  /** 技能键本体的**逐轨**精灵（chart-preview 104，仿真场专用） */
+  skillLaneFor(lane: number): SpriteIconConfig;
   /** 方向键第 k 条覆盖轨道的精灵（扁平化：任意轨道同图）；k=0 为锚点轨 */
   dirFor(type: 'L' | 'R', lane: number): SpriteIconConfig;
   /**
@@ -154,10 +162,14 @@ export interface ActiveNoteIcons {
   slideAmongFor(lane: number): SpriteIconConfig;
   /**
    * 滑条端点基底（= note_long 长条端帽；结点带 flick/skill 时由调用方 spread 覆盖）。
-   * 全轨道恒取 FLAT_LANE 那张：逐轨 `note_long_<lane>` 自带舞台透视倾角（外轨歪），
-   * 票 77 起连按住期间的接触点端帽也一样扁平。
+   * 编辑器画布 / 静态预览恒取 FLAT_LANE 扁平款；仿真场（含按住端帽）改走 `slideEndpointLaneFor`（chart-preview 104）。
    */
   slideEndpointFor(lane: number): SpriteIconConfig;
+  /**
+   * 滑条端点基底的**逐轨**精灵（chart-preview 104，仿真场下落端点与按住端帽共用）。
+   * 随轨位（含按住期插值轨位）就近取整钳至 0..6，与游戏实机一致。
+   */
+  slideEndpointLaneFor(lane: number): SpriteIconConfig;
   /** 滑键顶部箭头装饰（墨迹精确组合；包未提供时为 null） */
   flickTopDecorator: SpriteIconConfig | null;
   /**
@@ -207,23 +219,31 @@ export function buildActiveNoteIcons(selection: NoteSkinSelection): ActiveNoteIc
     if (!r) throw new Error(`noteSkin: ${pack.id} 缺 ${what} 精灵`);
     return rectToConfig(pack.atlas, r);
   };
-  /**
-   * 逐轨取图（chart-preview 25）：轨号**就近取整**并钳到 0..6（与 bundle 的
-   * `Math.max(0, Math.min(6, K + 3))` / `Math.round(e + 3)` 同口径，越界轨照边界那张画）。
-   * 该轨缺图（null）→ 回落扁平轨那张，绝不抛错（皮肤包缺张子是既有事实，静默回落是既有口径）。
-   */
-  const laneRect = (arr: readonly (NoteSkinRect | null)[], lane: number): NoteSkinRect | null => {
-    const idx = Math.min(6, Math.max(0, Math.round(lane)));
-    return arr[idx] ?? arr[FLAT_LANE] ?? null;
-  };
+  const clampLaneIdx = (lane: number): number =>
+    (Number.isFinite(lane) ? Math.min(6, Math.max(0, Math.round(lane))) : FLAT_LANE);
+  /** 预建 0..6 逐轨精灵表（chart-preview 104）：热路径零分配，单轨缺图静默回落指定兜底。 */
+  const buildLaneConfigs = (
+    atlas: string,
+    arr: readonly (NoteSkinRect | null)[],
+    fallback: (idx: number) => SpriteIconConfig,
+  ): SpriteIconConfig[] =>
+    Array.from({ length: 7 }, (_, idx) => {
+      const r = arr[idx];
+      return r ? rectToConfig(atlas, r) : fallback(idx);
+    });
 
   const tapConfig = flatRect(tapPack, tapPack.tap, 'tap');
+  const tapLaneConfigs = buildLaneConfigs(tapPack.atlas, tapPack.tap, () => tapConfig);
   // 色觉辅助（issue 39 #4）虚拍款：tap 皮肤包的 note_normal_16；缺该精灵（null）时回退普通款（无需区分）
   const tapVirtualRect = tapPack.tapVirtual[FLAT_LANE];
   const tapVirtualConfig = tapVirtualRect ? rectToConfig(tapPack.atlas, tapVirtualRect) : tapConfig;
+  const tapVirtualLaneConfigs = buildLaneConfigs(tapPack.atlas, tapPack.tapVirtual, (idx) => tapLaneConfigs[idx]!);
   const flickConfig = flatRect(flickPack, flickPack.flick, 'flick');
+  const flickLaneConfigs = buildLaneConfigs(flickPack.atlas, flickPack.flick, () => flickConfig);
   const skillConfig = flatRect(skillPack, skillPack.skill, 'skill');
+  const skillLaneConfigs = buildLaneConfigs(skillPack.atlas, skillPack.skill, () => skillConfig);
   const longConfig = flatRect(slidePack, slidePack.long, 'long');
+  const longLaneConfigs = buildLaneConfigs(slidePack.atlas, slidePack.long, () => longConfig);
   const amongConfig = slidePack.slideAmong ? rectToConfig(slidePack.atlas, slidePack.slideAmong) : longConfig;
   // SP 带（ADR-0009 §5）：longNoteLine2 无缝变体；包缺失（bandSp: null）回退普通连接带
   const bandSpConfig: SpriteIconConfig = slidePack.bandSp != null
@@ -231,6 +251,8 @@ export function buildActiveNoteIcons(selection: NoteSkinSelection): ActiveNoteIc
     : { src: slidePack.band, x: 0, y: 0, w: slidePack.bandW, h: slidePack.bandH };
   const dirLConfig = flatDirRect(dirLPack, dirLPack.dirL, 'dirL');
   const dirRConfig = flatDirRect(dirRPack, dirRPack.dirR, 'dirR');
+  const dirLLaneConfigs = buildLaneConfigs(dirLPack.atlas, dirLPack.dirL, () => dirLConfig);
+  const dirRLaneConfigs = buildLaneConfigs(dirRPack.atlas, dirRPack.dirR, () => dirRConfig);
 
   // 滑键箭头（视觉修订 3）：墨迹宽 = 主体 × 0.68，墨迹底部压在主体中心线上方 3px，墨迹水平居中
   const flickTopDecorator: SpriteIconConfig | null = (() => {
@@ -317,20 +339,21 @@ export function buildActiveNoteIcons(selection: NoteSkinSelection): ActiveNoteIc
   return {
     selection,
     tapFor: () => tapConfig,
+    tapLaneFor: (lane) => tapLaneConfigs[clampLaneIdx(lane)]!,
     tapVirtualFor: () => tapVirtualConfig,
+    tapVirtualLaneFor: (lane) => tapVirtualLaneConfigs[clampLaneIdx(lane)]!,
     flickFor: () => flickConfig,
+    flickLaneFor: (lane) => flickLaneConfigs[clampLaneIdx(lane)]!,
     skillFor: () => skillConfig,
+    skillLaneFor: (lane) => skillLaneConfigs[clampLaneIdx(lane)]!,
     dirFor: (type) => (type === 'L' ? dirLConfig : dirRConfig),
-    dirLaneFor: (type, lane) => {
-      const pack = type === 'L' ? dirLPack : dirRPack;
-      const r = laneRect(type === 'L' ? pack.dirL : pack.dirR, lane);
-      return r ? rectToConfig(pack.atlas, r) : (type === 'L' ? dirLConfig : dirRConfig);
-    },
+    dirLaneFor: (type, lane) => (type === 'L' ? dirLLaneConfigs : dirRLaneConfigs)[clampLaneIdx(lane)]!,
     dirInk: dirInkCfg,
     slideBand: { src: slidePack.band, x: 0, y: 0, w: slidePack.bandW, h: slidePack.bandH },
     slideBandSp: bandSpConfig,
     slideAmongFor: () => amongConfig,
     slideEndpointFor: () => longConfig,
+    slideEndpointLaneFor: (lane) => longLaneConfigs[clampLaneIdx(lane)]!,
     flickTopDecorator,
     simultaneousLine,
     dirGroup,

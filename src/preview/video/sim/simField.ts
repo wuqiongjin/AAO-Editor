@@ -377,6 +377,7 @@ export function* buildSimChartSteps(
     noteIcons,
     beatDisplay,
     display: { colorAssist: scene.colorAssist, mirror },
+    perLane: true,
   };
   const secondsOf = beatSecondsAt(bpmEvents);
   const secondsAt = (beat: number, subBeat?: number): number =>
@@ -1244,7 +1245,7 @@ function drawElements(ctx: CanvasRenderingContext2D, input: SimFrameInput, secon
       });
     }
     if (el.flickDecorator && dec) {
-      const flickCfg = noteIcons.flickFor(el.lane);
+      const flickCfg = noteIcons.flickLaneFor(el.lane);
       const dw = flickCfg.out?.w ?? NOTE_ICON_SIZE;
       const dh = flickCfg.out?.h ?? NOTE_ICON_SIZE * NOTE_HEIGHT_SCALE;
       if (fastDec) {
@@ -1508,8 +1509,8 @@ function drawSpriteEffect(
 /**
  * 连按（带体按住）特效（chart-preview 21 + 25 #2/#3；bundle 的 `y.forEach` **三段**）：
  * **正在按住的那一段带子**在判定线上画三笔 ——
- *   ① 按住帽本体（21 漏誊的一段；票 77 起全轨统一扁平款，随接触点走，画在最下层）——
- *      经过中间结点后由 `note_long` 换成中间结点款 `note_slide_among`（`SimBand.holdAmong`）；
+ *   ① 按住帽本体（21 漏誊的一段；票 104 起端点段按插值轨位取逐轨 `note_long_<lane>`，画在最下层）——
+ *      经过中间结点后由 `note_long` 换成单图中间结点款 `note_slide_among`（`SimBand.holdAmong`）；
  *   ② `connectionRing`（(2,1)，**不染**）；
  *   ③ 一对**反向对转**的 `rotatingRing`（(3,1)，青；1× 与 0.75×），α 恒 1。
  *
@@ -1537,13 +1538,13 @@ function drawHoldEffects(ctx: CanvasRenderingContext2D, input: SimFrameInput, se
     const lane = bandLaneAt(band, seconds);
     const x = laneCenterX(m, lane, 1);
 
-    // ① 按住帽本体（照 bundle：画在两环**之前**，故被环盖着）：票 77 统一取扁平款，
-    // 逐轨 `note_long_<lane>` 自带舞台透视倾角（越靠外轨越歪），与全轨道扁平化定案冲突，不按轨取图。
-    // 经过中间结点后换成 `note_slide_among`；款式由派生期按逻辑段定好，这里只负责取图。
+    // ① 按住帽本体（照 bundle：画在两环**之前**，故被环盖着）：票 104 全面对齐游戏实机，
+    // 端点段按插值轨位取逐轨 `note_long_<lane>`（与下落音符同口径）；
+    // 经过中间结点后换成单图 `note_slide_among`（官方图集无逐轨版）；款式由派生期按逻辑段定好。
     // 显式锁定 globalAlpha = 1（issue 36）：免受任何外部/命中特效 alpha 残余污染
     ctx.save();
     ctx.globalAlpha = 1;
-    const holdIcon = band.holdAmong ? noteIcons.slideAmongFor(lane) : noteIcons.slideEndpointFor(lane);
+    const holdIcon = band.holdAmong ? noteIcons.slideAmongFor(lane) : noteIcons.slideEndpointLaneFor(lane);
     const box = simNoteRect(m, 1, noteSize, simSpriteAspect(holdIcon));
     if (fastSim) {
       spriteIcon.renderSim(ctx, holdIcon, x, m.laneHeight, box.w, box.h, 1, ctxScale, false);

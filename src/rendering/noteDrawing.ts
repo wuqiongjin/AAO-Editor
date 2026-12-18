@@ -20,6 +20,8 @@ export interface IconChoiceCtx {
   noteIcons: ActiveNoteIcons;
   beatDisplay: number;
   display?: { colorAssist?: boolean; mirror?: boolean } | undefined;
+  /** 仿真场专用（chart-preview 104）：为 true 时按轨号取带舞台透视倾角的逐轨切片；默认 false（编辑器扁平） */
+  perLane?: boolean;
 }
 
 /** 单次计算音符/结点的画布坐标；落在时间原点之前（pos < 0）返回 null（issue 63） */
@@ -49,11 +51,14 @@ export function noteSpriteScale(rc: Pick<RenderCtx, 'viewport' | 'display'>): nu
  */
 export function singleIconConfig(rc: IconChoiceCtx, note: { lane: number; beat: number; subBeat?: number; flick?: boolean; skill?: boolean }): SpriteIconConfig {
   const icons = rc.noteIcons;
-  if (note.flick) return icons.flickFor(note.lane);
-  if (note.skill) return icons.skillFor(note.lane);
+  const perLane = rc.perLane === true;
+  if (note.flick) return perLane ? icons.flickLaneFor(note.lane) : icons.flickFor(note.lane);
+  if (note.skill) return perLane ? icons.skillLaneFor(note.lane) : icons.skillFor(note.lane);
   // 色觉辅助（issue 39 #4）：款式会变 → ink 矩形可能随之变，描边跟着实际绘制走（配色不变，A8）
-  if (rc.display?.colorAssist && !isHalfBeatAligned(note.beat, note.subBeat || 0, rc.beatDisplay)) return icons.tapVirtualFor(note.lane);
-  return icons.tapFor(note.lane);
+  if (rc.display?.colorAssist && !isHalfBeatAligned(note.beat, note.subBeat || 0, rc.beatDisplay)) {
+    return perLane ? icons.tapVirtualLaneFor(note.lane) : icons.tapVirtualFor(note.lane);
+  }
+  return perLane ? icons.tapLaneFor(note.lane) : icons.tapFor(note.lane);
 }
 
 /** 滑条结点精灵选款（端点基底 / 中间结点 + flick·skill 覆盖）
@@ -64,8 +69,11 @@ export function singleIconConfig(rc: IconChoiceCtx, note: { lane: number; beat: 
 /** 导出仅为可测（与 `computeBackgroundDrawRect` 同款）：实绘/描边/幽灵/待连接锚点四处共用它。 */
 export function slideNodeIconConfig(rc: IconChoiceCtx, conn: { lane: number; flick?: boolean; skill?: boolean }, isFirst: boolean, isLast: boolean): SpriteIconConfig {
   const icons = rc.noteIcons;
+  const perLane = rc.perLane === true;
   const isEndpoint = isFirst || isLast;
-  const base = isEndpoint ? icons.slideEndpointFor(conn.lane) : icons.slideAmongFor(conn.lane);
+  const base = isEndpoint
+    ? (perLane ? icons.slideEndpointLaneFor(conn.lane) : icons.slideEndpointFor(conn.lane))
+    : icons.slideAmongFor(conn.lane);
   // issue 145 #3：flick/skill 只有**端点**才渲染（中间结点一律按普通中间结点画）。
   // 数据仍允许带这些标记（谱面代码可改、导出原样），只是画布不表现 —— 实机也不表现。
   if (!isEndpoint) return base;
@@ -73,8 +81,8 @@ export function slideNodeIconConfig(rc: IconChoiceCtx, conn: { lane: number; fli
   // 此前这里 skill 在 spread 顺序上盖住 flick，与 `singleIconConfig` 相反 —— 两端点出现
   // 「技能键底图」而单键出现「滑键 + 箭头」，同一份标记在两种音符上表现不一致。
   // issue 221：flick 只有尾端点（isLast）才渲染；起始端点（isFirst）与中间结点均忽略 flick（对齐实机与 Bestdori）。
-  if (isLast && conn.flick) return { ...base, ...icons.flickFor(conn.lane) };
-  if (conn.skill) return { ...base, ...icons.skillFor(conn.lane) };
+  if (isLast && conn.flick) return { ...base, ...(perLane ? icons.flickLaneFor(conn.lane) : icons.flickFor(conn.lane)) };
+  if (conn.skill) return { ...base, ...(perLane ? icons.skillLaneFor(conn.lane) : icons.skillFor(conn.lane)) };
   return base;
 }
 
