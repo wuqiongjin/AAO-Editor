@@ -22,7 +22,7 @@ A **chart project** is one song: project info, audio, cover, and multiple charts
 
 ## Editing and slides
 
-The workspace edits one chart of the current project, featuring a new compact tool rail and floating island shell for maximum canvas visibility. The top bar houses the beat snap capsule, while the right side provides a drawer-style pattern library, note info, and playback controls.
+The workspace edits one chart of the current project, featuring a new compact tool rail and floating island shell for maximum canvas visibility. The top bar houses the beat snap capsule, a semi-transparent minimap sits along the canvas edge for quick viewport navigation, and the right side provides a drawer-style pattern library, note info, and playback controls.
 
 **Note types and placement**
 
@@ -45,8 +45,8 @@ The workspace edits one chart of the current project, featuring a new compact to
 
 - 10 easing families (Sine / Quad / Cubic / Quart / Quint / Expo / Circ / Back / Elastic / Bounce) × 4 types (In / Out / In-Out / Out-In) with a graphical selector.
 - Three sampling precisions: 1/16, 1/32, or 1/64 per beat, plus step endpoint interpolation.
-- 18 graphical shape templates: continuous templates support sampling precision, baseline offset, preset/freeform tuning, and smooth out sharp corners, while discrete templates keep fixed points; picking a template disables easing family / type.
-- Curve configuration is gathered into a dynamic options capsule at the top-left of the canvas (with optional pinned expansion), and you can drag slide nodes directly to stretch curves.
+- 18 graphical shape templates: continuous templates support sampling precision, baseline offset, envelope amplitude modulation (Fade out / Flat / Fade in), preset/freeform tuning, and smooth out sharp corners, while discrete templates keep fixed points; picking a template disables easing family / type. Double-click any parameter label to reset it to its default.
+- Curve configuration is gathered into a dynamic options capsule at the top-left of the canvas (with optional pinned expansion), and you can drag slide nodes directly to stretch curves. Applying a curve to an existing slide pops up a curve apply chip on the right side of the canvas to switch live between **Replace / Along / Fill** in a single undo step (`Shift+W` also invokes it outside the curve tool).
 
 **Pattern library**
 
@@ -63,6 +63,7 @@ The workspace edits one chart of the current project, featuring a new compact to
 **Chart code**
 
 - The toolbar's **Chart code** opens the entire chart as Bestdori-style JSON, independent of the selection. The **Note code** tool (B; Ctrl+B for the note at the cursor) looks at a single note or segment.
+- Includes JSON syntax highlighting, a find & replace overlay, live validation with inline squiggly markers (plus a diagnostics popover to jump to issues), cursor line/column readout, and saved preferences for word wrap, line numbers, and font size.
 - Before applying, the code is validated: it must be an array, beat 0 must hold a BPM note, lanes stay within 0–6, BPM can't be 0, directional `direction` / `width` must be valid, and so on. Errors are listed and the apply is refused.
 - When several BPM notes share one beat, the code dialog groups them as a **same-beat BPM group** for editing; **Save as** exports only that group.
 - Unknown fields and extension data are preserved: they are written back verbatim, so nothing drifts from the community format. Applying a full chart no longer reorders notes, and a no-op apply creates no undo entry.
@@ -140,5 +141,5 @@ The workspace edits one chart of the current project, featuring a new compact to
 
 - Theme: light / dark / follow system. UI language: 简体中文 / English.
 - UI scale 70%–150% (default 100%) and three UI font stacks (Geist / Microsoft YaHei / Noto Sans CJK). These affect the editor chrome only, never the chart canvas.
-- Canvas display group: rhythm icon size, long-hold line opacity, simultaneous-click lines, color assist, vertical ratio, judge line offset (0%–40%), image quality (smooth / standard / HD), track color (mono / amber / cyan / vivid), line shape tiers, track line opacity, label size.
+- Canvas display group: minimap toggle & scale (25%–200%), rhythm icon size, long-hold line opacity, simultaneous-click lines, color assist, vertical ratio, judge line offset (0%–40%), image quality (smooth / standard / HD), track color (mono / amber / cyan / vivid), line shape tiers, track line opacity, label size.
 - Each group has **Restore defaults**, which resets that group only.

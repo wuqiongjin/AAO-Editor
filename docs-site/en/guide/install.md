@@ -62,6 +62,6 @@ Chart projects, asset cache, and canvas background are stored in the local app d
 
 ## Updates
 
-The installed app checks for a new version once in the background at startup (**Settings › About** → **Auto check**, on by default; one check per run). Once the download finishes, the app offers **Restart to update**; choose **Restart now** to install.
+The installed app checks for a new version once in the background at startup (**Settings › About** → **Auto check**, on by default; one check per run). On Windows and Linux, once the download finishes, the app offers **Restart to update**; on macOS, the app downloads and verifies the `.dmg` installer, then opens it and quits the old app so you can drag the new version into Applications.
 
 You can also check manually any time in **Settings › About**. Updates come from GitHub Releases; CNB only mirrors installers and is not an update source.
